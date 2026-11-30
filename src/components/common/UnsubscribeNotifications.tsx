@@ -220,7 +220,9 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
       {loading && <p className="unsubscribe-notifications__status">Loading notifications…</p>}
       <ul className="unsubscribe-notifications__list">{items.map(item => <li key={item.id} className={item.isRead ? "" : "is-unread"}>
         <span className="unsubscribe-notifications__dot" aria-label={item.isRead ? "Read" : "Unread"} />
-        <div><p><strong>{item.contactName || item.email}</strong> {notificationText(item.source)}</p>
+        <div><p>{item.contactId
+          ? <Link className="unsubscribe-notifications__contact" to={`/contact-details/${item.contactId}?clientId=${clientId}`} onClick={() => setOpen(false)}>{item.contactName || item.email}</Link>
+          : <strong>{item.contactName || item.email}</strong>} {notificationText(item.source)}</p>
           {item.contactName && <span className="unsubscribe-notifications__email">{item.email}</span>}
           <time dateTime={item.createdAt}>{notificationTime(item.createdAt)}</time>
         </div>

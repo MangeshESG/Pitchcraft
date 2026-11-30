@@ -23,6 +23,9 @@
 .is-unread > .unsubscribe-notifications__dot { background: #3f9f42; }
 .unsubscribe-notifications__list li > div { min-width: 0; }
 .unsubscribe-notifications__list p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.unsubscribe-notifications__contact { color: #2f7a33; font-weight: 700; text-decoration: none; }
+.unsubscribe-notifications__contact:hover { text-decoration: underline; }
+.unsubscribe-notifications__contact:focus-visible { outline: 2px solid #3f9f42; outline-offset: 2px; }
 .unsubscribe-notifications__email { display: block; color: #64748b; overflow-wrap: anywhere; margin-top: 2px; }
 .unsubscribe-notifications__list time { display: block; color: #8793a1; font-size: 11px; margin-top: 5px; }
 .unsubscribe-notifications__more { display: block; padding: 12px; width: 100%; border: 0; background: white; color: #328536; font-size: 13px; }

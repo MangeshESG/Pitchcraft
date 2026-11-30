@@ -824,6 +824,27 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
   }, [effectiveUserId, isVisible, redirectedCampaignId]);
 
   useEffect(() => {
+    if (!isVisible || !effectiveUserId || searchParams.get("mailDashboardTab") !== "Details") return;
+    const preset = searchParams.get("mailDateRange") as DateRangePreset;
+    if (!DATE_RANGE_PRESETS.some((option) => option.value === preset && preset !== "custom")) return;
+
+    const dates = resolveDateRangePreset(preset);
+    setSelectedCampaign(ALL_CAMPAIGNS_VALUE);
+    setSelectedSender("");
+    setDashboardTab("Details");
+    setEmailFilterType(searchParams.get("mailActivity") === "bounce" ? "bounceback" : "all");
+    setDateRangePreset(preset);
+    setStartDate(dates.startDate);
+    setEndDate(dates.endDate);
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("mailDashboardTab");
+    nextParams.delete("mailDateRange");
+    nextParams.delete("mailActivity");
+    setSearchParams(nextParams, { replace: true });
+  }, [effectiveUserId, isVisible, searchParams, setSearchParams]);
+
+  useEffect(() => {
     if (!isVisible || !effectiveUserId || !redirectedCampaignId) return;
     if (selectedCampaign === redirectedCampaignId) return;
 

@@ -2,7 +2,7 @@ import React, { useMemo, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import API_BASE_URL from "../../config";
 import FavoriteContactStar, { FAVORITES_CHANGED_EVENT } from "../common/FavoriteContactStar";
-import { COLLECTION_FAVORITES_CHANGED, fetchFavoriteCollections } from "../common/FavoriteCollectionStar";
+import FavoriteCollectionStar, { COLLECTION_FAVORITES_CHANGED, fetchFavoriteCollections } from "../common/FavoriteCollectionStar";
 import {
   AreaChart, Area, XAxis, YAxis, Tooltip,
   ResponsiveContainer, CartesianGrid,
@@ -13,8 +13,6 @@ import {
   faCheck,
   faCircleQuestion,
 } from "@fortawesome/free-solid-svg-icons";
-import ToastMessage from "../common/ToastMessage";
-import { useToast } from "../../hooks/useToast";
 
 import CreateATemplete from "../../assets/images/Dashboard-blueprint.jpg";
 import ImportContact from "../../assets/images/Dashboard-contact.jpg";
@@ -110,6 +108,12 @@ interface RecentMailEvent {
   detail?: string;
   date?: string;
 }
+
+const getDashboardJson = async (url: string) => {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("Could not load dashboard data");
+  return response.json();
+};
 
 export interface DashboardProps {
   /** Override automatic detection: if you know setup is complete, pass true. */
@@ -598,6 +602,114 @@ const ContactStatusBadge: React.FC<{ row: ContactApiRow }> = ({ row }) => {
   );
 };
 
+const DashboardContactsCard: React.FC<{
+  clientId: number | string;
+  refreshKey: number;
+}> = ({ clientId, refreshKey }) => {
+  const [favoritesOnly, setFavoritesOnly] = useState(true);
+  const [contacts, setContacts] = useState<ContactApiRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState("");
+  const [hasNextPage, setHasNextPage] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [favoriteRefresh, setFavoriteRefresh] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const timer = window.setTimeout(async () => {
+      const params = new URLSearchParams({
+        clientId: String(clientId),
+        pageNumber: String(page),
+        pageSize: String(PAGE_SIZE),
+        favoritesOnly: String(favoritesOnly),
+      });
+      if (search.trim()) params.set("search", search.trim());
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/Crm/dashboard-contacts?${params}`);
+        if (!response.ok) throw new Error("Could not load contacts");
+        const data: ContactListResponse = await response.json();
+        if (!cancelled) {
+          setContacts(Array.isArray(data.contacts) ? data.contacts : []);
+          setHasNextPage(Boolean(data.hasNextPage));
+        }
+      } catch {
+        if (!cancelled) {
+          setContacts([]);
+          setHasNextPage(false);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, search.trim() ? 300 : 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [clientId, favoritesOnly, page, search, refreshKey, favoriteRefresh]);
+
+  useEffect(() => {
+    if (!favoritesOnly) return;
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ clientId: string; changed: boolean }>).detail;
+      if (detail?.changed && detail.clientId === String(clientId)) {
+        if (page !== 1) setPage(1);
+        else setFavoriteRefresh((value) => value + 1);
+      }
+    };
+    window.addEventListener(FAVORITES_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(FAVORITES_CHANGED_EVENT, onChanged);
+  }, [clientId, favoritesOnly, page]);
+
+  return (
+    <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-5 max-sm:p-4">
+      <div className="flex items-center justify-between gap-3 max-sm:flex-wrap">
+        <div>
+          <div className="flex items-center gap-4 text-[15px] font-semibold" role="tablist" aria-label="Dashboard contacts">
+            <button type="button" role="tab" aria-selected={favoritesOnly} onClick={() => { setContacts([]); setFavoritesOnly(true); setPage(1); }}
+              className={favoritesOnly ? "border-b-2 border-[#3f9f42] text-[#3f9f42]" : "text-gray-500"}>Favorites</button>
+            <button type="button" role="tab" aria-selected={!favoritesOnly} onClick={() => { setContacts([]); setFavoritesOnly(false); setPage(1); }}
+              className={!favoritesOnly ? "border-b-2 border-[#3f9f42] text-[#3f9f42]" : "text-gray-500"}>All contacts</button>
+          </div>
+          <p className="mt-0.5 text-[12px] text-gray-500">Page {page}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          {loading && <span className="text-xs text-gray-500" role="status">Loading...</span>}
+          <input type="search" value={search} placeholder="Search contacts..."
+            onChange={(event) => { setSearch(event.target.value); setPage(1); }}
+            className="h-9 w-44 max-w-full rounded-lg border border-gray-200 px-3 text-xs focus:border-[#3f9f42] focus:outline-none" />
+        </div>
+      </div>
+      <div className="mt-4 min-h-[160px] overflow-x-auto rounded-xl border border-gray-100">
+        <table className="w-full min-w-[820px] text-left text-xs">
+          <thead className="border-b border-gray-100 text-[10px] uppercase tracking-wide text-gray-400">
+            <tr><th className="py-2 pl-2">Favorite</th><th>Name</th><th>Email</th><th>Company</th><th>Job title</th><th>Country</th><th>Status</th></tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {contacts.map((contact) => <tr key={contact.id} className="hover:bg-gray-50">
+              <td className="py-2 pl-1"><FavoriteContactStar clientId={clientId} contactId={contact.id} /></td>
+              <td className="max-w-[130px] truncate py-2 pr-2">
+                <a href={`/#/contact-details/${contact.id}?tab=DataCampaigns&subtab=List&dataFileId=${contact.dataFileId}&clientId=${clientId}`}
+                  target="_blank" rel="noopener noreferrer" className="font-medium text-gray-900 hover:text-[#3f9f42] hover:underline">
+                  {contact.full_name || "—"}
+                </a>
+              </td>
+              <td className="max-w-[150px] truncate py-2 pr-2 text-gray-600">{contact.email || "—"}</td>
+              <td className="max-w-[110px] truncate py-2 pr-2 text-gray-600">{contact.company_name || "—"}</td>
+              <td className="max-w-[140px] truncate py-2 pr-2 text-gray-600">{contact.job_title || "—"}</td>
+              <td className="py-2 pr-2 text-gray-600">{contact.country_or_address || "—"}</td>
+              <td className="py-2 pr-2"><ContactStatusBadge row={contact} /></td>
+            </tr>)}
+            {loading && contacts.length === 0 && <tr><td colSpan={7} className="py-7 text-center text-gray-400">Loading contacts...</td></tr>}
+            {!loading && contacts.length === 0 && <tr><td colSpan={7} className="py-7 text-center text-gray-400">{favoritesOnly ? "No favorite contacts yet" : "No contacts found"}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {(page > 1 || hasNextPage) && <div className="mt-4 flex justify-end gap-2 text-xs">
+        <button type="button" disabled={page === 1 || loading} onClick={() => setPage((value) => value - 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Prev</button>
+        <button type="button" disabled={!hasNextPage || loading} onClick={() => setPage((value) => value + 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Next</button>
+      </div>}
+    </section>
+  );
+};
+
 const PostOnboardingView: React.FC<{
   firstName: string;
   kpis: NonNullable<DashboardProps["kpis"]>;
@@ -605,14 +717,7 @@ const PostOnboardingView: React.FC<{
   unreadEmailCount: number;
 }> = ({ firstName, kpis, clientId, unreadEmailCount }) => {
   const navigate = useNavigate();
-  const { toast, showToast, hideToast } = useToast();
-  const [contacts, setContacts] = useState<ContactApiRow[]>([]);
-  const [contactTotal, setContactTotal] = useState(0);
-  const [hasNextContactPage, setHasNextContactPage] = useState(false);
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary>(emptyDashboardSummary);
-  const [contactPage, setContactPage] = useState(1);
-  const [contactSearch, setContactSearch] = useState("");
-  const [contactTab, setContactTab] = useState<"all" | "favorites">("all");
   const [showGraph, setShowGraph] = useState(false);
   const [dashboardLists, setDashboardLists] = useState<DashboardList[]>([]);
   const [websiteFilteredCounts, setWebsiteFilteredCounts] = useState<Record<number, number> | null>(null);
@@ -620,75 +725,23 @@ const PostOnboardingView: React.FC<{
   const [favoriteListIds, setFavoriteListIds] = useState<number[]>([]);
   const [favoriteViewIds, setFavoriteViewIds] = useState<number[]>([]);
   const [recentUnsubscribed, setRecentUnsubscribed] = useState<RecentUnsubscribe[]>([]);
+  const [unsubscribedCount, setUnsubscribedCount] = useState(0);
   const [activityTab, setActivityTab] = useState<"unsubscribe" | "bounce" | "autoReply">("unsubscribe");
   const [recentBounceBack, setRecentBounceBack] = useState<RecentMailEvent[]>([]);
   const [recentAutoReplies, setRecentAutoReplies] = useState<RecentMailEvent[]>([]);
-  const cardsClientRef = useRef("");
-  const cardsRequestRef = useRef(0);
+  const [bounceBackCount, setBounceBackCount] = useState(0);
+  const [autoReplyCount, setAutoReplyCount] = useState(0);
+  const [listsLoading, setListsLoading] = useState(true);
+  const [viewsLoading, setViewsLoading] = useState(true);
+  const [favoritesLoading, setFavoritesLoading] = useState(true);
+  const [unsubscribeLoading, setUnsubscribeLoading] = useState(true);
+  const [mailEventsLoading, setMailEventsLoading] = useState(true);
+  const [websiteCountsLoading, setWebsiteCountsLoading] = useState(true);
+  const [favoriteVersion, setFavoriteVersion] = useState(0);
   const [dateRange, setDateRange] = useState<DateRange>("1d");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [contactsLoading, setContactsLoading] = useState(false);
-  const contactRequestRef = useRef(0);
-  const activeContactClientRef = useRef<string>("");
-  const lastNoContactSearchRef = useRef("");
-
-  const fetchContactList = () => {
-    if (!clientId) return Promise.resolve();
-    const requestedClientId = String(clientId);
-    const requestId = ++contactRequestRef.current;
-    const params = new URLSearchParams({
-      clientId: requestedClientId,
-      pageNumber: String(contactPage),
-      pageSize: String(PAGE_SIZE),
-      favoritesOnly: String(contactTab === "favorites"),
-    });
-    const trimmedSearch = contactSearch.trim();
-    if (trimmedSearch) params.set("search", trimmedSearch);
-
-    setContactsLoading(true);
-    return fetch(`${API_BASE_URL}/api/Crm/dashboard-contacts?${params.toString()}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: ContactListResponse | null) => {
-        if (requestId !== contactRequestRef.current || requestedClientId !== activeContactClientRef.current) {
-          return;
-        }
-        const list = Array.isArray(data?.contacts) ? data!.contacts! : [];
-        const clientFilteredList =
-          trimmedSearch && list.length > PAGE_SIZE
-            ? list.filter((c) => {
-                const q = trimmedSearch.toLowerCase();
-                return (
-                  c.full_name?.toLowerCase().includes(q) ||
-                  c.email?.toLowerCase().includes(q) ||
-                  c.company_name?.toLowerCase().includes(q)
-                );
-              })
-            : list;
-        const total = clientFilteredList.length;
-        const pageContacts =
-          clientFilteredList.length > PAGE_SIZE
-            ? clientFilteredList.slice((contactPage - 1) * PAGE_SIZE, contactPage * PAGE_SIZE)
-            : clientFilteredList;
-        setContacts(pageContacts);
-        setContactTotal(total);
-        setHasNextContactPage(Boolean(data?.hasNextPage ?? clientFilteredList.length > contactPage * PAGE_SIZE));
-        const noSearchResults = Boolean(trimmedSearch) && pageContacts.length === 0;
-        if (noSearchResults && lastNoContactSearchRef.current !== trimmedSearch) {
-          lastNoContactSearchRef.current = trimmedSearch;
-          showToast("No contact available", "warning", 3000);
-        }
-        if (!noSearchResults) {
-          lastNoContactSearchRef.current = "";
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (requestId === contactRequestRef.current && requestedClientId === activeContactClientRef.current) {
-          setContactsLoading(false);
-        }
-      });
-  };
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const fetchDashboardSummary = () => {
     if (!clientId) return Promise.resolve();
@@ -712,64 +765,84 @@ const PostOnboardingView: React.FC<{
   const handleRefresh = () => {
     setRefreshing(true);
     fetchDashboardSummary().finally(() => setRefreshing(false));
-    fetchContactList();
-    void fetchDashboardCards();
-  };
-
-  const fetchDashboardCards = async () => {
-    if (!clientId) return;
-    const key = String(clientId);
-    const requestId = ++cardsRequestRef.current;
-    const [lists, views, favorites, unsubscribed, mailEvents, websiteCounts] = await Promise.allSettled([
-      fetch(`${API_BASE_URL}/api/Crm/datafile-byclientid?clientId=${key}`).then((r) => r.ok ? r.json() : []),
-      fetch(`${API_BASE_URL}/api/Crm/views-by-client?clientId=${key}`).then((r) => r.ok ? r.json() : []),
-      fetchFavoriteCollections(key),
-      fetch(`${API_BASE_URL}/api/Crm/dashboard-recent-unsubscribed?clientId=${key}&dateRange=${dateRange}`).then((r) => r.ok ? r.json() : []),
-      fetch(`${API_BASE_URL}/api/Crm/dashboard-recent-mail-events?clientId=${key}&dateRange=${dateRange}`).then((r) => r.ok ? r.json() : null),
-      fetch(`${API_BASE_URL}/api/Crm/dashboard-website-enquiries?clientId=${key}&dateRange=${dateRange}`).then((r) => r.ok ? r.json() : null),
-    ]);
-    if (cardsClientRef.current !== key || cardsRequestRef.current !== requestId) return;
-    if (lists.status === "fulfilled") setDashboardLists(lists.value);
-    if (views.status === "fulfilled") setDashboardViews(views.value);
-    if (favorites.status === "fulfilled") {
-      setFavoriteListIds(favorites.value.listIds);
-      setFavoriteViewIds(favorites.value.viewIds);
-    }
-    if (unsubscribed.status === "fulfilled") setRecentUnsubscribed(unsubscribed.value);
-    if (mailEvents.status === "fulfilled" && mailEvents.value) {
-      setRecentBounceBack(mailEvents.value.bounceBack || []);
-      setRecentAutoReplies(mailEvents.value.autoReplies || []);
-    }
-    if (websiteCounts.status === "fulfilled" && Array.isArray(websiteCounts.value)) {
-      setWebsiteFilteredCounts(Object.fromEntries(websiteCounts.value.map((item: { dataFileId: number; filteredCount: number }) => [item.dataFileId, item.filteredCount])));
-    }
+    setRefreshKey((value) => value + 1);
   };
 
   useEffect(() => {
-    const key = String(clientId || "");
-    if (cardsClientRef.current !== key) {
-      setActivityTab("unsubscribe");
-      setDashboardLists([]);
-      setDashboardViews([]);
-      setFavoriteListIds([]);
-      setFavoriteViewIds([]);
-    }
-    cardsClientRef.current = key;
-    setRecentUnsubscribed([]);
-    setRecentBounceBack([]);
-    setRecentAutoReplies([]);
+    if (!clientId) return;
+    let active = true;
+    setListsLoading(true);
+    setViewsLoading(true);
+    getDashboardJson(`${API_BASE_URL}/api/Crm/datafile-byclientid?clientId=${clientId}`)
+      .then((data) => { if (active) setDashboardLists(Array.isArray(data) ? data : []); })
+      .catch(() => { if (active) setDashboardLists([]); })
+      .finally(() => { if (active) setListsLoading(false); });
+    getDashboardJson(`${API_BASE_URL}/api/Crm/views-by-client?clientId=${clientId}`)
+      .then((data) => { if (active) setDashboardViews(Array.isArray(data) ? data : []); })
+      .catch(() => { if (active) setDashboardViews([]); })
+      .finally(() => { if (active) setViewsLoading(false); });
+    return () => { active = false; };
+  }, [clientId, refreshKey]);
+
+  useEffect(() => {
+    if (!clientId) return;
+    let active = true;
+    setFavoritesLoading(true);
+    fetchFavoriteCollections(clientId)
+      .then((data) => {
+        if (active) {
+          setFavoriteListIds(data.listIds || []);
+          setFavoriteViewIds(data.viewIds || []);
+        }
+      })
+      .catch(() => { if (active) { setFavoriteListIds([]); setFavoriteViewIds([]); } })
+      .finally(() => { if (active) setFavoritesLoading(false); });
+    return () => { active = false; };
+  }, [clientId, refreshKey, favoriteVersion]);
+
+  useEffect(() => {
+    if (!clientId) return;
+    let active = true;
+    setUnsubscribeLoading(true);
+    setMailEventsLoading(true);
+    setWebsiteCountsLoading(true);
+    setUnsubscribedCount(0);
+    setBounceBackCount(0);
+    setAutoReplyCount(0);
     setWebsiteFilteredCounts(null);
-    void fetchDashboardCards();
-  }, [clientId, dateRange]);
+    getDashboardJson(`${API_BASE_URL}/api/Crm/dashboard-recent-unsubscribed?clientId=${clientId}&dateRange=${dateRange}`)
+      .then((data) => { if (active) { setRecentUnsubscribed(data.contacts || []); setUnsubscribedCount(data.totalCount || 0); } })
+      .catch(() => { if (active) { setRecentUnsubscribed([]); setUnsubscribedCount(0); } })
+      .finally(() => { if (active) setUnsubscribeLoading(false); });
+    getDashboardJson(`${API_BASE_URL}/api/Crm/dashboard-recent-mail-events?clientId=${clientId}&dateRange=${dateRange}`)
+      .then((data) => {
+        if (active) {
+          setRecentBounceBack(data.bounceBack || []);
+          setRecentAutoReplies(data.autoReplies || []);
+          setBounceBackCount(data.bounceBackCount || 0);
+          setAutoReplyCount(data.autoReplyCount || 0);
+        }
+      })
+      .catch(() => { if (active) { setRecentBounceBack([]); setRecentAutoReplies([]); setBounceBackCount(0); setAutoReplyCount(0); } })
+      .finally(() => { if (active) setMailEventsLoading(false); });
+    getDashboardJson(`${API_BASE_URL}/api/Crm/dashboard-website-enquiries?clientId=${clientId}&dateRange=${dateRange}`)
+      .then((data) => {
+        if (active && Array.isArray(data)) setWebsiteFilteredCounts(Object.fromEntries(
+          data.map((item: { dataFileId: number; filteredCount: number }) => [item.dataFileId, item.filteredCount])));
+      })
+      .catch(() => { if (active) setWebsiteFilteredCounts(null); })
+      .finally(() => { if (active) setWebsiteCountsLoading(false); });
+    return () => { active = false; };
+  }, [clientId, dateRange, refreshKey]);
 
   useEffect(() => {
     const onChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ clientId: string; changed: boolean }>).detail;
-      if (detail?.clientId === String(clientId) && detail.changed) void fetchDashboardCards();
+      if (detail?.clientId === String(clientId) && detail.changed) setFavoriteVersion((value) => value + 1);
     };
     window.addEventListener(COLLECTION_FAVORITES_CHANGED, onChanged);
     return () => window.removeEventListener(COLLECTION_FAVORITES_CHANGED, onChanged);
-  }, [clientId, dateRange]);
+  }, [clientId]);
 
   const openList = (id: number) => navigate(`/main?tab=DataCampaigns&subtab=List&dataFileId=${id}&clientId=${clientId}&t=${Date.now()}`);
   const openView = (id: number) => {
@@ -780,50 +853,6 @@ const PostOnboardingView: React.FC<{
     sessionStorage.removeItem(`crm_view_state_${clientId}`);
     navigate(`/main?tab=DataCampaigns&subtab=View&t=${Date.now()}`);
   };
-
-  useEffect(() => {
-    if (!clientId) {
-      contactRequestRef.current += 1;
-      activeContactClientRef.current = "";
-      setContacts([]);
-      setContactTotal(0);
-      setHasNextContactPage(false);
-      setContactsLoading(false);
-      lastNoContactSearchRef.current = "";
-      return;
-    }
-    const currentClientId = String(clientId);
-    const clientChanged = activeContactClientRef.current !== currentClientId;
-    if (clientChanged) {
-      contactRequestRef.current += 1;
-      activeContactClientRef.current = currentClientId;
-      setContacts([]);
-      setContactTotal(0);
-      setHasNextContactPage(false);
-      setContactsLoading(true);
-      lastNoContactSearchRef.current = "";
-      if (contactPage !== 1) setContactPage(1);
-      if (contactSearch) setContactSearch("");
-      if (contactPage !== 1 || contactSearch) return;
-    }
-    const delay = contactSearch.trim() ? 300 : 150;
-    const timer = window.setTimeout(() => {
-      fetchContactList();
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [clientId, contactPage, contactSearch, contactTab]);
-
-  useEffect(() => {
-    const onFavoritesChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ clientId: string; changed: boolean }>).detail;
-      if (contactTab === "favorites" && detail?.changed && detail.clientId === String(clientId)) {
-        if (contactPage !== 1) setContactPage(1);
-        else fetchContactList();
-      }
-    };
-    window.addEventListener(FAVORITES_CHANGED_EVENT, onFavoritesChanged);
-    return () => window.removeEventListener(FAVORITES_CHANGED_EVENT, onFavoritesChanged);
-  }, [clientId, contactTab, contactPage, contactSearch]);
 
   useEffect(() => {
     if (!clientId) {
@@ -845,62 +874,9 @@ const PostOnboardingView: React.FC<{
     return "Good evening";
   })();
 
-  if (loading) return (
-    <div className="flex flex-col gap-5">
-      {/* Greeting */}
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <h1 className="text-[26px] font-bold text-gray-900 tracking-tight">
-            {greeting}{firstName !== "there" ? `, ${firstName}` : ""}
-          </h1>
-          <p className="text-[14px] text-gray-600 mt-1">
-            Here's how PitchKraft is performing
-          </p>
-        </div>
-      </div>
-
-      {/* KPI skeleton tiles */}
-      <div className="grid grid-cols-[minmax(90px,0.5fr)_repeat(5,minmax(180px,1fr))] gap-4 overflow-x-auto pb-2">
-        {["Unread emails", "Total contacts", "Emails krafted", "Emails sent", "Send rate", "Kraft rate"].map((label) => (
-          <div key={label} className="rounded-2xl border border-gray-200 bg-white p-5">
-            <div className="text-[12px] font-medium text-gray-400 uppercase tracking-wider">
-              {label}
-            </div>
-            <div className="mt-3 flex items-end justify-between gap-3">
-              <div className="h-7 w-20 max-w-full rounded-md bg-gray-100 animate-pulse" />
-              {label !== "Unread emails" && <div className="h-[52px] w-[120px] rounded-md bg-gray-50 animate-pulse" />}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Chart skeleton */}
-      <div className="rounded-2xl border border-gray-200 bg-white p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <div className="text-[15px] font-semibold text-gray-900">
-              Emails krafted vs sent
-            </div>
-            <div className="text-[12px] text-gray-500 mt-0.5">Loading…</div>
-          </div>
-        </div>
-        <div className="mt-3 h-[220px] rounded-xl bg-gray-50 flex items-center justify-center">
-          <div className="flex flex-col items-center gap-3">
-            <div
-              className="w-8 h-8 rounded-full border-[3px] border-[#e8f5e9] border-t-[#3f9f42]"
-              style={{ animation: "spin 0.8s linear infinite" }}
-            />
-            <p className="text-[12px] text-gray-400 font-medium">Loading data…</p>
-          </div>
-        </div>
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    </div>
-  );
-
   const kraftRate = dashboardSummary.kraftRate;
   const sendRate = dashboardSummary.sendRate;
-  const totalContactsCount = dashboardSummary.totalContacts || contactTotal;
+  const totalContactsCount = dashboardSummary.totalContacts;
   const generatedSeries = chartData.length > 0 ? chartData.map((point) => point.gen) : [0, 0, 0, 0, 0, 0, 0];
   const sentSeries = chartData.length > 0 ? chartData.map((point) => point.sent) : [0, 0, 0, 0, 0, 0, 0];
 
@@ -987,7 +963,7 @@ const PostOnboardingView: React.FC<{
           </span>
           <select
             value={dateRange}
-            onChange={(e) => { setDateRange(e.target.value as DateRange); setContactPage(1); }}
+            onChange={(e) => setDateRange(e.target.value as DateRange)}
             className="h-9 px-3 rounded-lg border border-gray-200 text-[13px] font-medium text-gray-600 bg-white hover:bg-gray-50 cursor-pointer focus:outline-none focus:border-[#3f9f42] max-sm:min-w-0 max-sm:max-w-full"
           >
             {(Object.keys(DATE_RANGE_LABELS) as DateRange[]).map((k) => (
@@ -999,9 +975,12 @@ const PostOnboardingView: React.FC<{
 
       {/* KPI tiles */}
       <div className="grid grid-cols-[minmax(90px,0.5fr)_repeat(5,minmax(180px,1fr))] gap-4 overflow-x-auto pb-2">
-        {tiles.map((t) => (
-          <KpiTile key={t.label} {...t} />
-        ))}
+        {tiles.map((t) => loading && t.label !== "Unread emails" ? (
+          <div key={t.label} className="rounded-2xl border border-gray-200 bg-white p-5" role="status" aria-label={`Loading ${t.label}`}>
+            <div className="text-[12px] font-medium uppercase text-gray-400">{t.label}</div>
+            <div className="mt-3 h-8 w-20 animate-pulse rounded-md bg-gray-100" />
+          </div>
+        ) : <KpiTile key={t.label} {...t} />)}
       </div>
 
       <div className="flex justify-end">
@@ -1031,7 +1010,7 @@ const PostOnboardingView: React.FC<{
           </div>
         </div>
         <div className="mt-3 h-[220px] max-sm:h-[200px] max-sm:min-w-0">
-          <DualLineAreaChart data={chartData} />
+          {loading ? <div className="flex h-full items-center justify-center text-xs text-gray-500" role="status">Loading graph...</div> : <DualLineAreaChart data={chartData} />}
         </div>
       </div> : <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         <section className="rounded-xl border border-gray-200 bg-white min-h-[175px]">
@@ -1040,12 +1019,13 @@ const PostOnboardingView: React.FC<{
             <button type="button" className="text-xs font-medium text-[#2f7a33]" onClick={() => navigate(`/main?tab=DataCampaigns&subtab=List&category=all&t=${Date.now()}`)}>View all</button>
           </div>
           <div className="max-h-56 overflow-y-auto p-3">
-            {dashboardLists.filter((list) => favoriteListIds.includes(list.id)).map((list) =>
-              <button key={list.id} type="button" onClick={() => openList(list.id)} className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
-                <span className="truncate text-sm font-medium text-gray-800">{list.name}</span>
+            {listsLoading || favoritesLoading ? <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading favorite lists...</p> : dashboardLists.filter((list) => favoriteListIds.includes(list.id)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((list) =>
+              <div key={list.id} className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-gray-50">
+                {clientId && <FavoriteCollectionStar clientId={clientId} itemType="list" itemId={list.id} />}
+                <button type="button" onClick={() => openList(list.id)} className="min-w-0 flex-1 truncate text-left text-sm font-medium text-gray-800">{list.name}</button>
                 <span className="shrink-0 text-xs text-gray-500">{list.contactCount ?? 0}</span>
-              </button>)}
-            {!dashboardLists.some((list) => favoriteListIds.includes(list.id)) && <p className="px-2 py-3 text-xs text-gray-500">Star a list to see it here.</p>}
+              </div>)}
+            {!listsLoading && !favoritesLoading && !dashboardLists.some((list) => favoriteListIds.includes(list.id)) && <p className="px-2 py-3 text-xs text-gray-500">Star a list to see it here.</p>}
           </div>
         </section>
         <section className="rounded-xl border border-gray-200 bg-white min-h-[175px]">
@@ -1054,41 +1034,44 @@ const PostOnboardingView: React.FC<{
             <button type="button" className="text-xs font-medium text-[#2f7a33]" onClick={openViews}>View all</button>
           </div>
           <div className="max-h-56 overflow-y-auto p-3">
-            {dashboardViews.filter((view) => favoriteViewIds.includes(view.id)).map((view) =>
-              <button key={view.id} type="button" onClick={() => openView(view.id)} className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
-                <span className="truncate text-sm font-medium text-gray-800">{view.name}</span>
-              </button>)}
-            {!dashboardViews.some((view) => favoriteViewIds.includes(view.id)) && <p className="px-2 py-3 text-xs text-gray-500">Star a view to see it here.</p>}
+            {viewsLoading || favoritesLoading ? <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading favorite views...</p> : dashboardViews.filter((view) => favoriteViewIds.includes(view.id)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((view) =>
+              <div key={view.id} className="flex items-center gap-2 rounded-lg px-2 py-2 hover:bg-gray-50">
+                {clientId && <FavoriteCollectionStar clientId={clientId} itemType="view" itemId={view.id} />}
+                <button type="button" onClick={() => openView(view.id)} className="min-w-0 flex-1 truncate text-left text-sm font-medium text-gray-800">{view.name}</button>
+              </div>)}
+            {!viewsLoading && !favoritesLoading && !dashboardViews.some((view) => favoriteViewIds.includes(view.id)) && <p className="px-2 py-3 text-xs text-gray-500">Star a view to see it here.</p>}
           </div>
         </section>
         <section className="rounded-xl border border-gray-200 bg-white min-h-[175px]">
           <div className="flex items-center justify-between gap-1 border-b border-gray-100 px-2">
             <h2 className="sr-only">Contact and mail activity</h2>
-            <div className="flex min-w-0 gap-0.5 overflow-x-auto" role="tablist" aria-label="Contact and mail activity">
-              {([ ["unsubscribe", "Unsubscribed"], ["bounce", "Bounce back"], ["autoReply", "Auto replies"] ] as const).map(([key, label]) =>
+            <div className="grid min-w-0 flex-1 grid-cols-3 gap-0.5" role="tablist" aria-label="Contact and mail activity">
+              {([ ["unsubscribe", "Unsubscribes"], ["bounce", "Bounce Backs"], ["autoReply", "Auto replies"] ] as const).map(([key, label]) =>
                 <button key={key} type="button" role="tab" aria-selected={activityTab === key}
                   onClick={() => setActivityTab(key)}
-                  className={`shrink-0 whitespace-nowrap px-1.5 py-3 text-sm font-semibold ${activityTab === key ? "border-b-2 border-[#3f9f42] text-[#2f7a33]" : "text-gray-500 hover:text-gray-800"}`}>
-                  {label}
+                  className={`flex min-w-0 flex-wrap items-center justify-center gap-x-1 px-0.5 py-2 text-[11px] font-semibold ${activityTab === key ? "border-b-2 border-[#3f9f42] text-[#2f7a33]" : "text-gray-500 hover:text-gray-800"}`}>
+                  <span className="whitespace-nowrap">{label}</span>
+                  <span>({key === "unsubscribe" ? unsubscribedCount : key === "bounce" ? bounceBackCount : autoReplyCount})</span>
                 </button>)}
             </div>
-            <button type="button" className="shrink-0 px-1 text-sm font-semibold text-[#2f7a33]" title={activityTab === "unsubscribe" ? "Go to view" : "Go to mail"} aria-label={activityTab === "unsubscribe" ? "Go to view" : "Go to mail"} onClick={() => activityTab === "unsubscribe" ? openView(-2) : navigate(`/main?tab=Mail&mailSubTab=${activityTab === "bounce" ? "Dashboard" : "Inbox"}`)}>›</button>
+            <button type="button" className="shrink-0 px-1 text-sm font-semibold text-[#2f7a33]" title={activityTab === "unsubscribe" ? "Go to view" : "Go to mail"} aria-label={activityTab === "unsubscribe" ? "Go to view" : "Go to mail"} onClick={() => activityTab === "unsubscribe" ? openView(-2) : navigate(`/main?tab=Mail&mailSubTab=Dashboard&mailDashboardTab=Details&mailDateRange=${dateRange}&mailActivity=${activityTab}`)}>›</button>
           </div>
           <div className="p-3">
             <p className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wide text-gray-500">Recently {activityTab === "unsubscribe" ? "unsubscribed" : activityTab === "bounce" ? "bounced" : "auto replied"}</p>
-            {activityTab === "unsubscribe" && recentUnsubscribed.map((contact, index) =>
+            {(activityTab === "unsubscribe" ? unsubscribeLoading : mailEventsLoading) && <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading {activityTab === "unsubscribe" ? "unsubscribed contacts" : activityTab === "bounce" ? "bounce backs" : "auto replies"}...</p>}
+            {activityTab === "unsubscribe" && !unsubscribeLoading && recentUnsubscribed.map((contact, index) =>
               <button key={`${contact.email}-${index}`} type="button" onClick={() => openView(-2)} className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
                 <span className="min-w-0"><strong className="block truncate text-xs text-gray-800">{contact.name || contact.email}</strong><span className="block truncate text-[11px] text-gray-500">{contact.company || contact.email}</span></span>
                 <span className="shrink-0 text-[10px] text-gray-400">{new Date(contact.createdAt).toLocaleDateString()}</span>
               </button>)}
-            {activityTab === "unsubscribe" && recentUnsubscribed.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No unsubscribed contacts yet.</p>}
-            {activityTab !== "unsubscribe" && (activityTab === "bounce" ? recentBounceBack : recentAutoReplies).map((item, index) =>
+            {activityTab === "unsubscribe" && !unsubscribeLoading && recentUnsubscribed.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No unsubscribed contacts yet.</p>}
+            {activityTab !== "unsubscribe" && !mailEventsLoading && (activityTab === "bounce" ? recentBounceBack : recentAutoReplies).map((item, index) =>
               <div key={`${item.email}-${index}`} className="flex items-center justify-between gap-2 rounded-lg px-2 py-2">
                 <span className="min-w-0"><strong className="block truncate text-xs text-gray-800">{item.name || item.email || "Contact"}</strong><span className="block truncate text-[11px] text-gray-500">{item.detail || item.email || "—"}</span></span>
                 {item.date && <span className="shrink-0 text-[10px] text-gray-400">{new Date(item.date).toLocaleDateString()}</span>}
               </div>)}
-            {activityTab === "bounce" && recentBounceBack.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No bounce backs yet.</p>}
-            {activityTab === "autoReply" && recentAutoReplies.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No auto replies yet.</p>}
+            {activityTab === "bounce" && !mailEventsLoading && recentBounceBack.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No bounce backs yet.</p>}
+            {activityTab === "autoReply" && !mailEventsLoading && recentAutoReplies.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No auto replies yet.</p>}
           </div>
         </section>
         <section className="rounded-xl border border-gray-200 bg-white min-h-[150px]">
@@ -1097,131 +1080,17 @@ const PostOnboardingView: React.FC<{
             <button type="button" className="text-xs font-medium text-[#2f7a33]" onClick={() => navigate(`/main?tab=DataCampaigns&subtab=List&category=website&t=${Date.now()}`)}>All websites</button>
           </div>
           <div className="max-h-56 overflow-y-auto p-3">
-            {dashboardLists.filter((list) => list.isWebsiteContactList).map((list) =>
+            {listsLoading || websiteCountsLoading ? <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading website enquiries...</p> : dashboardLists.filter((list) => list.isWebsiteContactList).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((list) =>
               <button key={list.id} type="button" onClick={() => openList(list.id)} className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
                 <span className="truncate text-sm font-medium text-gray-800">{list.name}</span>
                 <span className="shrink-0 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-600">{websiteFilteredCounts === null ? "—" : websiteFilteredCounts[list.id] ?? 0}/{list.contactCount ?? 0} enquiries ›</span>
               </button>)}
-            {!dashboardLists.some((list) => list.isWebsiteContactList) && <p className="px-2 py-3 text-xs text-gray-500">No website contact lists yet.</p>}
+            {!listsLoading && !websiteCountsLoading && !dashboardLists.some((list) => list.isWebsiteContactList) && <p className="px-2 py-3 text-xs text-gray-500">No website contact lists yet.</p>}
           </div>
         </section>
       </div>}
 
-      {/* All Contacts */}
-      {clientId && (
-        <div className="rounded-2xl border border-gray-200 bg-white p-5 max-sm:p-4 max-sm:min-w-0">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <div>
-              <div className="flex items-center gap-4 text-[15px] font-semibold">
-                <button type="button" onClick={() => { setContactTab("favorites"); setContactPage(1); }}
-                  className={contactTab === "favorites" ? "text-[#3f9f42] border-b-2 border-[#3f9f42]" : "text-gray-500"}>Favorites</button>
-                <button type="button" onClick={() => { setContactTab("all"); setContactPage(1); }}
-                  className={contactTab === "all" ? "text-[#3f9f42] border-b-2 border-[#3f9f42]" : "text-gray-500"}>All contacts</button>
-              </div>
-              <div className="text-[12px] text-gray-500 mt-0.5">
-                Page {contactPage}
-              </div>
-            </div>
-            <div className="flex items-center gap-3 max-sm:w-full max-sm:flex-wrap">
-              <HelpAndTipsLink href="https://www.pitchkraft.ai/contacts" />
-              {contactsLoading && (
-                <div className="flex items-center gap-2 text-[12px] font-medium text-gray-500" aria-live="polite">
-                  <div className="w-5 h-5 rounded-full border-2 border-[#e8f5e9] border-t-[#3f9f42] animate-spin" />
-                  <span>Loading contacts...</span>
-                </div>
-              )}
-              <input
-                type="text"
-                placeholder="Search name, email or company…"
-                value={contactSearch}
-                onChange={(e) => { setContactSearch(e.target.value); setContactPage(1); }}
-                className="h-9 px-3 rounded-lg border border-gray-200 text-[13px] text-gray-700 placeholder-gray-400 focus:outline-none focus:border-[#3f9f42] w-72 max-sm:min-w-0 max-sm:w-full"
-              />
-            </div>
-          </div>
-
-          <div className="relative mt-4 min-h-[160px] overflow-hidden max-lg:overflow-x-auto rounded-xl border border-gray-100">
-            <table className="w-full min-w-[820px] text-[13px]">
-              <thead>
-                <tr className="text-left text-gray-400 text-[11px] uppercase tracking-wider border-b border-gray-100">
-                  <th className="font-medium pb-2">Favorite</th>
-                  <th className="font-medium pb-2">Name</th>
-                  <th className="font-medium pb-2">Email</th>
-                  <th className="font-medium pb-2">Company</th>
-                  <th className="font-medium pb-2">Job title</th>
-                  <th className="font-medium pb-2">Country</th>
-                  <th className="font-medium pb-2">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {contacts.slice(0, PAGE_SIZE).map((c) => (
-                  <tr key={c.id} className="hover:bg-gray-50">
-                    <td className="py-2.5"><FavoriteContactStar clientId={clientId} contactId={c.id} /></td>
-                    <td className="py-2.5 max-w-[160px] truncate">
-                      <a
-                        href={`/#/contact-details/${c.id}?tab=DataCampaigns&subtab=List&dataFileId=${c.dataFileId}&clientId=${clientId}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-medium text-gray-900 hover:text-[#3f9f42] hover:underline"
-                      >
-                        {c.full_name || "—"}
-                      </a>
-                    </td>
-                    <td className="py-2.5 text-gray-600 max-w-[180px] truncate">{c.email || "—"}</td>
-                    <td className="py-2.5 text-gray-600 max-w-[140px] truncate">{c.company_name || "—"}</td>
-                    <td className="py-2.5 text-gray-600 max-w-[140px] truncate">{c.job_title || "—"}</td>
-                    <td className="py-2.5 text-gray-600">{c.country_or_address || "—"}</td>
-                    <td className="py-2.5">
-                      <ContactStatusBadge row={c} />
-                    </td>
-                  </tr>
-                ))}
-                {!contactsLoading && contacts.length === 0 && (
-                  <tr>
-                    <td colSpan={7} className="py-6 text-center text-gray-400">
-                      {contactTab === "favorites" ? "No favorite contacts yet" : "No contacts found"}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination */}
-          {(() => {
-            if (contactPage === 1 && !hasNextContactPage) return null;
-            return (
-              <div className="flex items-center justify-end gap-2 mt-4 text-[12px] text-gray-500 max-sm:justify-center">
-                <button
-                  type="button"
-                  disabled={contactPage === 1 || contactsLoading}
-                  onClick={() => setContactPage((p) => p - 1)}
-                  className="h-7 px-3 rounded-lg border border-gray-200 disabled:opacity-40 hover:bg-gray-50"
-                >
-                  Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasNextContactPage || contactsLoading}
-                  onClick={() => setContactPage((p) => p + 1)}
-                  className="h-7 px-3 rounded-lg border border-gray-200 disabled:opacity-40 hover:bg-gray-50"
-                >
-                  Next
-                </button>
-              </div>
-            );
-          })()}
-        </div>
-      )}
-
-      <ToastMessage
-        show={toast.show}
-        message={toast.message}
-        type={toast.type}
-        onClose={hideToast}
-        duration={3}
-        position="top-right"
-      />
+      {clientId && <DashboardContactsCard clientId={clientId} refreshKey={refreshKey} />}
 
     </div>
   );
@@ -1324,7 +1193,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const name = firstName || "there";
 
-  if (checking && !stepStatus) {
+  if (checking && !stepStatus && !derivedComplete) {
     return (
       <div className="w-full min-h-full flex items-center justify-center py-20">
         <div className="text-gray-400 text-sm">Loading your workspace…</div>
@@ -1336,7 +1205,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     <div className="w-full min-h-full bg-gray-50">
       {derivedComplete ? (
         <div className="p-6 max-sm:p-3">
-          <PostOnboardingView firstName={name} kpis={kpis ?? {}} clientId={clientId} unreadEmailCount={unreadEmailCount} />
+          <PostOnboardingView key={clientId} firstName={name} kpis={kpis ?? {}} clientId={clientId} unreadEmailCount={unreadEmailCount} />
         </div>
       ) : (
         <div className="p-6 max-sm:p-3">
