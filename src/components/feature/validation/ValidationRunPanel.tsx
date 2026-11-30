@@ -112,6 +112,17 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [enhancementFields, setEnhancementFields] = useState<EnhancementField[]>([]);
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
+
+  /**
+   * Keep a copy of every value this run replaces, under an "Original ..."
+   * column in the contacts grid.
+   *
+   * On by default, and deliberately not remembered between runs: the default
+   * is the safe answer, and a box that quietly stayed unticked from last month
+   * would lose values without anyone choosing that today. Unticking it is a
+   * decision about this run only.
+   */
+  const [preserveOriginals, setPreserveOriginals] = useState(true);
   const [fieldSearch, setFieldSearch] = useState("");
   const [isLoadingFields, setIsLoadingFields] = useState(false);
   /** The saved column-and-instruction combinations for this account. */
@@ -515,6 +526,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         // behind by switching checks cannot travel with a different run.
         fields: selected?.requiresFields ? selectedFields : undefined,
         instructions: selected?.requiresFields ? instructions.trim() || null : undefined,
+        // Travels with the run rather than with the accept: the copy can only
+        // be taken at the moment a value is replaced, which is a click the
+        // user makes later, from the grid, where this panel is long closed.
+        preserveOriginals: selected?.requiresFields ? preserveOriginals : undefined,
       });
 
       setJob(started);
@@ -1442,6 +1457,57 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                   ` ${MAX_ENHANCEMENT_FIELDS} columns is the most one run can cover.`}
               </span>
             </div>
+
+            {/* ---------- Keep the values this run replaces ---------- */}
+            <label
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 9,
+                marginTop: 8,
+                padding: "10px 12px",
+                borderRadius: 10,
+                border: `1px solid ${preserveOriginals ? "#cfe6d0" : "#eef0f3"}`,
+                background: preserveOriginals ? "#f1f8f2" : "#fff",
+                cursor: isRunning ? "not-allowed" : "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={preserveOriginals}
+                disabled={isRunning}
+                onChange={(e) => setPreserveOriginals(e.target.checked)}
+                style={{ marginTop: 2, accentColor: "#3f9f42" }}
+              />
+
+              <span style={{ minWidth: 0 }}>
+                <span
+                  style={{
+                    display: "block",
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: "#0b1220",
+                  }}
+                >
+                  Keep the original values
+                </span>
+
+                <span
+                  style={{
+                    display: "block",
+                    marginTop: 2,
+                    fontSize: 11.5,
+                    lineHeight: 1.45,
+                    color: "#6b7280",
+                  }}
+                >
+                  When you accept a correction, what the column held before is kept in an
+                  “Original …” column — tick it on in the grid’s Columns panel to see them.
+                  A column enriched before keeps the copy it already has, so the oldest
+                  value is never lost.
+                </span>
+              </span>
+            </label>
           </div>
 
         </>

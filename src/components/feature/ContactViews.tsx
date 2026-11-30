@@ -482,6 +482,62 @@ const getCustomFieldValue = (contact: any, fieldName: string) => {
   return "";
 };
 
+/** The nested bag of pre-enrichment copies, however the row carries it. */
+const readOriginalValues = (contact: any): Record<string, any> => {
+  let values = contact?.originalValues;
+
+  if (typeof values === "string") {
+    try {
+      values = JSON.parse(values);
+    } catch {
+      return {};
+    }
+  }
+
+  return values && typeof values === "object" ? values : {};
+};
+
+/**
+ * One column per "Original ..." heading present anywhere in the export.
+ *
+ * Collected from the nested object only, never by scanning the row for keys
+ * that start with "Original": a client is free to name a real attribute
+ * "Original source", and that one belongs to getCustomFieldColumns. Sorted,
+ * because a union taken across rows would otherwise order the columns by
+ * whichever contact happened to be enriched first.
+ */
+const getOriginalValueColumns = (data: any[]): CsvColumn[] => {
+  const headers = new Set<string>();
+
+  data.forEach((contact) =>
+    Object.keys(readOriginalValues(contact)).forEach((key) => {
+      if (key.trim()) headers.add(key.trim());
+    })
+  );
+
+  return Array.from(headers)
+    .sort((a, b) => a.localeCompare(b))
+    .map((header) => ({
+      key: `original_${normalizeCustomFieldKey(header)}`,
+      header,
+      getValue: (contact: any) => {
+        const values = readOriginalValues(contact);
+
+        if (header in values) return values[header] ?? "";
+
+        // The copy a just-accepted correction patched onto the row can arrive
+        // under a differently-cased heading than the one the server sent,
+        // since the server's dictionary is case-insensitive and the browser's
+        // is not.
+        const matched = Object.entries(values).find(
+          ([key]) => key.trim().toLowerCase() === header.toLowerCase()
+        );
+
+        return matched ? matched[1] ?? "" : "";
+      },
+    }));
+};
+
 const getTrackingCampaignIds = (groups: FilterGroup[]) =>
   Array.from(
     new Set(
@@ -593,6 +649,18 @@ const ContactViews: React.FC<ContactViewsProps> = ({
             // camel-cased, so `company_industry` has to be written as
             // `companyIndustry` or the cell never changes.
             next[change.columnKey || change.field] = change.value;
+          }
+
+          // Set only by the accept that actually took the copy. Written to
+          // both places for the same reason a custom attribute is: the table
+          // reads the flattened key, and anything walking the row reads the
+          // nested object.
+          if (change.originalColumnKey) {
+            next.originalValues = {
+              ...(next.originalValues ?? {}),
+              [change.originalColumnKey]: change.originalValue ?? null,
+            };
+            next[change.originalColumnKey] = change.originalValue ?? null;
           }
 
           // A name correction rebuilds first and last as well, and those are
@@ -1095,7 +1163,21 @@ const handleDeleteContacts = () => {
     ];
 
     const customColumns = getCustomFieldColumns(data);
-    const columnsToExport = [...baseColumns, ...customColumns];
+
+    // Last, and after the custom attributes they shadow, so the live value and
+    // the value it replaced are not separated by thirty other columns. Any
+    // heading a custom attribute already claimed is dropped rather than
+    // exported twice — the attribute's own column is the one with a header the
+    // client recognises.
+    const takenHeaders = new Set(
+      [...baseColumns, ...customColumns].map((column) => column.header.toLowerCase())
+    );
+
+    const originalColumns = getOriginalValueColumns(data).filter(
+      (column) => !takenHeaders.has(column.header.toLowerCase())
+    );
+
+    const columnsToExport = [...baseColumns, ...customColumns, ...originalColumns];
     const headers = columnsToExport.map((col) => col.header);
 
     const csvRows = [

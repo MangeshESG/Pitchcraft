@@ -181,6 +181,17 @@ export interface AppliedSuggestion {
    * `customFieldName` is where that one lives.
    */
   columnKey?: string | null;
+  /**
+   * The "Original ..." column a copy of the replaced value was just filed
+   * under, and what it holds. Both null unless this accept was the one that
+   * took the copy: a column enriched before already has its original on the
+   * row as fetched, and a run with the box unticked keeps none at all.
+   *
+   * Patched onto the row from here rather than refetched, so the new column
+   * appears in the grid the moment the correction is accepted.
+   */
+  originalColumnKey?: string | null;
+  originalValue?: string | null;
   value: string;
   fullName?: string | null;
   firstName?: string | null;
@@ -631,6 +642,15 @@ export const runValidation = async (request: {
   fields?: string[];
   /** Enhancement only: what the user asked for, in their own words. */
   instructions?: string | null;
+  /**
+   * Enhancement only: keep a copy of every value the run's suggestions
+   * replace, under an "Original ..." column.
+   *
+   * Omitting it preserves originals — the server defaults it to true, because
+   * losing a value because a flag went unsent is not a failure the user could
+   * have seen coming.
+   */
+  preserveOriginals?: boolean;
   requestedBy?: string;
 }): Promise<ValidationJob> => {
   const json = await postJson(
