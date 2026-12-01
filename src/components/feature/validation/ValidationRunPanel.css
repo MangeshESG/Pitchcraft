@@ -1,0 +1,19 @@
+/*
+ * The run panel is two columns wide — the settings on the left, the columns
+ * the run will cover on the right. Below a laptop's width there is no room
+ * for both side by side, so they stack and the rule between them goes away.
+ */
+@media (max-width: 1100px) {
+  .validation-run-panel-columns {
+    flex-direction: column !important;
+    gap: 22px !important;
+  }
+
+  .validation-run-panel-left {
+    width: 100% !important;
+  }
+
+  .validation-run-panel-divider {
+    display: none !important;
+  }
+}

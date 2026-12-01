@@ -25,6 +25,18 @@
     font-size: 17px !important;
   }
 
+  /* A title that carries a subtitle sits in its own block, so it keeps clear
+     of the close button the same way a bare title does. */
+  .common-side-panel-header > .common-side-panel-title-group {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: 42px;
+  }
+
+  .common-side-panel-header > .common-side-panel-title-group > h3 {
+    font-size: 17px !important;
+  }
+
   .common-side-panel-header > button:last-child {
     position: absolute;
     top: 12px;
