@@ -390,6 +390,37 @@
 }
 .dt-td-check { width: 44px; padding: 0 0 0 16px !important; }
 
+/* ============ ENRICHED CELLS ============ */
+/* A value a validation or enrichment run wrote, rather than one the client
+   uploaded. Tinted rather than badged: on a grid read left to right the point
+   is to see at a glance which columns on this row are no longer the original,
+   and a per-cell badge is invisible until you look for it. The dot is there
+   so the mark is not carried by colour alone, and the whole cell takes a
+   tooltip naming the check, the value it replaced and its evidence. */
+.dt-table td.dt-td--enriched {
+  position: relative;
+  background: #fdecec;
+  box-shadow: inset 2px 0 0 #e9a6a6;
+  cursor: help;
+}
+.dt-table tbody tr:hover td.dt-td--enriched,
+.dt-table tbody tr.is-selected td.dt-td--enriched {
+  background: #fbdede;
+}
+/* Sits in the cell's own padding, out of the text's way: a name cell is an
+   avatar beside two stacked lines, and a dot in the flow would land under it
+   on a line of its own. */
+.dt-table td.dt-td--enriched::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d96a6a;
+}
+
 /* Expanded rows: the comments and corrections are in the cells, so they need
    room to read and the scores have to sit at the top of the row rather than
    floating in the middle of a paragraph. */

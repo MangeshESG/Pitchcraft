@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import PaginationControls from "./PaginationControls";
 import CommonSidePanel from "../common/CommonSidePanel";
 import ValidateContactsButton, { ValidationRunProgress } from "./validation/ValidateContactsButton";
+import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCells";
+import EnrichedValueCell from "./validation/EnrichedValueCell";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import type { ColumnPreference } from "../../api/columnPreferences";
@@ -779,6 +781,22 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
   const visibleColumns = columns.filter((c) => c.visible);
 
+  /**
+   * Which cells a validation or enrichment run rewrote, per row.
+   *
+   * Worked out once per page of data rather than per render: reading them
+   * means parsing up to five JSON blobs off every row, and the grid
+   * re-renders on every sort, search keystroke and column toggle. Keyed by
+   * the row object, which sorting and paging pass through untouched.
+   */
+  const enrichedByRow = useMemo(() => {
+    const byRow = new WeakMap<object, Record<string, EnrichedCell>>();
+    processedData.forEach((row: any) => {
+      if (row && typeof row === "object") byRow.set(row, enrichedCellsForRow(row));
+    });
+    return byRow;
+  }, [processedData]);
+
   // ---------- Twin horizontal scrollbars ----------
   // A wide column set is otherwise only scrollable from the bottom of the
   // grid, which on a full page of rows is off screen. The strip above the
@@ -1438,6 +1456,9 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                 displayData.map((item, index) => {
                   const id         = item[primaryKey]?.toString();
                   const isSelected = !!selectedItems?.has(id);
+                  // Which of this row's cells a validation or enrichment run
+                  // rewrote, so they can be told apart from what was uploaded.
+                  const enriched   = enrichedByRow.get(item) ?? {};
                   return (
                     <tr key={id || index} className={isSelected ? "is-selected" : ""}>
                       {leadingColumn && !showCheckboxes && renderLeadingBodyCell(item)}
@@ -1445,14 +1466,26 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       {visibleColumns.map((column) => {
                         const isNameCol = ["name", "full_name", "first_name"].includes(column.key);
                         const hasCustomFormatter = !!customFormatters[column.key];
+                        // Tinted when a check rewrote this cell. Keyed in lower
+                        // case because a generated column keeps whatever
+                        // casing the row carried.
+                        const mark = column.key === "checkbox"
+                          ? undefined
+                          : enriched[column.key.toLowerCase()];
+                        const content = isNameCol && !hasCustomFormatter
+                          ? renderNameCell(item)
+                          : getFormattedValue(item, column, index);
                         const bodyCell = (
                           <td
                             key={column.key}
-                            className={column.key === "checkbox" ? "dt-td-check" : ""}
+                            className={[
+                              column.key === "checkbox" ? "dt-td-check" : "",
+                              mark ? "dt-td--enriched" : "",
+                            ].filter(Boolean).join(" ")}
                           >
-                            {isNameCol && !hasCustomFormatter
-                              ? renderNameCell(item)
-                              : getFormattedValue(item, column, index)}
+                            {mark
+                              ? <EnrichedValueCell mark={mark}>{content}</EnrichedValueCell>
+                              : content}
                           </td>
                         );
                         if (column.key === "checkbox" && (leadingColumn || showProfileCol)) {

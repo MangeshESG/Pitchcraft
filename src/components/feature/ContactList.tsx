@@ -1316,6 +1316,8 @@ const formatTimeIST = formatUserTime;
    * has to sit above both.
    */
   const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
+  /** Same arrangement for the segment detail's builder. */
+  const [isSegmentFilterOpen, setIsSegmentFilterOpen] = useState(false);
 
   // Add view mode states
   const [viewMode, setViewMode] = useState<"list" | "detail">("list");
@@ -4017,10 +4019,27 @@ const filterFields: any = useMemo(() => {
                     }
                   }}
                   isRefreshing={isLoadingDetail}
+                  headerActions={
+                    <button
+                      type="button"
+                      className="fb-trigger"
+                      onClick={() => setIsSegmentFilterOpen((open) => !open)}
+                      aria-expanded={isSegmentFilterOpen}
+                    >
+                      + Build view
+                    </button>
+                  }
                   customHeader={
                     <>
-                      <div style={{ marginBottom: 16 }}>
+                      {/* No gap under it while it is closed: the builder
+                          renders nothing, but stays mounted so the rules
+                          already built survive being hidden. */}
+                      <div style={{ marginBottom: isSegmentFilterOpen ? 16 : 0 }}>
                         <FilterBuilder
+                          collapsed={!isSegmentFilterOpen}
+                          onCollapsedChange={(collapsed) =>
+                            setIsSegmentFilterOpen(!collapsed)
+                          }
                           data={allDetailContacts}
                           fields={filterFields}
                           onFiltered={(data) => {

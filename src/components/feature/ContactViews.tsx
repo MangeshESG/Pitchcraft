@@ -759,6 +759,14 @@ const ContactViews: React.FC<ContactViewsProps> = ({
   const [isEditPanelOpen, setIsEditPanelOpen] = useState(false);
   const [isUpdatingView, setIsUpdatingView] = useState(false);
   const [editorAutoExpand, setEditorAutoExpand] = useState(false);
+  /**
+   * Whether the view detail's filter/view editor is open.
+   *
+   * It is held here rather than inside the builder because the button that
+   * opens it now lives in the grid's own header, beside Refresh - the two are
+   * in different components, so the state they share has to sit above both.
+   */
+  const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
   const [viewActionsAnchor, setViewActionsAnchor] = useState<string | null>(null);
   const [downloadingViewId, setDownloadingViewId] = useState<number | null>(null);
   const [showBulkUpdatePanel, setShowBulkUpdatePanel] = useState(false);
@@ -2331,6 +2339,7 @@ const handleDeleteContacts = () => {
   const openView = async (view: ViewItem, expandEditor = false) => {
     setViewActionsAnchor(null);
     setEditorAutoExpand(expandEditor);
+    setIsDetailFilterOpen(expandEditor);
     setSelectedView(view);
     setViewMode("detail");
     onViewModeChange?.("detail");
@@ -2526,9 +2535,13 @@ const handleDeleteContacts = () => {
   ) : (
   <>
     {selectedView && !selectedView.isSystem && (
-      <div style={{ marginBottom: 20 }}>
+      // No gap under it while it is closed: the builder renders nothing, but
+      // stays mounted so the rules already built survive being hidden.
+      <div style={{ marginBottom: isDetailFilterOpen ? 20 : 0 }}>
         <FilterBuilder
           key={`${selectedView.id}-${selectedView.filtersJson || ""}`}
+          collapsed={!isDetailFilterOpen}
+          onCollapsedChange={(collapsed) => setIsDetailFilterOpen(!collapsed)}
           data={baseViewContacts}
           fields={normalizedFilterFields}
           clientId={clientId}
@@ -2939,6 +2952,18 @@ const handleDeleteContacts = () => {
               }}
               isRefreshing={isLoadingViewContacts}
               columnNameMap={viewColumnNameMap}
+              headerActions={
+                selectedView && !selectedView.isSystem && !viewMetaMissing ? (
+                  <button
+                    type="button"
+                    className="fb-trigger"
+                    onClick={() => setIsDetailFilterOpen((open) => !open)}
+                    aria-expanded={isDetailFilterOpen}
+                  >
+                    ✎ Edit view
+                  </button>
+                ) : undefined
+              }
               customHeader={detailHeader}
             />
           </div>
