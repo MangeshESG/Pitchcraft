@@ -10,9 +10,11 @@ import {
   Globe,
   MessageSquarePlus,
   Mic,
+  Plus,
   RotateCcw,
   SlidersHorizontal,
   Square,
+  X,
 } from "lucide-react";
 import API_BASE_URL from "../../../config";
 import { lessPriorityButtonStyle } from "../../../styles/buttonStyles";
@@ -110,28 +112,33 @@ const CONTACT_QA_SOURCES_STORAGE_PREFIX = "contact_qa_sources";
 // the API resolves it server-side.
 
 interface ContactQASuggestion {
-  /** The card heading. The prompt itself is too long to read at a glance. */
+  id?: number;
   title: string;
   prompt: string;
+  system?: boolean;
 }
 
 const SUGGESTED_QUESTIONS: ContactQASuggestion[] = [
   {
     title: "Questions already asked",
     prompt: "What questions has this contact already been asked in previous emails?",
+    system: true,
   },
   {
     title: "Catch me up",
     prompt: "Summarize this contact's profile, notes, and outreach history.",
+    system: true,
   },
   {
     title: "What to ask next",
     prompt: "What would be the best follow-up question to ask next?",
+    system: true,
   },
   {
     title: "Signals & objections",
     prompt:
       "List any signals of interest, objections, or gaps in the conversation so far.",
+    system: true,
   },
 ];
 
@@ -587,6 +594,10 @@ const ContactQA: React.FC<ContactQAProps> = ({
   );
   const [userRole, setUserRole] = useState<string>("");
   const [question, setQuestion] = useState("");
+  const [savedQuestions, setSavedQuestions] = useState<Array<{ id: number; question: string }>>([]);
+  const [questionSaveError, setQuestionSaveError] = useState("");
+  const [isSavingQuestion, setIsSavingQuestion] = useState(false);
+  const [deletingQuestionId, setDeletingQuestionId] = useState<number | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState("");
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -986,8 +997,6 @@ const ContactQA: React.FC<ContactQAProps> = ({
     setUserRole(isAdmin ? "ADMIN" : "USER");
   }, []);
 
-  // Scrolling now moves whichever ancestor actually scrolls, since the pane
-  // itself no longer does.
   const scrollToComposer = (behavior: ScrollBehavior = "smooth") => {
     dockRef.current?.scrollIntoView({ behavior, block: "end" });
   };
@@ -1063,13 +1072,69 @@ const ContactQA: React.FC<ContactQAProps> = ({
     hasAnySourceSelected &&
     (contactContext.hasSelectedContext || selectedSources.internet);
 
-  const suggestedQuestions = useMemo(
+  const suggestedQuestions = useMemo<ContactQASuggestion[]>(
     () =>
-      selectedSources.internet
-        ? [INTERNET_RESEARCH_SUGGESTION, ...SUGGESTED_QUESTIONS]
-        : SUGGESTED_QUESTIONS,
-    [selectedSources.internet],
+      [
+        ...(selectedSources.internet ? [INTERNET_RESEARCH_SUGGESTION] : []),
+        ...SUGGESTED_QUESTIONS,
+        ...savedQuestions.map((item) => ({ id: item.id, title: item.question, prompt: item.question })),
+      ],
+    [selectedSources.internet, savedQuestions],
   );
+
+  useEffect(() => {
+    if (clientId <= 0) return;
+    let active = true;
+    fetch(`${API_BASE_URL}/api/Crm/qa-questions?clientId=${clientId}`)
+      .then((response) => {
+        if (!response.ok) throw new Error("Could not load saved questions.");
+        return response.json();
+      })
+      .then((items) => { if (active) setSavedQuestions(items); })
+      .catch(() => { if (active) setSavedQuestions([]); });
+    return () => { active = false; };
+  }, [clientId]);
+
+  const saveQuestion = async () => {
+    const value = question.trim();
+    if (!value || value.length > 500 || isSavingQuestion || isSending) return;
+    setIsSavingQuestion(true);
+    setQuestionSaveError("");
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/Crm/qa-questions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, question: value }),
+      });
+      if (!response.ok) throw new Error("Could not save question. Please try again.");
+      const saved = await response.json();
+      setSavedQuestions((items) => [...items, saved]);
+      setQuestion("");
+    } catch (saveError) {
+      setQuestionSaveError(saveError instanceof Error ? saveError.message : "Could not save question.");
+    } finally {
+      setIsSavingQuestion(false);
+    }
+  };
+
+  const deleteQuestion = async (questionId: number) => {
+    if (deletingQuestionId !== null) return;
+    setDeletingQuestionId(questionId);
+    setQuestionSaveError("");
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/Crm/qa-questions/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, questionId }),
+      });
+      if (!response.ok) throw new Error("Could not delete question. Please try again.");
+      setSavedQuestions((items) => items.filter((item) => item.id !== questionId));
+    } catch (deleteError) {
+      setQuestionSaveError(deleteError instanceof Error ? deleteError.message : "Could not delete question.");
+    } finally {
+      setDeletingQuestionId(null);
+    }
+  };
 
   const selectedRecordSourceCount = useMemo(
     () => RECORD_SOURCE_OPTIONS.filter((option) => selectedSources[option.key]).length,
@@ -1145,7 +1210,7 @@ const ContactQA: React.FC<ContactQAProps> = ({
     historyOverride?: ContactQAMessage[],
   ) => {
     const prompt = (overrideQuestion ?? question).trim();
-    if (!prompt || isSending || !hasContext || questionInFlightRef.current) return;
+    if (!prompt || isSending || isSavingQuestion || !hasContext || questionInFlightRef.current) return;
     questionInFlightRef.current = true;
 
     if (onBeforeQuestion) {
@@ -1322,7 +1387,6 @@ const ContactQA: React.FC<ContactQAProps> = ({
     <div className="contact-qa-shell">
       <header className="contact-qa-topbar">
         <div className="contact-qa-identity">
-          <img src={witchLogo} alt="" className="contact-qa-identity-logo" />
           <div className="contact-qa-identity-text">
             <h3 className="contact-qa-identity-title">Ask about {contactFirstName}</h3>
             <p className="contact-qa-identity-meta">{contextSummaryLine}</p>
@@ -1388,7 +1452,6 @@ const ContactQA: React.FC<ContactQAProps> = ({
         <div className="contact-qa-thread">
           {messages.length === 0 ? (
             <div className="contact-qa-welcome">
-              <img src={witchLogo} alt="" className="contact-qa-welcome-logo" />
               <h4 className="contact-qa-welcome-title">
                 Ask anything about {contactFirstName}
               </h4>
@@ -1400,16 +1463,32 @@ const ContactQA: React.FC<ContactQAProps> = ({
 
               <div className="contact-qa-cards">
                 {suggestedQuestions.map((suggestion) => (
-                  <button
-                    key={suggestion.prompt}
-                    type="button"
-                    className="contact-qa-card"
-                    onClick={() => sendQuestion(suggestion.prompt)}
-                    disabled={loading || isSending || !hasContext}
-                  >
-                    <span className="contact-qa-card-title">{suggestion.title}</span>
-                    <span className="contact-qa-card-text">{suggestion.prompt}</span>
-                  </button>
+                  <div key={suggestion.id != null ? `saved-${suggestion.id}` : suggestion.prompt} className="contact-qa-card">
+                    <button
+                      type="button"
+                      className="contact-qa-card-question"
+                      onClick={() => sendQuestion(suggestion.prompt)}
+                      disabled={loading || isSending || !hasContext}
+                    >
+                      <span className="contact-qa-card-heading">
+                        <span className="contact-qa-card-title">{suggestion.title}</span>
+                        {suggestion.system && <span className="contact-qa-card-system">System question</span>}
+                      </span>
+                      {suggestion.system && <span className="contact-qa-card-description">{suggestion.prompt}</span>}
+                    </button>
+                    {suggestion.id != null && (
+                      <button
+                        type="button"
+                        className="contact-qa-card-delete"
+                        onClick={() => suggestion.id != null && deleteQuestion(suggestion.id)}
+                        disabled={deletingQuestionId === suggestion.id}
+                        aria-label={`Delete question: ${suggestion.title}`}
+                        title="Delete question"
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             </div>
@@ -1508,6 +1587,7 @@ const ContactQA: React.FC<ContactQAProps> = ({
 
       <div className="contact-qa-dock" ref={dockRef}>
         {error && <div className="contact-qa-error">{error}</div>}
+        {questionSaveError && <div className="contact-qa-error" role="alert">{questionSaveError}</div>}
 
         <div className="contact-qa-form">
           <textarea
@@ -1524,7 +1604,7 @@ const ContactQA: React.FC<ContactQAProps> = ({
                   ? `Ask anything about ${contactFirstName}...`
                   : "Contact context is still loading..."
             }
-            disabled={loading || isSending || !hasContext}
+            disabled={loading || isSending || isSavingQuestion || !hasContext}
           />
 
           <div className="contact-qa-actions">
@@ -1600,6 +1680,16 @@ const ContactQA: React.FC<ContactQAProps> = ({
                 <Globe size={15} aria-hidden="true" />
                 Search web
               </button>
+              <button
+                type="button"
+                className="contact-qa-tool"
+                onClick={saveQuestion}
+                disabled={!question.trim() || question.trim().length > 500 || loading || isSending || isSavingQuestion || clientId <= 0}
+                title={question.trim().length > 500 ? "Questions can be up to 500 characters" : "Save this question"}
+              >
+                <Plus size={15} aria-hidden="true" />
+                {isSavingQuestion ? "Saving..." : "Add question"}
+              </button>
             </div>
 
             <div className="contact-qa-actions-right">
@@ -1622,7 +1712,7 @@ const ContactQA: React.FC<ContactQAProps> = ({
                   type="button"
                   className="contact-qa-send"
                   onClick={() => sendQuestion()}
-                  disabled={loading || !question.trim() || !hasContext}
+                  disabled={loading || isSavingQuestion || !question.trim() || !hasContext}
                   title="Send"
                   aria-label="Send"
                 >
