@@ -4248,6 +4248,10 @@ try {
                     initialTab={contactsSubTab}
                     onTabChange={setContactsSubTab}
                     onAddContactClick={() => setShowDataFileUpload(true)}
+                    // Reaches the validate panel, which offers the system-brief
+                    // and system-preset checkboxes to an admin only. Without it
+                    // userRole is undefined and every account looks like a user.
+                    userRole={userRole}
                   />
                 </div>
 
