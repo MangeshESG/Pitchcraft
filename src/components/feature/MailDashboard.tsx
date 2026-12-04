@@ -5,7 +5,6 @@ import DynamicContactsTable from "./DynamicContactsTable";
 import AppModal from "../common/AppModal";
 import { useAppModal } from "../../hooks/useAppModal";
 import SegmentModal from "../common/SegmentModal";
-import LoadingSpinner from "../common/LoadingSpinner";
 import BulkUpdatePanel from "./BulkUpdatePanel";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faTrashAlt } from "@fortawesome/free-regular-svg-icons";
@@ -481,6 +480,9 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
     () => resolveDateRangePreset(DEFAULT_DATE_RANGE_PRESET).endDate
   );
   const [loading, setLoading] = useState(false);
+  const [countsLoading, setCountsLoading] = useState(true);
+  const [countsRefreshKey, setCountsRefreshKey] = useState(0);
+  const countsRequestRef = useRef(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [allEventData, setAllEventData] = useState<EventItem[]>([]);
   const [allEmailLogs, setAllEmailLogs] = useState<any[]>([]);
@@ -673,17 +675,7 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
 
   const appModal = useAppModal();
 
-  const [isLoading, setIsLoading] = useState(false);
-  const [loadingMessage, setLoadingMessage] = useState("Loading...");
-  const withLoader = async (message: string, operation: () => Promise<void>) => {
-    setLoadingMessage(message);
-    setIsLoading(true);
-    try {
-      await operation();
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  const withLoader = async (_message: string, operation: () => Promise<void>) => operation();
   // =================== ALL useEffect hooks ===================
 
   // 1. Initialize component - Updated to use selectedCampaign
@@ -809,7 +801,6 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
             cachedEvents,
             cachedAllLogs
           );
-          await fetchDashboardCardCounts(campaignToLoad);
 
           console.log("✅ Initialization complete with cached data");
         } else {
@@ -940,7 +931,7 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
   }, [selectedSender, senderOptions]);
 
   useEffect(() => {
-    if (!effectiveUserId || !isVisible || !campaignsLoaded) return;
+    if (!effectiveUserId || !isVisible) return;
 
     const fetchCampaignEmailCounts = async () => {
       try {
@@ -973,7 +964,7 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
     };
 
     fetchCampaignEmailCounts();
-  }, [effectiveUserId, token, isVisible, campaignsLoaded, startDate, endDate, selectedSender]);
+  }, [effectiveUserId, token, isVisible, startDate, endDate, selectedSender]);
 
   // 3. Fetch data when selectedCampaign changes
   useEffect(() => {
@@ -1015,7 +1006,6 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
         cachedEvents,
         cachedAllLogs
       );
-      fetchDashboardCardCounts(selectedCampaign);
 
       console.log("✅ State updated with cached data");
     } else {
@@ -1045,9 +1035,6 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
   useEffect(() => {
     if ((allEventData.length > 0 || allEmailLogs.length > 0) && isVisible) {
       processDataWithDateFilter(allEventData, allEmailLogs);
-      if (selectedCampaign) {
-        fetchDashboardCardCounts(selectedCampaign);
-      }
     }
   }, [allEventData, allEmailLogs, isVisible, excludeBots]);
 
@@ -1306,12 +1293,6 @@ const MailDashboard: React.FC<MailDashboardProps> = ({
     emailFilterType,
   ]);
 
-  // =================== NOW AFTER ALL HOOKS - EARLY RETURN ===================
-  if (!effectiveUserId || !isVisible) {
-    return null;
-  }
-
-  // =================== ALL FUNCTIONS AFTER EARLY RETURN ===================
   const saveCurrentState = () => {
     if (!selectedCampaign) {
       console.log("⚠️ Skipping state save - no selectedCampaign");
@@ -1386,6 +1367,8 @@ const fetchEmailLogs = async (
 const fetchDashboardCardCounts = async (campaignId: string) => {
   if (!effectiveUserId || !campaignId) return;
 
+  const requestId = ++countsRequestRef.current;
+  setCountsLoading(true);
   try {
     const campaignIdNumber =
       campaignId === ALL_CAMPAIGNS_VALUE ? undefined : Number(campaignId);
@@ -1406,6 +1389,7 @@ const fetchDashboardCardCounts = async (campaignId: string) => {
 
     const counts = response.data || {};
     const sent = Number(counts.sent ?? 0);
+    if (requestId !== countsRequestRef.current) return;
     setRequestCount(sent);
     setTotalStats({
       sent,
@@ -1418,8 +1402,21 @@ const fetchDashboardCardCounts = async (campaignId: string) => {
     });
   } catch (error) {
     console.error("Dashboard: Error loading card counts:", error);
+  } finally {
+    if (requestId === countsRequestRef.current) setCountsLoading(false);
   }
 };
+
+  useEffect(() => {
+    if (isVisible && effectiveUserId && selectedCampaign) {
+      void fetchDashboardCardCounts(selectedCampaign);
+    }
+  }, [isVisible, effectiveUserId, selectedCampaign, startDate, endDate, selectedSender, excludeBots, countsRefreshKey]);
+
+  if (!effectiveUserId || !isVisible) {
+    return null;
+  }
+
   // Updated fetchLogsByCampaign function
 const fetchLogsByCampaign = async (campaignId: string) => {
   await withLoader("Loading campaign data...", async () => {
@@ -1447,7 +1444,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
       let allEmailLogsData: any[] = [];
 
       // ✅ ONLY CAMPAIGN BASED TRACKING
-      const trackingResponse = await axios.get(
+      const trackingPromise = axios.get(
         `${API_BASE_URL}/api/Crm/gettrackinglogs`,
         {
           params: {
@@ -1461,10 +1458,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
         }
       );
 
-      allTrackingData = asArray<EventItem>(trackingResponse.data);
-
-      // ✅ ONLY CAMPAIGN BASED EMAIL LOGS
-      allEmailLogsData = asArray<any>(await fetchEmailLogs(
+      const emailLogsPromise = fetchEmailLogs(
         clientId,
         campaignIdNumber,
         startDate,
@@ -1473,7 +1467,15 @@ const fetchLogsByCampaign = async (campaignId: string) => {
         undefined,
         undefined,
         outboxId
-      ));
+      );
+      const [trackingResult, emailLogsResult] = await Promise.allSettled([trackingPromise, emailLogsPromise]);
+      if (trackingResult.status === "rejected") {
+        console.error("Dashboard: Error loading tracking logs:", trackingResult.reason);
+      }
+      allTrackingData = trackingResult.status === "fulfilled"
+        ? asArray<EventItem>(trackingResult.value.data) : [];
+      allEmailLogsData = emailLogsResult.status === "fulfilled"
+        ? asArray<any>(emailLogsResult.value) : [];
 
       // ✅ SET STATE
       setAllEventData(allTrackingData);
@@ -1496,7 +1498,6 @@ const fetchLogsByCampaign = async (campaignId: string) => {
         allTrackingData,
         allEmailLogsData
       );
-      await fetchDashboardCardCounts(campaignId);
 
       console.log(
         `✅ Campaign ${campaignId} loaded: ${allTrackingData.length} events, ${allEmailLogsData.length} logs`
@@ -1508,17 +1509,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
       setAllEmailLogs([]);
       setEmailLogs([]);
       setFilteredEventData([]);
-      setRequestCount(0);
       setDailyStats([]);
-      setTotalStats({
-        sent: 0,
-        opens: 0,
-        clicks: 0,
-        totalClicks: 0,
-        errors: 0,
-        bounceback: 0,
-        autoReplies: 0,
-      });
 
       setDataFetchedForCampaign(getDashboardCacheKey(campaignId));
     } finally {
@@ -3088,6 +3079,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
   const handleRefresh = async () => {
     if (!selectedCampaign) return;
 
+    setCountsRefreshKey((key) => key + 1);
     await withLoader("Refreshing data...", async () => {
       setIsRefreshing(true);
       setDataFetchedForCampaign("");
@@ -3101,7 +3093,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
     });
   };
 
-  if (campaignsLoaded && !isLoading && availableCampaigns.length === 0) {
+  if (campaignsLoaded && availableCampaigns.length === 0) {
     return (
       <div className="md-root" style={{ display: isVisible ? "block" : "none" }}>
         <MailDashboardEmptyState
@@ -3140,13 +3132,15 @@ const fetchLogsByCampaign = async (campaignId: string) => {
           {/* Campaign — grows to fill available space */}
           <div className="md-control-campaign">
             <label className="md-label">Campaign</label>
-            <CampaignSelect
-              availableCampaigns={availableCampaigns}
-              selectedCampaign={selectedCampaign}
-              onChange={handleCampaignValueChange}
-              campaignEmailCounts={campaignEmailCounts}
-              getCampaignLabel={getCampaignLabel}
-            />
+            {campaignsLoaded ? (
+              <CampaignSelect
+                availableCampaigns={availableCampaigns}
+                selectedCampaign={selectedCampaign}
+                onChange={handleCampaignValueChange}
+                campaignEmailCounts={campaignEmailCounts}
+                getCampaignLabel={getCampaignLabel}
+              />
+            ) : <div className="md-skeleton md-skeleton--control" aria-label="Loading campaigns" />}
           </div>
 
           <div className="md-control-group">
@@ -3277,36 +3271,36 @@ const fetchLogsByCampaign = async (campaignId: string) => {
         {([
           {
             id: "sent", label: "Sent", color: "#3f9f42", bg: "#e8f3e9",
-            value: loading ? null : !selectedCampaign ? null : requestCount,
-            sub: !loading && selectedCampaign ? "100%" : null,
+            value: countsLoading ? null : !selectedCampaign ? null : requestCount,
+            sub: !countsLoading && selectedCampaign ? "100%" : null,
             spark: dailyStats.map(d => d.sent),
             icon: <><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></>,
           },
           {
             id: "opens", label: "Unique opens", color: "#FF8042", bg: "#fff4e5",
-            value: loading ? null : !selectedCampaign ? null : totalStats.opens,
-            sub: !loading && selectedCampaign ? `${openRate}%` : null,
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.opens,
+            sub: !countsLoading && selectedCampaign ? `${openRate}%` : null,
             spark: dailyStats.map(d => d.opens),
             icon: <><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></>,
           },
           {
             id: "clicks", label: "Clicks", color: "#8b5cf6", bg: "#f0eeff",
-            value: loading ? null : !selectedCampaign ? null : totalStats.totalClicks,
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.totalClicks,
             sub: null,
             spark: dailyStats.map(d => d.clicks),
             icon: <><path d="M14 9V5a3 3 0 00-3-3l-4 9v11h11.28a2 2 0 002-1.7l1.38-9a2 2 0 00-2-2.3H14z"/><path d="M7 22H4a2 2 0 01-2-2v-7a2 2 0 012-2h3"/></>,
           },
           {
             id: "uclicks", label: "Unique clicks", color: "#8b5cf6", bg: "#f0eeff",
-            value: loading ? null : !selectedCampaign ? null : totalStats.clicks,
-            sub: !loading && selectedCampaign ? `${clickRate}%` : null,
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.clicks,
+            sub: !countsLoading && selectedCampaign ? `${clickRate}%` : null,
             spark: dailyStats.map(d => d.clicks),
             icon: <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>,
           },
           {
             id: "errors", label: "Errors", color: "#ef4444", bg: "#fef2f2",
-            value: loading ? null : !selectedCampaign ? null : totalStats.errors,
-            sub: !loading && selectedCampaign
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.errors,
+            sub: !countsLoading && selectedCampaign
               ? `${requestCount > 0 ? ((totalStats.errors / (requestCount + totalStats.errors)) * 100).toFixed(1) : "0.0"}%`
               : null,
             spark: dailyStats.map(d => d.sent).map((_, i) => totalStats.errors > 0 ? totalStats.errors : 0),
@@ -3314,8 +3308,8 @@ const fetchLogsByCampaign = async (campaignId: string) => {
           },
           {
             id: "bounceback", label: "Bounce back", color: "#f97316", bg: "#fff7ed",
-            value: loading ? null : !selectedCampaign ? null : totalStats.bounceback,
-            sub: !loading && selectedCampaign
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.bounceback,
+            sub: !countsLoading && selectedCampaign
               ? `${requestCount > 0 ? ((totalStats.bounceback / requestCount) * 100).toFixed(1) : "0.0"}%`
               : null,
             spark: dailyStats.map(d => d.sent).map(() => totalStats.bounceback > 0 ? totalStats.bounceback : 0),
@@ -3323,8 +3317,8 @@ const fetchLogsByCampaign = async (campaignId: string) => {
           },
           {
             id: "auto-replies", label: "Auto replies", color: "#0f766e", bg: "#f0fdfa",
-            value: loading ? null : !selectedCampaign ? null : totalStats.autoReplies,
-            sub: !loading && selectedCampaign
+            value: countsLoading ? null : !selectedCampaign ? null : totalStats.autoReplies,
+            sub: !countsLoading && selectedCampaign
               ? `${requestCount > 0 ? ((totalStats.autoReplies / requestCount) * 100).toFixed(1) : "0.0"}%`
               : null,
             spark: dailyStats.map(() => totalStats.autoReplies > 0 ? totalStats.autoReplies : 0),
@@ -3344,13 +3338,15 @@ const fetchLogsByCampaign = async (campaignId: string) => {
             </div>
             {/* Value */}
             <div className="md-stat-v2-body">
-              <span className="md-stat-v2-value">
-                {card.value === null ? "—" : card.value.toLocaleString()}
-              </span>
-              {card.sub && <span className="md-stat-v2-sub">{card.sub}</span>}
+              {countsLoading ? <span className="md-skeleton md-skeleton--value" /> : (
+                <>
+                  <span className="md-stat-v2-value">{card.value === null ? "—" : card.value.toLocaleString()}</span>
+                  {card.sub && <span className="md-stat-v2-sub">{card.sub}</span>}
+                </>
+              )}
             </div>
             {/* Sparkline (only when campaign loaded and data exists) */}
-            {selectedCampaign && card.spark.length > 1 && (
+            {!loading && selectedCampaign && card.spark.length > 1 && (
               <div className="md-stat-v2-spark">
                 <MiniSparkline data={card.spark} color={card.color} />
               </div>
@@ -3378,7 +3374,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
               <div className="md-chart-with-totals">
                 {/* Area chart */}
                 <div className="md-chart-main">
-                  <ResponsiveContainer width="100%" height={240}>
+                  {loading ? <div className="md-skeleton md-skeleton--chart" aria-label="Loading chart" /> : <ResponsiveContainer width="100%" height={240}>
                     <AreaChart
                       data={graphStats.length ? graphStats : [{ displayDate: "", sent: 0, opens: 0, clicks: 0 }]}
                       margin={{ top: 6, right: 8, left: 0, bottom: 4 }}
@@ -3396,7 +3392,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
                       <Area type="monotone" dataKey="opens"  stroke="#FF8042" strokeWidth={2} fill="url(#gOpens)"  dot={false} activeDot={{ r: 5 }} />
                       <Area type="monotone" dataKey="clicks" stroke="#8b5cf6" strokeWidth={2} fill="url(#gClicks)" dot={false} activeDot={{ r: 5 }} />
                     </AreaChart>
-                  </ResponsiveContainer>
+                  </ResponsiveContainer>}
                 </div>
               </div>
             </div>
@@ -3412,22 +3408,22 @@ const fetchLogsByCampaign = async (campaignId: string) => {
               <div className="md-insights-grid">
                 <div className="md-insight-card">
                   <p className="md-insight-sub">Your unique open rate is</p>
-                  <p className="md-insight-val" style={{ color: "#FF8042" }}>{openRate}%</p>
-                  <p className="md-insight-hint">of {requestCount.toLocaleString()} sent emails</p>
+                  {countsLoading ? <div className="md-skeleton md-skeleton--insight" /> : <p className="md-insight-val" style={{ color: "#FF8042" }}>{openRate}%</p>}
+                  {!countsLoading && <p className="md-insight-hint">of {requestCount.toLocaleString()} sent emails</p>}
                 </div>
                 <div className="md-insight-card">
                   <p className="md-insight-sub">Your unique click rate is</p>
-                  <p className="md-insight-val" style={{ color: "#8b5cf6" }}>{clickRate}%</p>
-                  <p className="md-insight-hint">of {requestCount.toLocaleString()} sent emails</p>
+                  {countsLoading ? <div className="md-skeleton md-skeleton--insight" /> : <p className="md-insight-val" style={{ color: "#8b5cf6" }}>{clickRate}%</p>}
+                  {!countsLoading && <p className="md-insight-hint">of {requestCount.toLocaleString()} sent emails</p>}
                 </div>
                 <div className="md-insight-card">
                   <p className="md-insight-sub">Total clicks recorded</p>
-                  <p className="md-insight-val" style={{ color: "#8b5cf6" }}>{totalStats.totalClicks.toLocaleString()}</p>
-                  <p className="md-insight-hint">{totalStats.clicks.toLocaleString()} unique recipients clicked</p>
+                  {countsLoading ? <div className="md-skeleton md-skeleton--insight" /> : <p className="md-insight-val" style={{ color: "#8b5cf6" }}>{totalStats.totalClicks.toLocaleString()}</p>}
+                  {!countsLoading && <p className="md-insight-hint">{totalStats.clicks.toLocaleString()} unique recipients clicked</p>}
                 </div>
                 <div className="md-insight-card md-insight-card--featured">
                   <p className="md-insight-sub">Top performing day</p>
-                  {(() => {
+                  {loading ? <div className="md-skeleton md-skeleton--insight" /> : (() => {
                     const best = [...filteredStats].sort((a, b) => b.opens - a.opens)[0];
                     return best ? (
                       <>
@@ -3497,7 +3493,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
                 ? detailMissingLogPageData
                 : transformEventDataForTable(detailEventPageData)
             }
-            isLoading={isRefreshing || loading || detailPageLoading}
+            isLoading={detailPageLoading}
             search={
               emailFilterType === "email-logs"
                 ? emailLogsSearch
@@ -4085,9 +4081,6 @@ const fetchLogsByCampaign = async (campaignId: string) => {
         onClose={appModal.hideModal}
         {...appModal.config}
       />
-      {(isLoading || loading || isRefreshing) && (
-        <LoadingSpinner message={loadingMessage} />
-      )}
     </div>
   );
 };

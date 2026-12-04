@@ -2620,7 +2620,7 @@ const InboxView: React.FC<InboxViewProps> = ({ effectiveUserId, token, isVisible
           trackingId: forwardTrackingId,
           clientId: parseInt(effectiveUserId),
           forwardToEmail: forwardRecipient,
-          forwardMessage: getSendableReplyBody(forwardMessage),
+          forwardMessage: getDraftReplyBody(forwardMessage),
           outboxId: forwardMailbox?.inboxId || selectedInboxId || 0,
           ccEmail: mergeRecipients(forwardCcEmails, parseRecipientInput(forwardCcDraft)).join(','),
           bccEmail: mergeRecipients(forwardBccEmails, parseRecipientInput(forwardBccDraft)).join(','),

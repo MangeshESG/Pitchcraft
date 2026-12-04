@@ -19,6 +19,7 @@ import { useAppModal } from "../../hooks/useAppModal";
 import { useSelector } from "react-redux";
 import { RootState } from "../../Redux/store";
 import SendEmailPanel from "./SendEmailPanel";
+import "./Output.workspace.css";
 import KraftEmailPanel from "./KraftEmailPanel";
 import { parseContactRange } from "../../utils/contactRange";
 import { outputLogStamp, resetOutputLogClock } from "../../utils/outputLog";
@@ -39,6 +40,28 @@ import RichTextEditor from "../common/RTEEditor";
 import { repairAndParseJsonObject } from "../../utils/jsonRepair";
 import { toMailtoPlainText } from "../../utils/emailBody";
 import { buildManualInstruction } from "../../utils/manualInstruction";
+
+
+const contactLinkIcons = {
+  Website: (
+    <>
+      <path fillRule="evenodd" d="M9.83824 18.4467C10.0103 18.7692 10.1826 19.0598 10.3473 19.3173C8.59745 18.9238 7.07906 17.9187 6.02838 16.5383C6.72181 16.1478 7.60995 15.743 8.67766 15.4468C8.98112 16.637 9.40924 17.6423 9.83824 18.4467ZM11.1618 17.7408C10.7891 17.0421 10.4156 16.1695 10.1465 15.1356C10.7258 15.0496 11.3442 15 12.0001 15C12.6559 15 13.2743 15.0496 13.8535 15.1355C13.5844 16.1695 13.2109 17.0421 12.8382 17.7408C12.5394 18.3011 12.2417 18.7484 12 19.0757C11.7583 18.7484 11.4606 18.3011 11.1618 17.7408ZM9.75 12C9.75 12.5841 9.7893 13.1385 9.8586 13.6619C10.5269 13.5594 11.2414 13.5 12.0001 13.5C12.7587 13.5 13.4732 13.5593 14.1414 13.6619C14.2107 13.1384 14.25 12.5841 14.25 12C14.25 11.4159 14.2107 10.8616 14.1414 10.3381C13.4732 10.4406 12.7587 10.5 12.0001 10.5C11.2414 10.5 10.5269 10.4406 9.8586 10.3381C9.7893 10.8615 9.75 11.4159 9.75 12ZM8.38688 10.0288C8.29977 10.6478 8.25 11.3054 8.25 12C8.25 12.6946 8.29977 13.3522 8.38688 13.9712C7.11338 14.3131 6.05882 14.7952 5.24324 15.2591C4.76698 14.2736 4.5 13.168 4.5 12C4.5 10.832 4.76698 9.72644 5.24323 8.74088C6.05872 9.20472 7.1133 9.68686 8.38688 10.0288ZM10.1465 8.86445C10.7258 8.95042 11.3442 9 12.0001 9C12.6559 9 13.2743 8.95043 13.8535 8.86447C13.5844 7.83055 13.2109 6.95793 12.8382 6.2592C12.5394 5.69894 12.2417 5.25156 12 4.92432C11.7583 5.25156 11.4606 5.69894 11.1618 6.25918C10.7891 6.95791 10.4156 7.83053 10.1465 8.86445ZM15.6131 10.0289C15.7002 10.6479 15.75 11.3055 15.75 12C15.75 12.6946 15.7002 13.3521 15.6131 13.9711C16.8866 14.3131 17.9412 14.7952 18.7568 15.2591C19.233 14.2735 19.5 13.1679 19.5 12C19.5 10.8321 19.233 9.72647 18.7568 8.74093C17.9413 9.20477 16.8867 9.6869 15.6131 10.0289ZM17.9716 7.46178C17.2781 7.85231 16.39 8.25705 15.3224 8.55328C15.0189 7.36304 14.5908 6.35769 14.1618 5.55332C13.9897 5.23077 13.8174 4.94025 13.6527 4.6827C15.4026 5.07623 16.921 6.08136 17.9716 7.46178ZM8.67765 8.55325C7.61001 8.25701 6.7219 7.85227 6.02839 7.46173C7.07906 6.08134 8.59745 5.07623 10.3472 4.6827C10.1826 4.94025 10.0103 5.23076 9.83823 5.5533C9.40924 6.35767 8.98112 7.36301 8.67765 8.55325ZM15.3224 15.4467C15.0189 16.637 14.5908 17.6423 14.1618 18.4467C13.9897 18.7692 13.8174 19.0598 13.6527 19.3173C15.4026 18.9238 16.921 17.9186 17.9717 16.5382C17.2782 16.1477 16.3901 15.743 15.3224 15.4467ZM12 21C16.9706 21 21 16.9706 21 12C21 7.02944 16.9706 3 12 3C7.02944 3 3 7.02944 3 12C3 16.9706 7.02944 21 12 21Z" />
+    </>
+  ),
+  LinkedIn: (
+    <>
+      <path d="M6.5 8C7.32843 8 8 7.32843 8 6.5C8 5.67157 7.32843 5 6.5 5C5.67157 5 5 5.67157 5 6.5C5 7.32843 5.67157 8 6.5 8Z" />
+      <path d="M5 10C5 9.44772 5.44772 9 6 9H7C7.55228 9 8 9.44771 8 10V18C8 18.5523 7.55228 19 7 19H6C5.44772 19 5 18.5523 5 18V10Z" />
+      <path d="M11 19H12C12.5523 19 13 18.5523 13 18V13.5C13 12 16 11 16 13V18.0004C16 18.5527 16.4477 19 17 19H18C18.5523 19 19 18.5523 19 18V12C19 10 17.5 9 15.5 9C13.5 9 13 10.5 13 10.5V10C13 9.44771 12.5523 9 12 9H11C10.4477 9 10 9.44772 10 10V18C10 18.5523 10.4477 19 11 19Z" />
+      <path fillRule="evenodd" d="M20 1C21.6569 1 23 2.34315 23 4V20C23 21.6569 21.6569 23 20 23H4C2.34315 23 1 21.6569 1 20V4C1 2.34315 2.34315 1 4 1H20ZM20 3C20.5523 3 21 3.44772 21 4V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V4C3 3.44772 3.44772 3 4 3H20Z" />
+    </>
+  ),
+  Email: (
+    <>
+      <path fillRule="evenodd" d="M3.75 5.25L3 6V18L3.75 18.75H20.25L21 18V6L20.25 5.25H3.75ZM4.5 7.6955V17.25H19.5V7.69525L11.9999 14.5136L4.5 7.6955ZM18.3099 6.75H5.68986L11.9999 12.4864L18.3099 6.75Z" />
+    </>
+  ),
+};
 
 const SUBJECT_CHARACTER_LIMIT = 50;
 
@@ -75,13 +98,15 @@ interface Campaign {
   dataSource?: string;
 }
 
-const normalizeExternalUrl = (url?: string | null) => {
-  const trimmedUrl = url?.trim();
+const isMeaningfulValue = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "" && !/^n\/?a$/i.test(value.trim());
 
-  if (!trimmedUrl || trimmedUrl === "N/A" || trimmedUrl === "NA") {
+const normalizeExternalUrl = (url?: string | null) => {
+  if (!isMeaningfulValue(url)) {
     return "";
   }
 
+  const trimmedUrl = url.trim();
   return /^[a-z][a-z\d+.-]*:\/\//i.test(trimmedUrl)
     ? trimmedUrl
     : `https://${trimmedUrl}`;
@@ -107,7 +132,7 @@ const OutputContactAvatar: React.FC<{
       type="button"
       onClick={onOpen}
       title={`Open ${name} profile`}
-      style={{ width: 34, height: 34, padding: 0, marginRight: 4, border: "1px solid #dfe7df", borderRadius: "50%", overflow: "hidden", background: "#eef8ef", color: "#3f9f42", display: "inline-flex", alignItems: "center", justifyContent: "center", verticalAlign: "middle", fontSize: 11, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}
+      className="ke-contact-profile-avatar"
     >
       {!imageUnavailable && contact?.id && clientId ? (
         <img
@@ -269,13 +294,13 @@ const OutputLogBanner: React.FC<{
 
   return (
     <>
-      <div
-        className="mx-6 mt-4 rounded-lg border cursor-pointer hover:bg-[#f5f6f8] transition-colors"
-        style={{ background: '#ffffff', borderColor: '#e8eaee' }}
+      <button
+        type="button"
+        className="ke-workspace-log-preview cursor-pointer transition-colors"
         onClick={onToggle}
         title="Click to view full log"
       >
-        <div className="flex items-center gap-2 px-3 py-2" style={{ minWidth: 0 }}>
+        <span className="flex items-center gap-2 px-4 py-2" style={{ minWidth: 0 }}>
           <span
             className="flex-shrink-0 w-2 h-2 rounded-full animate-pulse"
             style={{ background: '#22c55e' }}
@@ -302,8 +327,8 @@ const OutputLogBanner: React.FC<{
           >
             View all ({rawLines.length})
           </span>
-        </div>
-      </div>
+        </span>
+      </button>
 
       {isExpanded && (
         <div
@@ -1293,6 +1318,25 @@ const subjectCharacterCount = (isEditingSubject
   //const effectiveUserId = selectedClient !== "" ? selectedClient : userId;
   const reduxUserId = useSelector((state: RootState) => state.auth.userId);
   const effectiveUserId = selectedClient !== "" ? selectedClient : reduxUserId;
+  const openCurrentContact = () => {
+    if (!currentContact.id) return;
+    window.open(`/#/contact-details/${currentContact.id}?tab=Output&dataFileId=${currentContact.dataFileId}&clientId=${effectiveUserId}`, "_blank", "noopener,noreferrer");
+  };
+  const contactDescription = [
+    [currentContact.title, currentContact.company].filter(isMeaningfulValue).join(" at "),
+    currentContact.location,
+  ].filter(isMeaningfulValue).join(" · ");
+  const contactLinks = tab === "New" ? [
+    { label: "Website" as const, href: normalizeExternalUrl(currentContact.website) },
+    { label: "LinkedIn" as const, href: normalizeExternalUrl(currentContact.linkedin) },
+    {
+      label: "Email" as const,
+      href: isMeaningfulValue(currentContact.email)
+        ? `mailto:${currentContact.email}?subject=${encodeURIComponent(currentContact.subject || "")}&body=${encodeURIComponent(toMailtoPlainText(editableContent))}`
+        : "",
+
+    },
+  ] : [];
   console.log("API Payload Client ID:", effectiveUserId);
 
   useEffect(() => {
@@ -1806,7 +1850,6 @@ const subjectCharacterCount = (isEditingSubject
   //     })
   //     .replace(",", "");
   // }
-  const formatDateTimeIST = formatDateTimeLocal;
   const formatTimeIST = formatTimeLocal;
 
   // Add this useEffect after the existing combinedResponses useEffect
@@ -2259,8 +2302,59 @@ const usageData = useMemo(
     );
   }
 
+  const contactNavigation = (
+    <nav className="ke-contact-navigation" aria-label="Contact navigation">
+      <button type="button" onClick={handleFirstPage} disabled={isProcessing || currentIndex === 0} aria-label="First contact" title="First contact">
+        <img src={previousIcon} alt="" />
+      </button>
+      <button type="button" onClick={handlePrevPage} disabled={isProcessing || currentIndex === 0} aria-label="Previous contact" title="Previous contact">
+        <img src={singleprvIcon} alt="" />
+      </button>
+      <input
+        type="number"
+        value={inputValue}
+        onChange={handleIndexChange}
+        onBlur={() => {
+          if (
+            inputValue.trim() === "" ||
+            isNaN(parseInt(inputValue, 10)) ||
+            parseInt(inputValue, 10) < 1
+          ) {
+            setInputValue((currentIndex + 1).toString());
+          }
+        }}
+        min="1"
+        max={combinedResponses.length}
+        aria-label="Contact number"
+      />
+      <span className="flex items-center">
+        of{" "}
+        {selectedZohoviewId
+          ? (() => {
+            const selectedView = zohoClient.find(
+              (client) => client.zohoviewId === selectedZohoviewId,
+            );
+            return selectedView
+              ? selectedView.totalContact
+              : combinedResponses.length;
+          })()
+          : zohoClient.reduce(
+            (sum, client) => sum + client.totalContact,
+            0,
+          )
+        }
+      </span>
+      <button type="button" onClick={handleNextPage} disabled={isProcessing || currentIndex === combinedResponses.length - 1} aria-label="Next contact" title="Next contact">
+        <img src={singlenextIcon} alt="" />
+      </button>
+      <button type="button" onClick={handleLastPage} disabled={isProcessing || currentIndex === combinedResponses.length - 1} aria-label="Last contact" title="Last contact">
+        <img src={nextIcon} alt="" />
+      </button>
+    </nav>
+  );
+
   return (
-    <div className="min-h-screen" style={{ background: '#ffffff' }}>
+    <div className="min-h-screen ke-workspace" style={{ background: '#ffffff' }}>
       {/* PAGE HEADER */}
       <div className="flex items-start justify-between pt-4 pb-4 px-6">
         <div>
@@ -2295,15 +2389,17 @@ const usageData = useMemo(
       </div>
 
       <div className="px-6 pb-12">
-        <div ref={splitContainerRef} className="flex items-start">
+        <div ref={splitContainerRef} className="flex items-start ke-workspace-layout">
 
           {/* LEFT CARD */}
-          <div className="bg-white rounded-2xl border p-5" style={{ borderColor: '#e8eaee', width: leftPaneWidth, flexShrink: 0 }}>
+          <div className="bg-white rounded-2xl border p-5 ke-workspace-sidebar" style={{ width: leftPaneWidth, flexShrink: 0 }}>
             {/* Campaign section */}
             <div className="mb-1">
+              <label className="ke-workspace-section-title" htmlFor="ke-campaign-select">Campaign</label>
               <div className="flex items-center gap-2">
                 <div className="form-group !mb-0 flex-1">
                   <select
+                    id="ke-campaign-select"
                     onChange={handleCampaignChangeWithLoader}
                     value={selectedCampaign}
                     className="w-full"
@@ -2336,10 +2432,10 @@ const usageData = useMemo(
 
             {/* Campaign banner */}
             {selectedCampaign ? (
-              <div className="flex items-center justify-between gap-2 rounded-lg px-3 py-1 mb-2 text-[13px] font-medium" style={{ background: 'transparent', color: '#2d7a30' }}>
-                <span className="flex items-center gap-2">✓ Campaign loaded</span>
+              <div className="ke-workspace-campaign-actions">
+                <span className="ke-workspace-loaded"><span className="ke-workspace-status-dot" />Campaign loaded</span>
                 {/* Grouped, right-aligned campaign action icons */}
-                <div className="flex items-center gap-2 flex-shrink-0">
+                <div className="ke-workspace-action-list">
                   <ReactTooltip
                     anchorSelect="#refresh-campaign-tooltip"
                     place="top"
@@ -2350,8 +2446,7 @@ const usageData = useMemo(
                   </ReactTooltip>
                   <button
                     id="refresh-campaign-tooltip"
-                    className="w-8 h-8 rounded-lg border flex items-center justify-center hover:bg-[#f5f6f8] flex-shrink-0"
-                    style={{ borderColor: '#e8eaee', background: '#ffffff' }}
+                    className="ke-workspace-refresh"
                     onClick={async () => {
                       const indexToPreserve = currentIndex;
                       sessionStorage.setItem("refreshTargetIndex", indexToPreserve.toString());
@@ -2390,12 +2485,12 @@ const usageData = useMemo(
                   </ReactTooltip>
                   <button
                     id="edit-campaign-tooltip"
-                    className="w-8 h-8 rounded-lg border flex items-center justify-center hover:bg-[#f5f6f8] flex-shrink-0"
-                    style={{ borderColor: '#e8eaee', background: '#ffffff' }}
+                    className="ke-workspace-action"
                     onClick={() => handleCampaignEditClick(selectedCampaignDetails)}
                     aria-label="Edit campaign"
                   >
                     <FontAwesomeIcon icon={faBullhorn} style={{ color: "#3f9f42", fontSize: 16 }} />
+                    <span>Edit campaign</span><span aria-hidden="true">›</span>
                   </button>
 
                   {(selectedCampaignDetails?.zohoViewId || selectedCampaignDetails?.segmentId || selectedCampaignDetails?.dataSource) && (
@@ -2410,12 +2505,12 @@ const usageData = useMemo(
                       </ReactTooltip>
                       <button
                         id="go-source-tooltip"
-                        className="w-8 h-8 rounded-lg border flex items-center justify-center hover:bg-[#f5f6f8] flex-shrink-0"
-                        style={{ borderColor: '#e8eaee', background: '#ffffff' }}
+                        className="ke-workspace-action"
                         onClick={() => handleCampaignSourceClick(selectedCampaignDetails)}
                         aria-label="Edit data"
                       >
                         <FontAwesomeIcon icon={faCircleRight} style={{ color: "#3f9f42", fontSize: 18 }} />
+                        <span>Edit contact list</span><span aria-hidden="true">›</span>
                       </button>
                     </>
                   )}
@@ -2431,8 +2526,7 @@ const usageData = useMemo(
                       </ReactTooltip>
                       <button
                         id="edit-blueprint-tooltip"
-                        className="w-8 h-8 rounded-lg border flex items-center justify-center hover:bg-[#f5f6f8] flex-shrink-0"
-                        style={{ borderColor: '#e8eaee', background: '#ffffff' }}
+                        className="ke-workspace-action"
                         onClick={async () => {
                           const campaign = selectedCampaignDetails;
                           if (campaign?.templateId) {
@@ -2462,6 +2556,7 @@ const usageData = useMemo(
                         aria-label="Edit blueprint"
                       >
                         <FontAwesomeIcon icon={faEdit} style={{ color: "#3f9f42", fontSize: 18 }}/>
+                        <span>Edit blueprint</span><span aria-hidden="true">›</span>
                       </button>
                     </>
                   )}
@@ -2607,10 +2702,34 @@ const usageData = useMemo(
         onStop={handleStop}
         isResetEnabled={isResetEnabled}
             />
+            {combinedResponses.length > 0 && (() => {
+              // Contact loading substitutes "N/A" for missing timestamps.
+              const { sent, crafted } = combinedResponses.reduce((counts, contact) => {
+                if (typeof contact.emailsentdate === "string" && Number.isFinite(Date.parse(contact.emailsentdate))) {
+                  counts.sent += 1;
+                } else if (typeof contact.lastemailupdateddate === "string" && Number.isFinite(Date.parse(contact.lastemailupdateddate))) {
+                  counts.crafted += 1;
+                }
+                return counts;
+              }, { sent: 0, crafted: 0 });
+              const missing = combinedResponses.length - sent - crafted;
+              return (
+                <div className="ke-workspace-progress">
+                  <h2 className="ke-workspace-section-title">Campaign progress</h2>
+                  <div className="ke-workspace-progress-track" aria-hidden="true">
+                    <span className="ke-progress-sent" style={{ width: `${sent / combinedResponses.length * 100}%` }} />
+                    <span className="ke-progress-crafted" style={{ width: `${crafted / combinedResponses.length * 100}%` }} />
+                  </div>
+                  <div><i className="ke-progress-sent" />Sent <strong>{sent}</strong></div>
+                  <div><i className="ke-progress-crafted" />Krafted but not sent <strong>{crafted}</strong></div>
+                  <div><i className="ke-progress-missing" />Not krafted <strong>{missing}</strong></div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* DRAG HANDLE — doubles as the gap between the two cards. */}
-          <div
+          <div className="ke-workspace-resize"
             onMouseDown={onSplitMouseDown}
             title="Drag to resize"
             style={{ width: 22, flexShrink: 0, alignSelf: "stretch", background: "transparent", cursor: "col-resize", display: "flex", flexDirection: "column", alignItems: "center", zIndex: 10 }}
@@ -2645,480 +2764,61 @@ const usageData = useMemo(
           </div>
 
           {/* RIGHT PANEL */}
-          <div ref={editableArea} className="bg-white rounded-2xl border overflow-hidden flex-1 min-w-0" style={{ borderColor: '#e8eaee', position: 'relative' }}>
+          <div ref={editableArea} className="bg-white rounded-2xl border overflow-hidden flex-1 min-w-0 ke-workspace-main" style={{ borderColor: '#e8eaee', position: 'relative' }}>
+            <div className="ke-workspace-activity">
+              <div className="ke-workspace-live"><span className="ke-workspace-status-dot" /><strong>Live activity</strong></div>
+              {outputForm.generatedContent && (
+                <OutputLogBanner
+                  content={outputForm.generatedContent}
+                  formatOutput={formatOutput}
+                  isExpanded={isLogExpanded}
+                  onToggle={() => setIsLogExpanded(p => !p)}
+                />
+              )}
+            </div>
             {/* Right-panel overlay: loading contacts */}
             {(isFetchingContacts || isRefreshing) && (
               <div style={{ position: 'absolute', inset: 0, background: '#fff', zIndex: 10, display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '48px' }}>
                 <KraftLoadingState />
               </div>
             )}
-            {/* Output log - one-liner with expand toggle */}
-            {outputForm.generatedContent && (
-              <OutputLogBanner
-                content={outputForm.generatedContent}
-                formatOutput={formatOutput}
-                isExpanded={isLogExpanded}
-                onToggle={() => setIsLogExpanded(p => !p)}
-              />
-            )}
-
             {/* Pager navigation + tab bar */}
-            <div className="px-6 pt-5">
-            {/* Wrapper for navigation + contact index */}
-            <div className="d-flex align-items-center gap gap-3 mb-3">
-              {/* Navigation buttons */}
-              <div className="d-flex align-items-center gap-1">
-                <button
-                  onClick={handleFirstPage}
-                  disabled={isProcessing}
-                  title="Click to go to the first generated email"
-                  className="secondary-button h-[35px] w-[38px] !px-[5px] !py-[10px] flex justify-center items-center"
-                >
-                  <img
-                    src={previousIcon}
-                    alt="Previous"
-                    style={{ width: "20px", height: "20px", objectFit: "contain" }}
-                  />
-                </button>
-
-                <button
-                  onClick={handlePrevPage}
-                  disabled={isProcessing || currentIndex === 0}
-                  className="secondary-button flex justify-center items-center !px-[10px] h-[35px]"
-                  title="Click to go to the previous generated email"
-                >
-                  <img
-                    src={singleprvIcon}
-                    alt="Previous"
-                    style={{
-                      width: "20px",
-                      height: "20px",
-                      objectFit: "contain",
-                      marginRight: "2px",
-                      marginLeft: "-7px",
-                    }}
-                  />
-                  <span>Prev</span>
-                </button>
-
-                <button
-                  onClick={handleNextPage}
-                  disabled={isProcessing || currentIndex === combinedResponses.length - 1}
-                  className="secondary-button !h-[35px] !py-[10px] !px-[10px] flex justify-center items-center"
-                  title="Click to go to the next generated email"
-                >
-                  <span>Next</span>
-                  <img
-                    src={singlenextIcon}
-                    alt="Next"
-                    style={{
-                      width: "20px",
-                      height: "20px",
-                      objectFit: "contain",
-                      marginLeft: "2px",
-                      marginRight: "-7px",
-                    }}
-                  />
-                </button>
-
-                <button
-                  onClick={handleLastPage}
-                  disabled={isProcessing || currentIndex === combinedResponses.length - 1}
-                  className="secondary-button h-[35px] w-[38px] !px-[5px] !py-[10px] flex justify-center items-center !px-[10px]"
-                  title="Click to go to the last generated email"
-                >
-                  <img
-                    src={nextIcon}
-                    alt="Next"
-                    style={{
-                      width: "20px",
-                      height: "20px",
-                      objectFit: "contain",
-                      marginLeft: "2px",
-                    }}
-                  />
-                </button>
-              </div>
-
-              {/* Contact index */}
-              <div className="d-flex align-items-center font-size-medium h-[35px]">
-                <span className="flex items-center">Contact:</span>
-                <input
-                  type="number"
-                  value={inputValue}
-                  onChange={handleIndexChange}
-                  onBlur={() => {
-                    if (
-                      inputValue.trim() === "" ||
-                      isNaN(parseInt(inputValue, 10)) ||
-                      parseInt(inputValue, 10) < 1
-                    ) {
-                      setInputValue((currentIndex + 1).toString());
-                    }
-                  }}
-                  min="1"
-                  max={combinedResponses.length}
-                  className="form-control text-center !mx-2"
-                  style={{
-                    width: "70px",
-                    padding: "8px",
-                    border: "1px solid #ddd",
-                    borderRadius: "4px",
-                  }}
-                />
-                <span className="flex items-center">
-                  of{" "}
-                  {selectedZohoviewId
-                    ? (() => {
-                      const selectedView = zohoClient.find(
-                        (client) => client.zohoviewId === selectedZohoviewId,
-                      );
-                      return selectedView
-                        ? selectedView.totalContact
-                        : combinedResponses.length;
-                    })()
-                    : zohoClient.reduce(
-                      (sum, client) => sum + client.totalContact,
-                      0,
-                    )
-                  }
-                </span>
-              </div>
-              {/* Add this inside your green box area */}
-            </div>
+            <div className="px-6 pt-5 ke-workspace-content">
+            {tab !== "New" && contactNavigation}
 
             {/* New Tab */}
             {tab === "New" && (
               <>
                 <div className="form-group mb-0 mt-1">
-                      <div className="d-flex justify-between w-full">
-                        <div
-                          className="contact-info !text-[18px] self-start leading-[35px] inline-block break-words break-all text-[#111] px-[10px] py-[5px] bg-[#f5f6fa] rounded-[5px] mt-0 mb-[16px] mr-[5px] ml-0 border border-[#b3b3b3]"
-                          style={{ color: "#111111" }}
-                        >
-                          {/* <strong style={{ whiteSpace: "pre" }}>Contact: </strong> */}
-                          {/* <span style={{ whiteSpace: "pre" }}> </span> */}
-                          <OutputContactAvatar
-                            key={`${combinedResponses[currentIndex]?.id}-${effectiveUserId}`}
-                            contact={combinedResponses[currentIndex]}
-                            clientId={effectiveUserId}
-                            onOpen={() => {
-                              const contact = combinedResponses[currentIndex];
-                              if (!contact?.id) return;
-                              const contactDetailsUrl = `/#/contact-details/${contact.id}?tab=Output&dataFileId=${contact?.dataFileId}&clientId=${effectiveUserId}`;
-                              window.open(contactDetailsUrl, "_blank");
-                            }}
-                          />
-                          <span
-                           onClick={() => {
-                           const contact = combinedResponses[currentIndex];
-                           if (!contact?.id) return;
-
-                           const contactDetailsUrl = `/#/contact-details/${contact.id}?tab=Output&dataFileId=${contact?.dataFileId}&clientId=${effectiveUserId}`;
-                           window.open(contactDetailsUrl, "_blank");
-                           }}
-                           className="cursor-pointer text-[#3f9f42] hover:underline font-semibold px-[10px]"
-                          >
-                          {combinedResponses[currentIndex]?.name || "NA"}
-                          </span>
-                          {combinedResponses[currentIndex]?.title || "NA"}
-                          <span className="text-[25px] inline-block relative top-[4px] px-[10px]">
-                            &bull;
-                          </span>
-                          {combinedResponses[currentIndex]?.company || "NA"}
-                          <span className="text-[25px] inline-block relative top-[4px] px-[10px]">
-                            &bull;
-                          </span>
-                          {combinedResponses[currentIndex]?.location || "NA"}
-                          <span style={{ whiteSpace: "pre" }}> </span>
-
-                          <ReactTooltip
-                            anchorSelect="#website-icon-tooltip"
-                            place="top"
-                          >
-                            {combinedResponses[currentIndex]?.website && 
-                             combinedResponses[currentIndex]?.website.trim() !== "" && 
-                             combinedResponses[currentIndex]?.website !== "N/A" && 
-                             combinedResponses[currentIndex]?.website !== "NA" 
-                             ? "Open company website" : "Website URL not available"}
-                          </ReactTooltip>
-                          {combinedResponses[currentIndex]?.website && 
-                           combinedResponses[currentIndex]?.website.trim() !== "" && 
-                           combinedResponses[currentIndex]?.website !== "N/A" && 
-                           combinedResponses[currentIndex]?.website !== "NA" ? (
-                            <a
-                              href={normalizeExternalUrl(
-                                combinedResponses[currentIndex]?.website,
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              id="website-icon-tooltip"
-                            >
-                              <span className="inline-block relative top-[8px] mr-[3px]">
-                                <svg
-                                  width="26px"
-                                  height="26px"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  xmlns="http://www.w3.org/2000/svg"
-                                >
-                                  <path
-                                    fill-rule="evenodd"
-                                    clip-rule="evenodd"
-                                    d="M9.83824 18.4467C10.0103 18.7692 10.1826 19.0598 10.3473 19.3173C8.59745 18.9238 7.07906 17.9187 6.02838 16.5383C6.72181 16.1478 7.60995 15.743 8.67766 15.4468C8.98112 16.637 9.40924 17.6423 9.83824 18.4467ZM11.1618 17.7408C10.7891 17.0421 10.4156 16.1695 10.1465 15.1356C10.7258 15.0496 11.3442 15 12.0001 15C12.6559 15 13.2743 15.0496 13.8535 15.1355C13.5844 16.1695 13.2109 17.0421 12.8382 17.7408C12.5394 18.3011 12.2417 18.7484 12 19.0757C11.7583 18.7484 11.4606 18.3011 11.1618 17.7408ZM9.75 12C9.75 12.5841 9.7893 13.1385 9.8586 13.6619C10.5269 13.5594 11.2414 13.5 12.0001 13.5C12.7587 13.5 13.4732 13.5593 14.1414 13.6619C14.2107 13.1384 14.25 12.5841 14.25 12C14.25 11.4159 14.2107 10.8616 14.1414 10.3381C13.4732 10.4406 12.7587 10.5 12.0001 10.5C11.2414 10.5 10.5269 10.4406 9.8586 10.3381C9.7893 10.8615 9.75 11.4159 9.75 12ZM8.38688 10.0288C8.29977 10.6478 8.25 11.3054 8.25 12C8.25 12.6946 8.29977 13.3522 8.38688 13.9712C7.11338 14.3131 6.05882 14.7952 5.24324 15.2591C4.76698 14.2736 4.5 13.168 4.5 12C4.5 10.832 4.76698 9.72644 5.24323 8.74088C6.05872 9.20472 7.1133 9.68686 8.38688 10.0288ZM10.1465 8.86445C10.7258 8.95042 11.3442 9 12.0001 9C12.6559 9 13.2743 8.95043 13.8535 8.86447C13.5844 7.83055 13.2109 6.95793 12.8382 6.2592C12.5394 5.69894 12.2417 5.25156 12 4.92432C11.7583 5.25156 11.4606 5.69894 11.1618 6.25918C10.7891 6.95791 10.4156 7.83053 10.1465 8.86445ZM15.6131 10.0289C15.7002 10.6479 15.75 11.3055 15.75 12C15.75 12.6946 15.7002 13.3521 15.6131 13.9711C16.8866 14.3131 17.9412 14.7952 18.7568 15.2591C19.233 14.2735 19.5 13.1679 19.5 12C19.5 10.8321 19.233 9.72647 18.7568 8.74093C17.9413 9.20477 16.8867 9.6869 15.6131 10.0289ZM17.9716 7.46178C17.2781 7.85231 16.39 8.25705 15.3224 8.55328C15.0189 7.36304 14.5908 6.35769 14.1618 5.55332C13.9897 5.23077 13.8174 4.94025 13.6527 4.6827C15.4026 5.07623 16.921 6.08136 17.9716 7.46178ZM8.67765 8.55325C7.61001 8.25701 6.7219 7.85227 6.02839 7.46173C7.07906 6.08134 8.59745 5.07623 10.3472 4.6827C10.1826 4.94025 10.0103 5.23076 9.83823 5.5533C9.40924 6.35767 8.98112 7.36301 8.67765 8.55325ZM15.3224 15.4467C15.0189 16.637 14.5908 17.6423 14.1618 18.4467C13.9897 18.7692 13.8174 19.0598 13.6527 19.3173C15.4026 18.9238 16.921 17.9186 17.9717 16.5382C17.2782 16.1477 16.3901 15.743 15.3224 15.4467ZM12 21C16.9706 21 21 16.9706 21 12C21 7.02944 16.9706 3 12 3C7.02944 3 3 7.02944 3 12C3 16.9706 7.02944 21 12 21Z"
-                                    fill="#3f9f42"
-                                  />
-                                </svg>
-                              </span>
-                              {/* {combinedResponses[currentIndex]?.website || "NA"} */}
-                            </a>
-                          ) : (
-                            <span
-                              style={{
-                                height: "20px",
-                                display: "inline-block",
-                                opacity: 0.5,
-                                cursor: "not-allowed"
-                              }}
-                              id="website-icon-tooltip"
-                            >
-                              <span className="inline-block relative top-[9px] mr-[3px]">
-                                <svg
-                                  width="28px"
-                                  height="28px"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  xmlns="http://www.w3.org/2000/svg"
-                                >
-                                  <path
-                                    fill-rule="evenodd"
-                                    clip-rule="evenodd"
-                                    d="M9.83824 18.4467C10.0103 18.7692 10.1826 19.0598 10.3473 19.3173C8.59745 18.9238 7.07906 17.9187 6.02838 16.5383C6.72181 16.1478 7.60995 15.743 8.67766 15.4468C8.98112 16.637 9.40924 17.6423 9.83824 18.4467ZM11.1618 17.7408C10.7891 17.0421 10.4156 16.1695 10.1465 15.1356C10.7258 15.0496 11.3442 15 12.0001 15C12.6559 15 13.2743 15.0496 13.8535 15.1355C13.5844 16.1695 13.2109 17.0421 12.8382 17.7408C12.5394 18.3011 12.2417 18.7484 12 19.0757C11.7583 18.7484 11.4606 18.3011 11.1618 17.7408ZM9.75 12C9.75 12.5841 9.7893 13.1385 9.8586 13.6619C10.5269 13.5594 11.2414 13.5 12.0001 13.5C12.7587 13.5 13.4732 13.5593 14.1414 13.6619C14.2107 13.1384 14.25 12.5841 14.25 12C14.25 11.4159 14.2107 10.8616 14.1414 10.3381C13.4732 10.4406 12.7587 10.5 12.0001 10.5C11.2414 10.5 10.5269 10.4406 9.8586 10.3381C9.7893 10.8615 9.75 11.4159 9.75 12ZM8.38688 10.0288C8.29977 10.6478 8.25 11.3054 8.25 12C8.25 12.6946 8.29977 13.3522 8.38688 13.9712C7.11338 14.3131 6.05882 14.7952 5.24324 15.2591C4.76698 14.2736 4.5 13.168 4.5 12C4.5 10.832 4.76698 9.72644 5.24323 8.74088C6.05872 9.20472 7.1133 9.68686 8.38688 10.0288ZM10.1465 8.86445C10.7258 8.95042 11.3442 9 12.0001 9C12.6559 9 13.2743 8.95043 13.8535 8.86447C13.5844 7.83055 13.2109 6.95793 12.8382 6.2592C12.5394 5.69894 12.2417 5.25156 12 4.92432C11.7583 5.25156 11.4606 5.69894 11.1618 6.25918C10.7891 6.95791 10.4156 7.83053 10.1465 8.86445ZM15.6131 10.0289C15.7002 10.6479 15.75 11.3055 15.75 12C15.75 12.6946 15.7002 13.3521 15.6131 13.9711C16.8866 14.3131 17.9412 14.7952 18.7568 15.2591C19.233 14.2735 19.5 13.1679 19.5 12C19.5 10.8321 19.233 9.72647 18.7568 8.74093C17.9413 9.20477 16.8867 9.6869 15.6131 10.0289ZM17.9716 7.46178C17.2781 7.85231 16.39 8.25705 15.3224 8.55328C15.0189 7.36304 14.5908 6.35769 14.1618 5.55332C13.9897 5.23077 13.8174 4.94025 13.6527 4.6827C15.4026 5.07623 16.921 6.08136 17.9716 7.46178ZM8.67765 8.55325C7.61001 8.25701 6.7219 7.85227 6.02839 7.46173C7.07906 6.08134 8.59745 5.07623 10.3472 4.6827C10.1826 4.94025 10.0103 5.23076 9.83823 5.5533C9.40924 6.35767 8.98112 7.36301 8.67765 8.55325ZM15.3224 15.4467C15.0189 16.637 14.5908 17.6423 14.1618 18.4467C13.9897 18.7692 13.8174 19.0598 13.6527 19.3173C15.4026 18.9238 16.921 17.9186 17.9717 16.5382C17.2782 16.1477 16.3901 15.743 15.3224 15.4467ZM12 21C16.9706 21 21 16.9706 21 12C21 7.02944 16.9706 3 12 3C7.02944 3 3 7.02944 3 12C3 16.9706 7.02944 21 12 21Z"
-                                    fill="#cccccc"
-                                  />
-                                </svg>
-                              </span>
-                            </span>
-                          )}
-                          {/* <span style={{ whiteSpace: "pre" }}> </span>| */}
-                          <ReactTooltip anchorSelect="#li-icon-tooltip" place="top">
-                            {combinedResponses[currentIndex]?.linkedin && 
-                             combinedResponses[currentIndex]?.linkedin.trim() !== "" && 
-                             combinedResponses[currentIndex]?.linkedin !== "N/A" && 
-                             combinedResponses[currentIndex]?.linkedin !== "NA" 
-                             ? "Open this contact in LinkedIn" : "LinkedIn URL not available"}
-                          </ReactTooltip>
-                          {combinedResponses[currentIndex]?.linkedin && 
-                           combinedResponses[currentIndex]?.linkedin.trim() !== "" && 
-                           combinedResponses[currentIndex]?.linkedin !== "N/A" && 
-                           combinedResponses[currentIndex]?.linkedin !== "NA" ? (
-                            <a
-                              href={normalizeExternalUrl(
-                                combinedResponses[currentIndex]?.linkedin,
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              style={{
-                                verticalAlign: "middle",
-                                height: "23px",
-                                display: "inline-block",
-                              }}
-                              id="li-icon-tooltip"
-                            >
-                              <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="20px"
-                                height="22px"
-                                viewBox="0 0 24 24"
-                                fill="#333333"
-                              >
-                                <path
-                                  d="M6.5 8C7.32843 8 8 7.32843 8 6.5C8 5.67157 7.32843 5 6.5 5C5.67157 5 5 5.67157 5 6.5C5 7.32843 5.67157 8 6.5 8Z"
-                                  fill="#3f9f42"
-                                ></path>
-                                <path
-                                  d="M5 10C5 9.44772 5.44772 9 6 9H7C7.55228 9 8 9.44771 8 10V18C8 18.5523 7.55228 19 7 19H6C5.44772 19 5 18.5523 5 18V10Z"
-                                  fill="#3f9f42"
-                                ></path>
-                                <path
-                                  d="M11 19H12C12.5523 19 13 18.5523 13 18V13.5C13 12 16 11 16 13V18.0004C16 18.5527 16.4477 19 17 19H18C18.5523 19 19 18.5523 19 18V12C19 10 17.5 9 15.5 9C13.5 9 13 10.5 13 10.5V10C13 9.44771 12.5523 9 12 9H11C10.4477 9 10 9.44772 10 10V18C10 18.5523 10.4477 19 11 19Z"
-                                  fill="#3f9f42"
-                                ></path>
-                                <path
-                                  fillRule="evenodd"
-                                  clipRule="evenodd"
-                                  d="M20 1C21.6569 1 23 2.34315 23 4V20C23 21.6569 21.6569 23 20 23H4C2.34315 23 1 21.6569 1 20V4C1 2.34315 2.34315 1 4 1H20ZM20 3C20.5523 3 21 3.44772 21 4V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V4C3 3.44772 3.44772 3 4 3H20Z"
-                                  fill="#3f9f42"
-                                ></path>
-                              </svg>
-                            </a>
-                          ) : (
-                            <span
-                              style={{
-                                verticalAlign: "middle",
-                                height: "23px",
-                                display: "inline-block",
-                                opacity: 0.5,
-                                cursor: "not-allowed"
-                              }}
-                              id="li-icon-tooltip"
-                            >
-                              <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="20px"
-                                height="22px"
-                                viewBox="0 0 24 24"
-                                fill="#333333"
-                              >
-                                <path
-                                  d="M6.5 8C7.32843 8 8 7.32843 8 6.5C8 5.67157 7.32843 5 6.5 5C5.67157 5 5 5.67157 5 6.5C5 7.32843 5.67157 8 6.5 8Z"
-                                  fill="#cccccc"
-                                ></path>
-                                <path
-                                  d="M5 10C5 9.44772 5.44772 9 6 9H7C7.55228 9 8 9.44771 8 10V18C8 18.5523 7.55228 19 7 19H6C5.44772 19 5 18.5523 5 18V10Z"
-                                  fill="#cccccc"
-                                ></path>
-                                <path
-                                  d="M11 19H12C12.5523 19 13 18.5523 13 18V13.5C13 12 16 11 16 13V18.0004C16 18.5527 16.4477 19 17 19H18C18.5523 19 19 18.5523 19 18V12C19 10 17.5 9 15.5 9C13.5 9 13 10.5 13 10.5V10C13 9.44771 12.5523 9 12 9H11C10.4477 9 10 9.44772 10 10V18C10 18.5523 10.4477 19 11 19Z"
-                                  fill="#cccccc"
-                                ></path>
-                                <path
-                                  fillRule="evenodd"
-                                  clipRule="evenodd"
-                                  d="M20 1C21.6569 1 23 2.34315 23 4V20C23 21.6569 21.6569 23 20 23H4C2.34315 23 1 21.6569 1 20V4C1 2.34315 2.34315 1 4 1H20ZM20 3C20.5523 3 21 3.44772 21 4V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V4C3 3.44772 3.44772 3 4 3H20Z"
-                                  fill="#cccccc"
-                                ></path>
-                              </svg>
-                            </span>
-                          )}
-                          <ReactTooltip
-                            anchorSelect="#email-icon-tooltip"
-                            place="top"
-                          >
-                            Open this email in your local email client
-                          </ReactTooltip>
-                          <a
-                            href={`mailto:${combinedResponses[currentIndex]?.email || ""
-                              }?subject=${encodeURIComponent(
-                                combinedResponses[currentIndex]?.subject || "",
-                              )}&body=${encodeURIComponent(
-                                toMailtoPlainText(editableContent),
-                              )}`}
-                            title="Open this email in your local email client"
-                            className="ml-[3px]"
-                            style={{
-                              verticalAlign: "middle",
-                              height: "34px",
-                              display: "inline-block",
-                            }}
-                            id="email-icon-tooltip"
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              width="33px"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                            >
-                              <path
-                                fillRule="evenodd"
-                                clipRule="evenodd"
-                                d="M3.75 5.25L3 6V18L3.75 18.75H20.25L21 18V6L20.25 5.25H3.75ZM4.5 7.6955V17.25H19.5V7.69525L11.9999 14.5136L4.5 7.6955ZM18.3099 6.75H5.68986L11.9999 12.4864L18.3099 6.75Z"
-                                fill="#3f9f42"
-                              ></path>
-                            </svg>
-                          </a>
-                          {/* <ReactTooltip
-                            anchorSelect="#notes-icon-tooltip"
-                            place="top"
-                          >
-                            View/Edit notes for this contact
-                          </ReactTooltip>
-                          <button
-                            id="notes-icon-tooltip"
-                            onClick={() => {
-                              const contact = combinedResponses[currentIndex];
-                              setCurrentNotes(contact?.notes || "");
-                              setIsEditingNotes(true);
-                              setShowNotesModal(true);
-                            }}
-                            style={{
-                              background: "none",
-                              border: "none",
-                              cursor: "pointer",
-                              verticalAlign: "middle",
-                              height: "34px",
-                              display: "inline-block",
-                              marginLeft: "3px",
-                            }}
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              width="24px"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                            >
-                              <path
-                                d="M14 2H6C4.9 2 4 2.9 4 4V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V8L14 2Z"
-                                fill="#3f9f42"
-                              />
-                              <path
-                                d="M14 2V8H20"
-                                fill="none"
-                                stroke="#fff"
-                                strokeWidth="2"
-                              />
-                              <path
-                                d="M16 13H8M16 17H8M10 9H8"
-                                stroke="#fff"
-                                strokeWidth="2"
-                              />
-                            </svg>
-                          </button> */}
+                      <div className="ke-contact-profile">
+                        <OutputContactAvatar
+                          key={`${currentContact.id}-${effectiveUserId}`}
+                          contact={currentContact}
+                          clientId={effectiveUserId}
+                          onOpen={openCurrentContact}
+                        />
+                        <div className="ke-contact-profile-details">
+                          <button type="button" className="ke-contact-profile-name" onClick={openCurrentContact}>
+                            {currentContact.name || "Contact"}
+                          </button>
+                          <p>{contactDescription}</p>
+                          <div className="ke-contact-profile-links">
+                            {contactLinks.map(({ label, href }) => (
+                              href ? (
+                                <a key={label} href={href} target={label === "Email" ? undefined : "_blank"} rel="noopener noreferrer">
+                                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{contactLinkIcons[label]}</svg>
+                                  {label}
+                                </a>
+                              ) : (
+                                <span key={label} title={label + " unavailable"}>
+                                  <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">{contactLinkIcons[label]}</svg>
+                                  {label}
+                                </span>
+                              )
+                            ))}
+                          </div>
                         </div>
-
-                        {/* Email Sent Date - remaining width */}
-                        <div
-                          style={{
-                            flex: "1",
-                            display: "flex",
-                            flexDirection: "column",
-                            alignItems: "end",
-                            justifyContent: "center",
-                            marginLeft: "0px", // keeps alignment similar to your existing pitch date
-                          }}
-                        >
-                          
-                          {/* <span
-                            style={{
-                              fontSize: "13px",
-                              color: "#666",
-                              fontStyle: "italic",
-                            }}
-                          >
-                            {combinedResponses[currentIndex]?.lastemailupdateddate
-                              ? `Krafted: ${formatDateTimeIST(
-                                combinedResponses[currentIndex]
-                                  ?.lastemailupdateddate,
-                              )}`
-                              : ""}
-                          </span> */}
-
-                          {/* Email Sent Date */}
-                          {/* <span
-                            style={{
-                              fontSize: "13px",
-                              color: "#666",
-                              fontStyle: "italic",
-                              marginTop: "2px",
-                            }}
-                          >
-                            {combinedResponses[currentIndex]?.emailsentdate
-                              ? `Emailed: ${formatDateTimeIST(
-                                combinedResponses[currentIndex]?.emailsentdate,
-                              )}`
-                              : ""}
-                          </span> */}
-                        </div>
+                        {contactNavigation}
                       </div>
                       <div className="form-group" style={{ marginBottom: "20px" }}>
                         <div
@@ -3272,6 +2972,7 @@ const usageData = useMemo(
                               height={500}
                               autoGrow
                               showActionButtons
+                              showDraftActionRow
                               isCopyText={isCopyText}
                               onCopyToClipboard={copyToClipboardHandler}
                               onRegenerate={handleRegenerateCurrentContact}

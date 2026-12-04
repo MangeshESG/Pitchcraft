@@ -150,31 +150,11 @@ function buildEmailDocument(raw: string): string {
     ? raw
     : decodeEncodedMarkup(raw);
   
-  // Some emails have a malformed tracking fragment prepended before the
-  // real DOCTYPE/html/body.  Find the LAST <body ...> tag to get the
-  // proper email body.
-  const bodyMatches = Array.from(normalizedRaw.matchAll(/<body[^>]*>/gi));
-  const bodyOpen = bodyMatches.length > 0 ? bodyMatches[bodyMatches.length - 1].index! : -1;
-  const bodyClose = normalizedRaw.toLowerCase().lastIndexOf('</body>');
-
-  let bodyContent: string;
-
-  if (bodyOpen !== -1 && bodyClose !== -1 && bodyClose > bodyOpen) {
-    // Extract inner content between <body> and </body>
-    const innerStart = normalizedRaw.indexOf('>', bodyOpen) + 1;
-    bodyContent = normalizedRaw.slice(innerStart, bodyClose);
-  } else {
-    // Fallback: strip all outer HTML scaffolding
-    bodyContent = normalizedRaw
-      .replace(/<head[\s\S]*?<\/head>/gi, '')
-      .replace(/<style[\s\S]*?<\/style>/gi, '')
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<!DOCTYPE[^>]*>/gi, '')
-      .replace(/<html[^>]*>/gi, '')
-      .replace(/<\/html>/gi, '')
-      .replace(/<body[^>]*>/gi, '')
-      .replace(/<\/body>/gi, '');
-  }
+  // A forwarded email can contain a complete <html><body> inside its own body.
+  // Parse the whole message so the note before that nested document survives.
+  const parsed = new DOMParser().parseFromString(normalizedRaw, 'text/html');
+  parsed.body.querySelectorAll('style, script, meta, link, base').forEach((node) => node.remove());
+  let bodyContent = parsed.body.innerHTML;
 
   bodyContent = bodyContent
     .replace(/(?:<br\s*\/?>\s*){3,}/gi, '<br><br>')

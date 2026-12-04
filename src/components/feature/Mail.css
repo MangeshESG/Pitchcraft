@@ -965,6 +965,19 @@ body {
   margin-bottom: 22px;
 }
 
+.md-skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #edf1f4 25%, #f8fafc 50%, #edf1f4 75%);
+  background-size: 200% 100%;
+  animation: md-skeleton-pulse 1.4s ease-in-out infinite;
+}
+.md-skeleton--control { height: 38px; width: 100%; }
+.md-skeleton--value { height: 29px; width: 65%; margin: 3px 0 8px; }
+.md-skeleton--chart { height: 240px; width: 100%; }
+.md-skeleton--insight { height: 29px; width: 55%; margin: 4px 0 8px; }
+@keyframes md-skeleton-pulse { to { background-position-x: -200%; } }
+
 .md-stat-card {
   background: #fff;
   border: 1px solid #e2e8f0;
