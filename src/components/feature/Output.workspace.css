@@ -1,0 +1,430 @@
+.ke-workspace-layout {
+  gap: 20px;
+}
+
+.ke-workspace-sidebar {
+  background: #ffffff !important;
+  border: 1px solid #e8eaee !important;
+  border-radius: 15px !important;
+  padding: 22px !important;
+}
+
+.ke-workspace-section-title {
+  display: block;
+  margin: 0 0 9px;
+  color: #111827;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.ke-workspace-sidebar select {
+  min-height: 38px;
+}
+
+.ke-workspace-sidebar .campaign-description {
+  margin: 7px 0 12px;
+}
+
+.ke-workspace-campaign-actions {
+  position: relative;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid #e8eaee;
+  margin-bottom: 12px;
+}
+
+.ke-workspace-loaded {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  font-size: 14px;
+}
+
+.ke-workspace-status-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  flex: 0 0 11px;
+  background: #3f9f42;
+  border-radius: 50%;
+}
+
+.ke-workspace-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 10px;
+}
+
+.ke-workspace-action,
+.ke-workspace-refresh {
+  border: 0;
+  background: transparent;
+  color: #111827;
+}
+
+.ke-workspace-refresh {
+  position: absolute;
+  top: 7px;
+  right: 0;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+}
+
+.ke-workspace-action {
+  width: 100%;
+  min-height: 33px;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 4px 8px;
+  text-align: left;
+  border-radius: 7px;
+  font-size: 14px;
+}
+
+.ke-workspace-action:hover,
+.ke-workspace-refresh:hover {
+  background: #f5f6f8;
+}
+
+.ke-workspace-action > span:nth-child(2) {
+  flex: 1;
+}
+
+.ke-workspace-action > span:last-child {
+  font-size: 24px;
+  line-height: 1;
+}
+
+.ke-workspace .ke-workspace-controls {
+  box-shadow: none;
+  border: 0 !important;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.ke-workspace .ke-workspace-controls > div[class*="px-"] {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+
+.ke-workspace .ke-workspace-controls .form-group > label,
+.ke-workspace .ke-workspace-controls .form-group > label:not(.checkbox-label) {
+  font-size: 16px !important;
+  font-weight: 700 !important;
+}
+
+.ke-workspace .ke-workspace-controls .checkbox-label {
+  font-weight: 400 !important;
+}
+
+.ke-workspace .ke-workspace-controls .form-group:has(.checkbox-label),
+.ke-workspace .ke-workspace-controls .form-group:has(#enableDelay),
+.ke-workspace .ke-workspace-controls .form-group:has(#overwrite-existing-emails) {
+  padding: 8px 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+.ke-workspace-sidebar .tabs.secondary {
+  padding: 4px 0 !important;
+}
+
+.ke-workspace-progress {
+  margin-top: 18px;
+  padding-top: 15px;
+  border-top: 1px solid #e8eaee;
+}
+
+.ke-workspace-progress-track {
+  display: flex;
+  height: 15px;
+  overflow: hidden;
+  margin: 8px 0 11px;
+  border-radius: 8px;
+  background: #f5f6f8;
+}
+
+.ke-workspace-progress-track span {
+  height: 100%;
+}
+
+.ke-workspace-progress > div:not(.ke-workspace-progress-track) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 6px;
+  font-size: 14px;
+}
+
+.ke-workspace-progress strong {
+  margin-left: auto;
+  font-weight: 500;
+}
+
+.ke-workspace-progress i {
+  width: 19px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, .08);
+}
+
+.ke-progress-sent { background: #3f9f42; }
+.ke-progress-crafted { background: #d9efdb; }
+.ke-progress-missing { background: white; }
+
+.ke-workspace-resize {
+  display: none !important;
+}
+
+.ke-workspace-main {
+  border-radius: 15px !important;
+  border-color: #e8eaee !important;
+  padding-bottom: 18px;
+}
+
+.ke-workspace-activity {
+  margin: 14px 14px 0;
+  border: 1px solid #e8eaee;
+  border-radius: 9px;
+  background: #f5f6f8;
+}
+
+.ke-workspace-live {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 9px 16px;
+  font-size: 14px;
+}
+
+.ke-workspace-log-preview {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid #e8eaee;
+  border-radius: 0 0 8px 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.ke-workspace-log-preview:hover {
+  background: #eef0f3;
+}
+
+.ke-workspace-content {
+  padding-top: 14px !important;
+}
+
+.ke-contact-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 12px 8px 16px;
+  margin-bottom: 15px;
+  border-bottom: 1px solid #e8eaee;
+}
+
+.ke-contact-profile-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #dce7ff;
+  color: #243a8f;
+  font-size: 23px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ke-contact-profile-details {
+  flex: 1 1 170px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ke-contact-navigation {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.ke-contact-navigation button,
+.ke-contact-navigation input {
+  height: 28px;
+  padding: 0;
+  border: 1px solid #e8eaee;
+  border-radius: 6px;
+  background: #fff;
+  text-align: center;
+}
+
+.ke-contact-navigation button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+}
+
+.ke-contact-navigation button:disabled {
+  opacity: .45;
+}
+
+.ke-contact-navigation img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+.ke-contact-navigation input {
+  width: 48px;
+  appearance: textfield;
+}
+
+.ke-contact-navigation input::-webkit-inner-spin-button {
+  appearance: none;
+}
+
+.ke-contact-profile-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #111827;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ke-contact-profile-name:hover {
+  text-decoration: underline;
+}
+
+.ke-contact-profile-details p {
+  margin: 3px 0 0;
+  color: #475569;
+  font-size: 14px;
+}
+
+.ke-contact-profile-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 6px;
+}
+
+.ke-contact-profile-links > :is(a, span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.ke-contact-profile-links a {
+  color: #277b2b;
+  text-decoration: underline;
+}
+
+.ke-contact-profile-links > span {
+  color: #64748b;
+}
+
+.ke-workspace .textarea-full-height {
+  background: #fff !important;
+  border-color: #cccccc !important;
+  border-radius: 7px !important;
+}
+
+.ke-workspace .editor-container {
+  max-width: 100%;
+}
+
+.ke-workspace .rte-toolbar {
+  border-color: #d1d5db !important;
+  background: #ffffff !important;
+  border-radius: 8px 8px 0 0;
+}
+
+.ke-workspace .ke-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 10px;
+  padding: 3px 6px;
+  border: 1px solid #e8eaee;
+  border-radius: 8px;
+}
+
+.ke-workspace .ke-draft-actions > button {
+  gap: 7px;
+  padding: 0 10px !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: #111827 !important;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ke-workspace .ke-draft-actions > button:hover:not(:disabled) {
+  background: #f5f6f8 !important;
+}
+
+.ke-workspace .ke-draft-actions > button[aria-pressed="true"],
+.ke-workspace .ke-draft-actions > button[aria-pressed="true"]:hover {
+  background: #111827 !important;
+  color: #fff !important;
+}
+
+.ke-workspace .ke-draft-actions [stroke="#3f9f42"] {
+  stroke: currentColor;
+}
+
+.ke-workspace .ke-draft-actions [fill="#3f9f42"] {
+  fill: currentColor;
+}
+
+.ke-workspace .rich-text-editor > [contenteditable] {
+  border-color: #d1d5db !important;
+  min-height: 280px !important;
+}
+
+.ke-workspace .editor-actions {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  gap: 12px;
+  margin-top: 15px !important;
+}
+
+.ke-workspace .editor-actions button {
+  min-width: 130px;
+  min-height: 42px;
+  margin: 0 !important;
+  border-radius: 9px !important;
+  font-weight: 700;
+}
+
+@media (max-width: 1050px) {
+  .ke-workspace-layout { flex-direction: column; }
+  .ke-workspace-sidebar { width: 100% !important; }
+  .ke-workspace-main { width: 100%; }
+}

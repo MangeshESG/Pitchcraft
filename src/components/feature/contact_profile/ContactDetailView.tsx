@@ -2930,7 +2930,8 @@ const handleDeleteContact = async () => {
           trackingId: thread.trackingId,
           clientId: Number(effectiveUserId),
           forwardToEmail: forwardRecipient,
-          forwardMessage: getSendableContactReplyBody(contactForwardMessage),
+          // The API appends the original email; sending the editor's quoted trail duplicates it.
+          forwardMessage: getDraftContactReplyBody(contactForwardMessage),
           outboxId: forwardOutboxId,
           ccEmail: mergeRecipients(contactForwardCcEmails, parseRecipientInput(contactForwardCcDraft)).join(","),
           bccEmail: mergeRecipients(contactForwardBccEmails, parseRecipientInput(contactForwardBccDraft)).join(","),

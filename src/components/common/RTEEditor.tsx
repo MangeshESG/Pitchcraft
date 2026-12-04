@@ -236,6 +236,7 @@ interface RichTextEditorProps {
    *  hidden, so the toolbar carries only the action buttons. */
   readOnly?: boolean;
   showActionButtons?: boolean;
+  showDraftActionRow?: boolean;
   outputEmailWidth?: string;
   isCopyText?: boolean;
   openDeviceDropdown?: boolean;
@@ -486,6 +487,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
   autoGrow = false,
   readOnly = false,
   showActionButtons = false,
+  showDraftActionRow = false,
   isCopyText,
   onCopyToClipboard,
   onExpandEditor,
@@ -867,6 +869,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           }}
         />
       )}
+      {showDraftActionRow && "Instructions"}
     </button>
   );
 
@@ -885,6 +888,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
           <path d="M10 21h4" />
           <path d="M12 3a6 6 0 0 0-3.6 10.8c.5.4.8.9.9 1.5l.1.7h5.2l.1-.7c.1-.6.4-1.1.9-1.5A6 6 0 0 0 12 3Z" />
         </svg>
+        {showDraftActionRow && "Insights"}
       </button>
 
       {!infoButtonsOnly && (
@@ -901,6 +905,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
               <path d="M9 11L3 17V20H12L15 17" stroke={ICON} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M22 12L17.4 16.6C16.6189 17.381 15.3526 17.381 14.5716 16.6L9.4 11.4284C8.61895 10.6474 8.61895 9.38104 9.4 8.6L14 4L22 12Z" stroke={ICON} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
+            {showDraftActionRow && "Highlights"}
           </button>
 
           {/* Regenerate */}
@@ -930,6 +935,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
               >
                 <path d="M8 1.5A6.5 6.5 0 001.5 8 .75.75 0 010 8a8 8 0 0113.5-5.81v-.94a.75.75 0 011.5 0v3a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h1.44A6.479 6.479 0 008 1.5zM15.25 7.25A.75.75 0 0116 8a8 8 0 01-13.5 5.81v.94a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75h3a.75.75 0 010 1.5H3.31A6.5 6.5 0 0014.5 8a.75.75 0 01.75-.75z" />
               </svg>
+              {showDraftActionRow && "Regenerate draft"}
             </button>
           )}
 
@@ -945,8 +951,17 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 <path d="M26 4.75h-2c-0.69 0-1.25 0.56-1.25 1.25s0.56 1.25 1.25 1.25v0h0.75v21.5h-17.5v-21.5h0.75c0.69 0 1.25-0.56 1.25-1.25s-0.56-1.25-1.25-1.25v0h-2c-0.69 0-1.25 0.56-1.25 1.25v0 24c0 0.69 0.56 1.25 1.25 1.25h20c0.69-0.001 1.249-0.56 1.25-1.25v-24c-0-0.69-0.56-1.25-1.25-1.25h-0zM11 9.249h10c0.69 0 1.25-0.56 1.25-1.25s-0.56-1.25-1.25-1.25v0h-1.137c0.242-0.513 0.385-1.114 0.387-1.748v-0.001c0-2.347-1.903-4.25-4.25-4.25s-4.25 1.903-4.25 4.25v0c0.002 0.635 0.145 1.236 0.398 1.775l-0.011-0.026h-1.137c-0.69 0-1.25 0.56-1.25 1.25s0.56 1.25 1.25 1.25v0zM14.25 5c0-0 0-0.001 0-0.001 0-0.966 0.784-1.75 1.75-1.75s1.75 0.784 1.75 1.75c0 0.966-0.784 1.75-1.75 1.75v0c-0.966-0.001-1.748-0.783-1.75-1.749v-0zM19.957 13.156l-6.44 7.039-1.516-1.506c-0.226-0.223-0.536-0.361-0.878-0.361-0.69 0-1.25 0.56-1.25 1.25 0 0.345 0.14 0.658 0.366 0.884v0l2.44 2.424 0.022 0.015 0.015 0.021c0.074 0.061 0.159 0.114 0.25 0.156l0.007 0.003c0.037 0.026 0.079 0.053 0.123 0.077l0.007 0.003c0.135 0.056 0.292 0.089 0.457 0.089 0.175 0 0.341-0.037 0.491-0.103l-0.008 0.003c0.053-0.031 0.098-0.061 0.14-0.094l-0.003 0.002c0.102-0.050 0.189-0.11 0.268-0.179l-0.001 0.001 0.015-0.023 0.020-0.014 7.318-8c0.203-0.222 0.328-0.518 0.328-0.844 0-0.69-0.559-1.25-1.25-1.25-0.365 0-0.693 0.156-0.921 0.405l-0.001 0.001z" />
               </svg>
             )}
+            {showDraftActionRow && "Copy email"}
           </button>
+        </>
+      )}
+    </>
+  );
 
+  const editorViewButtons = (
+    <>
+      {!infoButtonsOnly && (
+        <>
           {/* Device preview: desktop / tab / mobile */}
           {showDeviceButton && (
             <div style={{ position: "relative" }}>
@@ -1046,6 +1061,13 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
         [data-rte-hl="off"] [title^="Sourced from"],
         [data-rte-hl="off"] [title^="Personalized"]{background-color:transparent !important;cursor:auto !important;}
         @keyframes rte-spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}`}</style>
+
+      {showDraftActionRow && (showManualInstruction || showActionButtons) && (
+        <div className="ke-draft-actions" role="group" aria-label="Email draft actions">
+          {showManualInstruction && manualInstructionButton}
+          {showActionButtons && actionButtonsGroup}
+        </div>
+      )}
 
       {/* Toolbar (formatting controls + action buttons pinned right) */}
       <div ref={toolbarRef} className="rte-toolbar" style={tbStyles.toolbar}>
@@ -1428,7 +1450,7 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
         {/* Action buttons pinned to the right of the toolbar.
             In infoButtonsOnly mode the host already has its own top-right
             toolbar (copy/expand/save), so reserve space to sit left of it. */}
-        {(showActionButtons || showManualInstruction) && (
+        {(showActionButtons || (showManualInstruction && !showDraftActionRow)) && (
           <span
             style={{
               marginLeft: "auto",
@@ -1442,8 +1464,9 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({
               paddingLeft: 8,
             }}
           >
-            {showManualInstruction && manualInstructionButton}
-            {showActionButtons && actionButtonsGroup}
+            {!showDraftActionRow && showManualInstruction && manualInstructionButton}
+            {!showDraftActionRow && showActionButtons && actionButtonsGroup}
+            {showActionButtons && editorViewButtons}
           </span>
         )}
       </div>

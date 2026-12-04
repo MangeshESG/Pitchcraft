@@ -4,6 +4,31 @@ import React, { useState, useEffect } from "react";
 import { toast } from "react-toastify";
 import { parseContactRange } from "../../utils/contactRange";
 
+function EmailOptionSwitch({ label, checked, onChange }: {
+  label: string;
+  checked: boolean;
+  onChange?: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange?.(!checked)}
+      disabled={!onChange}
+      className="inline-flex items-center gap-2 text-left text-[14px] font-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3f9f42] disabled:opacity-60"
+    >
+      <span
+        aria-hidden="true"
+        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-[#3f9f42]" : "bg-[#6b7280]"}`}
+      >
+        <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? "translate-x-4" : "translate-x-0"}`} />
+      </span>
+      <span>{label}</span>
+    </button>
+  );
+}
+
 interface SendEmailPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -245,7 +270,7 @@ setOverwriteDatabase,
       {/* Tracks the width of the resizable left card instead of holding a
           fixed 320px floor, which used to overflow the card when dragged in. */}
       <div
-        className={`w-[100%] min-w-0 flex flex-1 flex-col bg-[#ffffff] rounded-[10px] border border-[#cccccc] overflow-hidden shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]`}
+        className="ke-workspace-controls w-[100%] min-w-0 flex flex-1 flex-col bg-[#ffffff] rounded-[10px] border border-[#cccccc] overflow-hidden shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]"
       >
         {/* Shared controls — apply to both Kraft and Send tabs */}
         {!actionsCollapsed && (
@@ -258,7 +283,7 @@ setOverwriteDatabase,
             }}
           >
             <label style={{ display: "block", marginBottom: 6, fontSize: "14px", fontWeight: 600, fontFamily: "inherit" }}>
-              Filter
+              Contact filter
             </label>
             <select
               className="form-control"
@@ -292,7 +317,7 @@ setOverwriteDatabase,
               }}
               style={{ width: "100%", padding: "8px", fontSize: 14 }}
             >
-              <option value="">Select filter...</option>
+              <option value="">All contacts</option>
               <option value="kraft-not-sent">Kraft not sent</option>
               <option value="not-krafted">Not krafted</option>
               <option value="restrict-contact">Restrict contacts</option>
@@ -370,21 +395,11 @@ setOverwriteDatabase,
                 marginBottom: "12px",
               }}
             >
-              <div className="flex items-center gap-[8px]">
-                <label className="checkbox-label !mb-[0px] mr-[5px] flex items-center">
-                  <input
-                    type="checkbox"
-                    checked={followupEnabled || false}
-                    onChange={(e) => {
-                      setFollowupEnabled?.(e.target.checked);
-                    }}
-                    className="!mr-0"
-                  />
-                  <span style={{ fontSize: "14px", whiteSpace: "nowrap", marginLeft: "10px" }}>
-                    Include email trail
-                  </span>
-                </label>
-              </div>
+              <EmailOptionSwitch
+                label="Include email trail"
+                checked={followupEnabled ?? false}
+                onChange={setFollowupEnabled}
+              />
             </div>
           )}
 
@@ -393,24 +408,28 @@ setOverwriteDatabase,
         </div>
         )}
 
-        {/* Tabs Header — matches Output / Stages / Insights underline tabs, 50/50 split */}
         {!actionsCollapsed && (
-          <div className="tabs secondary d-flex align-center px-[20px] !mb-[4px]">
-            <ul className="d-flex w-[100%]">
+          <section className="mb-1 w-full" aria-labelledby="campaign-actions-heading">
+            <h3 id="campaign-actions-heading" className="mb-1.5 text-[13px] font-semibold text-[#18251d]">
+              Campaign actions
+            </h3>
+            <div className="grid grid-cols-2 gap-1.5" role="group" aria-labelledby="campaign-actions-heading">
               {panelTabs.map((tab) => (
-                <li key={tab.id} className="basis-1/2 flex-1">
-                  <button
-                    onClick={() => handleTabChange(tab.id)}
-                    className={`button w-[100%] text-center !mr-0 ${panelTab === tab.id ? "active" : ""}`}
-                  >
-                    {tab.label}
-                  </button>
-                </li>
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={panelTab === tab.id}
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`min-h-[30px] rounded-md border px-2 text-center text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18251d] ${
+                    panelTab === tab.id ? "border-[#0e1510] bg-[#0e1510] text-white" : "border-[#d1d5db] bg-transparent text-[#18251d] hover:bg-[#f5f6f8]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
               ))}
-            </ul>
-          </div>
+            </div>
+          </section>
         )}
-        {/* HEADER */}
 
         {/* CONTENT */}
         {!actionsCollapsed && panelTab === "kraft" && (
@@ -429,21 +448,11 @@ setOverwriteDatabase,
         backgroundColor: "#fff",
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-        <input
-          id="overwrite-existing-emails"
-          type="checkbox"
-          checked={overwriteDatabase ?? false}
-          onChange={(e) => {
-            const checked = e.target.checked;
-
-            setOverwriteDatabase?.(checked);
-          }}
-        />
-        <label htmlFor="overwrite-existing-emails" style={{ fontSize: "14px", fontWeight: 400, cursor: "pointer", fontFamily: "inherit" }}>
-          Overwrite existing emails
-        </label>
-      </div>
+      <EmailOptionSwitch
+        label="Overwrite existing emails"
+        checked={overwriteDatabase ?? false}
+        onChange={setOverwriteDatabase}
+      />
 
       {isResetEnabled ? (
         <button

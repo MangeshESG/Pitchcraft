@@ -1315,19 +1315,12 @@ const actionIconStyle = {
     }
   };
 
-  // Fetch domain data when component mounts or user changes
-  useEffect(() => {
-    if (effectiveUserId) {
-      fetchDomainData();
-    }
-  }, [effectiveUserId]);
-
   // Fetch domain data when tab changes to domain
   useEffect(() => {
-    if (configTab === "domain" && effectiveUserId) {
+    if (tab === "Configuration" && configTab === "domain" && effectiveUserId) {
       fetchDomainData();
     }
-  }, [configTab, effectiveUserId]);
+  }, [tab, configTab, effectiveUserId]);
 
   return (
     <div className="login-box gap-down">
@@ -1490,12 +1483,12 @@ const actionIconStyle = {
       />
 
       {/* Loading Spinners */}
-      {smtpLoading && <LoadingSpinner message="Processing..." />}
-      {bccLoading && <LoadingSpinner message="Loading..." />}
-      {fetchingDomain && <LoadingSpinner message="Loading domain data..." />}
-      {deletingDomain && <LoadingSpinner message="Deleting domain..." />}
-      {smtpOtpVerifying && <LoadingSpinner message="Verifying OTP..." />}
-      {inboxLoading && <LoadingSpinner message="Loading inbox credentials..." />}
+      {tab === "Configuration" && smtpLoading && <LoadingSpinner message="Processing..." />}
+      {tab === "Configuration" && bccLoading && <LoadingSpinner message="Loading..." />}
+      {tab === "Configuration" && fetchingDomain && <LoadingSpinner message="Loading domain data..." />}
+      {tab === "Configuration" && deletingDomain && <LoadingSpinner message="Deleting domain..." />}
+      {tab === "Configuration" && smtpOtpVerifying && <LoadingSpinner message="Verifying OTP..." />}
+      {tab === "Configuration" && inboxLoading && <LoadingSpinner message="Loading inbox credentials..." />}
 
       {/* Domain Validation Modals */}
       <DomainAuthModal

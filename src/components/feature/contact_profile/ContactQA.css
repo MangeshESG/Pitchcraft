@@ -1,6 +1,4 @@
-/* Contact Q&A - a chat surface, not a page section: the shell is as tall as
-   the thread it holds and has no scroller of its own, so the page scrollbar is
-   the only one and the composer trails the last answer. */
+/* Contact Q&A grows with the thread; the page handles scrolling. */
 .contact-qa-shell {
   background: #ffffff;
   border: 1px solid #e5e7eb;
@@ -30,17 +28,6 @@
   display: flex;
   gap: 11px;
   min-width: 0;
-}
-
-.contact-qa-identity-logo {
-  background: #f0fdf4;
-  border: 1.5px solid #86efac;
-  border-radius: 50%;
-  flex-shrink: 0;
-  height: 34px;
-  object-fit: contain;
-  padding: 3px;
-  width: 34px;
 }
 
 .contact-qa-identity-text {
@@ -305,22 +292,12 @@
   text-align: center;
 }
 
-.contact-qa-welcome-logo {
-  background: #f0fdf4;
-  border: 1.5px solid #86efac;
-  border-radius: 50%;
-  height: 46px;
-  object-fit: contain;
-  padding: 5px;
-  width: 46px;
-}
-
 .contact-qa-welcome-title {
   color: #111827;
   font-size: 21px;
   font-weight: 700;
   letter-spacing: -0.01em;
-  margin: 14px 0 0;
+  margin: 0;
 }
 
 .contact-qa-welcome-text {
@@ -344,25 +321,45 @@
   background: #ffffff;
   border: 1px solid #e5e7eb;
   border-radius: 14px;
-  cursor: pointer;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 12px 14px;
-  text-align: left;
+  align-items: flex-start;
   transition: all 0.18s ease;
 }
 
-.contact-qa-card:hover:not(:disabled) {
+.contact-qa-card:hover {
   border-color: rgba(63, 159, 66, 0.45);
   box-shadow: 0 8px 20px rgba(63, 159, 66, 0.1);
   transform: translateY(-1px);
 }
 
-.contact-qa-card:disabled {
+.contact-qa-card-question {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  padding: 12px 14px;
+  text-align: left;
+}
+
+.contact-qa-card-question:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
+
+.contact-qa-card-delete {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #6b7280;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin: 8px 8px 0 0;
+  padding: 4px;
+}
+
+.contact-qa-card-delete:hover { background: #fee2e2; color: #dc2626; }
+.contact-qa-card-delete:disabled { cursor: not-allowed; opacity: 0.5; }
 
 .contact-qa-card-title {
   color: #111827;
@@ -370,14 +367,30 @@
   font-weight: 700;
 }
 
-.contact-qa-card-text {
+.contact-qa-card-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.contact-qa-card-system {
+  background: #eef8ef;
+  border: 1px solid #cfe8d1;
+  border-radius: 7px;
+  color: #287b36;
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 3px 6px;
+}
+
+.contact-qa-card-description {
   color: #6b7280;
-  display: -webkit-box;
+  display: block;
   font-size: 12px;
-  line-height: 1.5;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  line-height: 1.45;
+  margin-top: 6px;
 }
 
 /* ---------------------------------------------------------------- markdown */
@@ -566,6 +579,11 @@
 .contact-qa-tool.open {
   background: #3d3d3d;
   border-color: #6b6b6b;
+}
+
+.contact-qa-tool:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 .contact-qa-tool.active {
