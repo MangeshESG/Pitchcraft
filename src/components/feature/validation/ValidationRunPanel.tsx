@@ -274,6 +274,12 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [emailEditorDescription, setEmailEditorDescription] = useState("");
   const [emailEditorIsSystem, setEmailEditorIsSystem] = useState(false);
   const [emailEditorStages, setEmailEditorStages] = useState<string[]>([]);
+
+  // Dragging a stage to a new place in the pipeline. Two keys rather than
+  // indices: the rows are keyed by stage and the list is re-derived on every
+  // render, so an index would go stale the moment the order changed under it.
+  const [stageDragKey, setStageDragKey] = useState<string | null>(null);
+  const [stageDragOverKey, setStageDragOverKey] = useState<string | null>(null);
   const [emailEditorError, setEmailEditorError] = useState<string | null>(null);
   const [emailEditorReturn, setEmailEditorReturn] = useState<"choose" | "manage">("manage");
 
@@ -1007,10 +1013,56 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     setEmailPresetView("editor");
   };
 
+  /**
+   * Switching a stage on puts it at the end of the pipeline, not back in its
+   * catalogue position: the user can then move it where they want, and a stage
+   * silently inserting itself into the middle of an order somebody arranged
+   * would be the more surprising of the two.
+   */
   const toggleEmailEditorStage = (key: string) =>
     setEmailEditorStages((current) =>
       current.includes(key) ? current.filter((stage) => stage !== key) : [...current, key]
     );
+
+  /** Moves one stage a place earlier or later in the pipeline. */
+  const moveEmailEditorStage = (key: string, by: -1 | 1) =>
+    setEmailEditorStages((current) => {
+      const from = current.indexOf(key);
+      const to = from + by;
+
+      if (from < 0 || to < 0 || to >= current.length) return current;
+
+      const next = [...current];
+      next.splice(to, 0, ...next.splice(from, 1));
+
+      return next;
+    });
+
+  /**
+   * Drops `fromKey` into the slot `toKey` currently holds, which is what a
+   * drag means: everything between the two shuffles up or down by one.
+   */
+  const moveEmailEditorStageTo = (fromKey: string, toKey: string) =>
+    setEmailEditorStages((current) => {
+      if (!fromKey || !toKey || fromKey === toKey) return current;
+
+      const from = current.indexOf(fromKey);
+      const to = current.indexOf(toKey);
+
+      // Only within the pipeline. A stage not in the preset has no slot to be
+      // dropped into, and the checkbox is how it gets one.
+      if (from < 0 || to < 0) return current;
+
+      const next = [...current];
+      next.splice(to, 0, ...next.splice(from, 1));
+
+      return next;
+    });
+
+  const endStageDrag = () => {
+    setStageDragKey(null);
+    setStageDragOverKey(null);
+  };
 
   const saveEmailPresetEditor = async () => {
     const name = emailEditorName.trim();
@@ -1310,13 +1362,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           />
         </div>
 
+        {/* Printed as the server wrote it. This used to rewrite "Prospeo" to
+            "Stage 1" and "Hunter" to "Stage 3" on the way past, because the
+            description named our suppliers; the description no longer does,
+            and the hard-coded numbers would be wrong anyway now that a preset
+            decides what order the stages run in. */}
         <span style={{ fontSize: 13, color: "#56625a", lineHeight: 1.5 }}>
-          {type.key === "email_verification"
-            ? type.description
-                .replace(/Prospeo/gi, "Stage 1")
-                .replace(/(?:an? AI )?web search/gi, "Stage 2")
-                .replace(/Hunter/gi, "Stage 3")
-            : type.description}
+          {type.description}
         </span>
 
         <span
@@ -3022,83 +3074,301 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
   // ---------- The email preset's three faces ----------
 
-  /** One stage as a tick in a list, read-only unless a handler is given. */
+  /** A stage looked up by key, for a list that only has keys. */
+  const emailStageByKey = (key: string) => emailStages.find((stage) => stage.key === key) ?? null;
+
+  /**
+   * The stages a selection runs, in its own order, followed by the ones it
+   * leaves out.
+   *
+   * Order is the selection's, which is the whole point: the editor has to show
+   * the pipeline as it will run rather than as the catalogue happens to list
+   * it. The stages left out come after, so switching one on is still one click
+   * away from the list you are looking at.
+   */
+  const orderedStages = (selection: string[]) => {
+    const chosen = selection
+      .map((key) => emailStageByKey(key))
+      .filter((stage): stage is EmailStage => !!stage);
+
+    const rest = emailStages.filter((stage) => !selection.includes(stage.key));
+
+    return { chosen, rest };
+  };
+
+  /**
+   * Whether a verifier has nothing in front of it that could find an address.
+   *
+   * Not an error: a preset that only verifies the addresses already on the
+   * contacts is a perfectly reasonable thing to want, and is exactly what
+   * "verify my list" means. It is a warning because the same preset run over
+   * contacts with no address can do nothing at all, and the user is the only
+   * one who can tell which they meant.
+   */
+  const verifierWithoutSearch = (selection: string[]) => {
+    const firstVerifier = selection.findIndex(
+      (key) => emailStageByKey(key)?.kind === "verifier"
+    );
+
+    if (firstVerifier < 0) return null;
+
+    const searchBefore = selection
+      .slice(0, firstVerifier)
+      .some((key) => emailStageByKey(key)?.kind === "finder");
+
+    return searchBefore ? null : emailStageByKey(selection[firstVerifier]);
+  };
+
+  /**
+   * One stage as a row. Read-only unless a toggle is given.
+   *
+   * `position` is where it runs in this pipeline, which is the number worth
+   * showing — with presets able to reorder, the stage's own place in the
+   * catalogue describes the catalogue rather than the run.
+   *
+   * Reordering comes in two forms and both are passed in, because neither
+   * covers everybody: `draggable` adds the grip and the HTML5 drag events,
+   * which is the quickest way to rearrange a list with a mouse and does not
+   * work at all from the keyboard or on a touch screen, and `move` adds the
+   * arrows, which do.
+   */
   const renderStageRow = (
     stage: EmailStage,
     enabled: boolean,
-    onToggle: ((key: string) => void) | null
+    onToggle: ((key: string) => void) | null,
+    position?: number,
+    move?: { up: (() => void) | null; down: (() => void) | null },
+    draggable?: boolean
   ) => {
     const interactive = !!onToggle;
+    const isVerifier = stage.kind === "verifier";
+
+    const isDragging = draggable && stageDragKey === stage.key;
+
+    const isDropTarget =
+      draggable &&
+      stageDragOverKey === stage.key &&
+      !!stageDragKey &&
+      stageDragKey !== stage.key;
+
+    // Which edge the dragged stage will land on, so the line appears where the
+    // row is actually going rather than merely on the row it is over.
+    const dropsBelow =
+      isDropTarget &&
+      emailEditorStages.indexOf(stageDragKey!) < emailEditorStages.indexOf(stage.key);
+
+    const moveButtonStyle = (disabled: boolean): React.CSSProperties => ({
+      width: 22,
+      height: 20,
+      padding: 0,
+      borderRadius: 5,
+      border: "1px solid #dfe6dc",
+      background: disabled ? "#f6f8f5" : "#fff",
+      color: disabled ? "#c3ccc4" : "#3d473f",
+      fontSize: 10,
+      lineHeight: 1,
+      cursor: disabled ? "default" : "pointer",
+    });
 
     return (
-      <label
+      <div
         key={stage.key}
-        title={stage.description}
+        draggable={draggable}
+        onDragStart={
+          draggable
+            ? (event) => {
+                setStageDragKey(stage.key);
+                event.dataTransfer.effectAllowed = "move";
+                // Firefox only starts a drag once data has been set.
+                event.dataTransfer.setData("text/plain", stage.key);
+              }
+            : undefined
+        }
+        onDragOver={
+          draggable
+            ? (event) => {
+                if (!stageDragKey) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                if (stageDragOverKey !== stage.key) setStageDragOverKey(stage.key);
+              }
+            : undefined
+        }
+        onDrop={
+          draggable
+            ? (event) => {
+                event.preventDefault();
+                moveEmailEditorStageTo(
+                  stageDragKey || event.dataTransfer.getData("text/plain"),
+                  stage.key
+                );
+                endStageDrag();
+              }
+            : undefined
+        }
+        onDragEnd={draggable ? endStageDrag : undefined}
         style={{
           display: "flex",
           alignItems: "flex-start",
-          gap: 10,
+          gap: 8,
           padding: "10px 12px",
           borderRadius: 9,
-          border: `1px solid ${enabled ? "#cfe3cd" : "#e3e9e0"}`,
+          border: `1px solid ${
+            isDropTarget ? "#9ac79b" : enabled ? "#cfe3cd" : "#e3e9e0"
+          }`,
           background: enabled ? "#f4faf2" : "#fff",
-          cursor: interactive ? "pointer" : "default",
           minWidth: 0,
+          opacity: isDragging ? 0.45 : 1,
+          boxShadow: isDropTarget
+            ? dropsBelow
+              ? "inset 0 -3px 0 #2e7d32"
+              : "inset 0 3px 0 #2e7d32"
+            : "none",
+          cursor: draggable ? "grab" : undefined,
         }}
       >
-        {interactive ? (
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={() => onToggle!(stage.key)}
-            style={{ width: 16, height: 16, margin: "2px 0 0", accentColor: "#2e7d32" }}
-          />
-        ) : (
+        {draggable && (
           <span
             aria-hidden="true"
+            title="Drag to change where this stage runs"
             style={{
-              fontSize: 13,
-              lineHeight: 1.3,
-              color: enabled ? "#2b6c2e" : "#b6bfb6",
+              display: "flex",
+              alignItems: "center",
               marginTop: 1,
+              color: "#9aa79c",
+              cursor: "grab",
             }}
           >
-            {enabled ? "✓" : "–"}
+            <svg viewBox="0 0 16 16" width="12" height="12">
+              <circle cx="5.5" cy="3" r="1.35" fill="currentColor" />
+              <circle cx="10.5" cy="3" r="1.35" fill="currentColor" />
+              <circle cx="5.5" cy="8" r="1.35" fill="currentColor" />
+              <circle cx="10.5" cy="8" r="1.35" fill="currentColor" />
+              <circle cx="5.5" cy="13" r="1.35" fill="currentColor" />
+              <circle cx="10.5" cy="13" r="1.35" fill="currentColor" />
+            </svg>
           </span>
         )}
 
-        <span style={{ minWidth: 0 }}>
-          <span
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: enabled ? "#1f2a1f" : "#8a948b",
-            }}
-          >
-            Stage {stage.number} · {stage.label}
-          </span>
+        <label
+          title={stage.description}
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 10,
+            flex: 1,
+            minWidth: 0,
+            cursor: interactive ? "pointer" : "default",
+          }}
+        >
+          {interactive ? (
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={() => onToggle!(stage.key)}
+              style={{ width: 16, height: 16, margin: "2px 0 0", accentColor: "#2e7d32" }}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              style={{
+                fontSize: 13,
+                lineHeight: 1.3,
+                color: enabled ? "#2b6c2e" : "#b6bfb6",
+                marginTop: 1,
+              }}
+            >
+              {enabled ? "✓" : "–"}
+            </span>
+          )}
 
-          <span
-            style={{
-              display: "block",
-              marginTop: 2,
-              fontSize: 11.5,
-              lineHeight: 1.45,
-              color: "#56625a",
-            }}
-          >
-            {stage.description}
+          <span style={{ minWidth: 0 }}>
+            <span
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                color: enabled ? "#1f2a1f" : "#8a948b",
+              }}
+            >
+              {enabled && position ? `Stage ${position} · ` : ""}
+              {stage.label}
+            </span>
+
+            {/* Said on the row rather than only in the description, because it
+                is the one fact that decides where the stage belongs in the
+                order. */}
+            {isVerifier && (
+              <span
+                style={{
+                  marginLeft: 6,
+                  padding: "1px 6px",
+                  borderRadius: 999,
+                  border: "1px solid #dfe6dc",
+                  background: "#fff",
+                  fontSize: 10,
+                  fontWeight: 600,
+                  color: "#56625a",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                checks, does not search
+              </span>
+            )}
+
+            <span
+              style={{
+                display: "block",
+                marginTop: 2,
+                fontSize: 11.5,
+                lineHeight: 1.45,
+                color: "#56625a",
+              }}
+            >
+              {stage.description}
+            </span>
           </span>
-        </span>
-      </label>
+        </label>
+
+        {move && enabled && (
+          <span style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+            <button
+              type="button"
+              aria-label={`Run ${stage.label} earlier`}
+              title="Run this stage earlier"
+              onClick={move.up ?? undefined}
+              disabled={!move.up}
+              style={moveButtonStyle(!move.up)}
+            >
+              ▲
+            </button>
+
+            <button
+              type="button"
+              aria-label={`Run ${stage.label} later`}
+              title="Run this stage later"
+              onClick={move.down ?? undefined}
+              disabled={!move.down}
+              style={moveButtonStyle(!move.down)}
+            >
+              ▼
+            </button>
+          </span>
+        )}
+      </div>
     );
   };
 
-  /** The stages as "1 → 2 → 4", for a preset in a list. */
+  /**
+   * The pipeline as "2 → 3 → 1", for a preset in a list.
+   *
+   * The numbers are each stage's place in the catalogue, listed in the order
+   * this preset runs them, so a reordered preset reads as out of sequence —
+   * which is exactly what it is, and the quickest way to see it at a glance.
+   */
   const stageTrail = (stages: string[]) =>
-    emailStages
-      .filter((stage) => stages.includes(stage.key))
-      .map((stage) => stage.number)
+    stages
+      .map((key) => emailStageByKey(key)?.number)
+      .filter((number): number is number => !!number)
       .join(" → ");
 
   const renderEmailPresetChooser = () => (
@@ -3132,8 +3402,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           }}
         >
           <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
-            No presets yet. Without one every search runs all four stages, which is the
-            most thorough and the most expensive. A preset is how you run fewer.
+            No presets yet. Without one every search runs every stage in its default
+            order, which is the most thorough and the most expensive. A preset is how
+            you run fewer, or run them in a different order.
           </span>
 
           <button
@@ -3237,7 +3508,8 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
             {/* Read-only here on purpose: a preset is shared by every run that
                 uses it, so changing one is an edit to the preset rather than a
-                setting on this run. */}
+                setting on this run. Listed in the preset's own order, because
+                that is the order the run will use. */}
             <div
               style={{
                 display: "grid",
@@ -3245,15 +3517,41 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 gap: 8,
               }}
             >
-              {emailStages.map((stage) =>
-                renderStageRow(stage, stagesForRun.includes(stage.key), null)
+              {orderedStages(stagesForRun).chosen.map((stage, index) =>
+                renderStageRow(stage, true, null, index + 1)
+              )}
+
+              {orderedStages(stagesForRun).rest.map((stage) =>
+                renderStageRow(stage, false, null)
               )}
             </div>
 
+            {verifierWithoutSearch(stagesForRun) && (
+              <p
+                style={{
+                  margin: 0,
+                  padding: "9px 12px",
+                  borderRadius: 9,
+                  border: "1px solid #f3dfc0",
+                  background: "#fdf8ef",
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  color: "#7a5a16",
+                }}
+              >
+                This preset runs{" "}
+                <strong>{verifierWithoutSearch(stagesForRun)!.label}</strong> before any
+                search stage, so it will check the address each contact already has.
+                Contacts with no address on file will be reported as having nothing to
+                check.
+              </p>
+            )}
+
             <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
-              The stages run in order and stop at the first that finds an address, so a
-              contact rarely costs all four. One credit is charged per address found;
-              a contact nobody can find costs nothing.
+              The search stages run in this order and stop at the first that finds an
+              address it is confident in, so a contact rarely costs all of them. One
+              credit is charged per address found; a contact nobody can find costs
+              nothing, and checking an address costs no credit of its own.
             </p>
           </div>
         </>
@@ -3326,7 +3624,8 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             color: "#56625a",
           }}
         >
-          No presets yet. Write one describing which stages a search should run.
+          No presets yet. Write one describing which stages a search should run, and
+          in what order.
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -3538,7 +3837,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           }}
         >
           <span style={{ fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-            Stages this preset runs
+            Stages this preset runs, in order
           </span>
 
           <span style={{ fontSize: 12, color: "#56625a" }}>
@@ -3547,17 +3846,73 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           </span>
         </div>
 
+        <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "#56625a" }}>
+          Drag a stage by its handle to change where it runs — or use the arrows,
+          which also work from the keyboard and on a touch screen.
+        </span>
+
+        {/* A single column rather than the grid the read-only view uses: the
+            order is the point here, and an order that wraps across two columns
+            is an order nobody can read — or drag. */}
         <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
-            gap: 8,
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          // A drag that ends outside every row still has to clear the
+          // highlight, or the last row dragged over keeps its drop line.
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node))
+              setStageDragOverKey(null);
           }}
         >
-          {emailStages.map((stage) =>
-            renderStageRow(stage, emailEditorStages.includes(stage.key), toggleEmailEditorStage)
+          {orderedStages(emailEditorStages).chosen.map((stage, index, chosen) =>
+            renderStageRow(
+              stage,
+              true,
+              toggleEmailEditorStage,
+              index + 1,
+              {
+                up: index === 0 ? null : () => moveEmailEditorStage(stage.key, -1),
+                down:
+                  index === chosen.length - 1
+                    ? null
+                    : () => moveEmailEditorStage(stage.key, 1),
+              },
+              true
+            )
           )}
         </div>
+
+        {orderedStages(emailEditorStages).rest.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 2 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: "#56625a" }}>
+              Not in this preset
+            </span>
+
+            {orderedStages(emailEditorStages).rest.map((stage) =>
+              renderStageRow(stage, false, toggleEmailEditorStage)
+            )}
+          </div>
+        )}
+
+        {verifierWithoutSearch(emailEditorStages) && (
+          <p
+            style={{
+              margin: 0,
+              padding: "9px 12px",
+              borderRadius: 9,
+              border: "1px solid #f3dfc0",
+              background: "#fdf8ef",
+              fontSize: 12,
+              lineHeight: 1.5,
+              color: "#7a5a16",
+            }}
+          >
+            <strong>{verifierWithoutSearch(emailEditorStages)!.label}</strong> runs before
+            any search stage, so it will check the address each contact already has.
+            That is fine for verifying a list you already have — but a contact with no
+            address on file will have nothing to check. Move a search stage above it if
+            you wanted the addresses found first.
+          </p>
+        )}
       </div>
 
       {emailEditorError && (
@@ -3872,11 +4227,25 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 const label =
                   emailStages.find((known) => known.key === stage.stage)?.label ?? stage.stage;
 
-                // Nothing sits behind the last stage, so what it could not
-                // place is the run's "no email found" rather than a hand-off.
-                const isLast = stage.number === job.stageProgress.length
-                  ? true
-                  : !job.stageProgress.some((other) => other.number > stage.number);
+                // A verifier hands nobody on: it was asked about an address and
+                // either called it deliverable or did not. Read off the run
+                // rather than the catalogue, so a run saved before verification
+                // existed still reads as four finders.
+                const isVerifier =
+                  stage.kind === "verifier" ||
+                  emailStages.find((known) => known.key === stage.stage)?.kind === "verifier";
+
+                // Nothing sits behind the last stage that could still find an
+                // address, so what it could not place is the run's "no email
+                // found" rather than a hand-off. Measured against the finders
+                // only: a verifier after it is not somewhere a contact can be
+                // passed to, it is a check on what was already found.
+                const isLast = !job.stageProgress.some(
+                  (other) =>
+                    other.number > stage.number &&
+                    (other.kind ?? emailStages.find((known) => known.key === other.stage)?.kind) !==
+                      "verifier"
+                );
 
                 return (
                   <div
@@ -3916,8 +4285,15 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
                     {[
                       ["Contacts checked", stage.checked],
-                      ["Emails found", stage.found],
-                      [isLast ? "No email found" : "Passed to next stage", stage.passedOn],
+                      [isVerifier ? "Deliverable" : "Emails found", stage.found],
+                      [
+                        isVerifier
+                          ? "Not deliverable"
+                          : isLast
+                            ? "No email found"
+                            : "Passed to next stage",
+                        stage.passedOn,
+                      ],
                     ].map(([text, value]) => (
                       <div
                         key={String(text)}

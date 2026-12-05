@@ -119,12 +119,22 @@ export type ValidationJobStatus =
 /** One stage of an email run, as the panel's pipeline reads it. */
 export interface EmailStageProgress {
   stage: string;
+  /**
+   * Its 1-based position in this run. Presets reorder the pipeline, so this is
+   * not the stage's position in the catalogue.
+   */
   number: number;
+  /**
+   * "finder" or "verifier" — which decides how the two counters below read.
+   * Absent on a run saved before verification existed, so treat anything else
+   * as a finder.
+   */
+  kind?: "finder" | "verifier";
   /** Contacts this stage was actually asked about. */
   checked: number;
-  /** Contacts it produced an address for. */
+  /** Addresses found, or — for a verifier — found deliverable. */
   found: number;
-  /** Contacts it had nothing for, which went on to the stage behind it. */
+  /** Contacts handed to the stage behind it, or found not deliverable. */
   passedOn: number;
   /** Contacts sitting in this stage right now. Zero once the run has ended. */
   inProgress: number;
@@ -201,7 +211,7 @@ export interface ValidationSource {
  *
  * The comments say what is wrong in prose; this says what the value should be,
  * in a shape a button can act on. Three of the four checks produce them from a
- * model; email validity builds its own from whatever Prospeo or Hunter
+ * model; email validity builds its own from whatever the email search
  * returned, with no model involved.
  */
 export interface ValidationSuggestion {

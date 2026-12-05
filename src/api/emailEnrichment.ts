@@ -3,22 +3,40 @@
  *
  * Its own module, and its own controller behind it, because the email search
  * is also what the browser extension calls. The extension sends no stage list
- * and so keeps running all four stages exactly as it always has — nothing here
- * reaches it.
+ * and so keeps running every stage in its default order exactly as it always
+ * has — nothing here reaches it.
+ *
+ * A preset's `stages` is a sequence, not a set: the order the editor saves is
+ * the order the run uses.
  */
 
 import API_BASE_URL from "../config";
 
 const BASE = `${API_BASE_URL}/api/EmailEnrichment`;
 
+/** What a stage does with the address the search is carrying. */
+export type EmailStageKind =
+  /** Produces an address. Skipped once an earlier finder has answered confidently. */
+  | "finder"
+  /** Judges an address rather than producing one, so it needs one to judge. */
+  | "verifier";
+
 /** A stage of the search, as the server defines it. */
 export interface EmailStage {
   /** Stored in presets and runs: stable, unlike the label. */
   key: string;
-  /** 1-4, the order it runs in. */
+  /**
+   * Its position in the default order — not in any particular preset, which
+   * may have reordered it. A run reports its own numbering.
+   */
   number: number;
   label: string;
   description: string;
+  kind: EmailStageKind;
+  /** The cache and the paid source both match on a LinkedIn URL and can do nothing without one. */
+  needsLinkedInUrl: boolean;
+  /** True of the verifier: with no address found and none on the contact, it has nothing to check. */
+  needsEmail: boolean;
 }
 
 export interface EmailEnrichmentPreset {
@@ -29,7 +47,11 @@ export interface EmailEnrichmentPreset {
   /** Shared with every account, and only an admin may change it. */
   isSystem: boolean;
   isDefault: boolean;
-  /** Stage keys, in run order. */
+  /**
+   * Stage keys, in the order this preset runs them. Reordering is an edit to
+   * the preset, so two presets over the same stages can run a different
+   * pipeline.
+   */
   stages: string[];
 }
 
@@ -74,7 +96,10 @@ const toPreset = (raw: any): EmailEnrichmentPreset => ({
   stages: Array.isArray(raw?.stages) ? raw.stages : [],
 });
 
-/** The four stages, their order and their wording — served, not hard-coded. */
+/**
+ * Every stage, its default order and its wording — served, not hard-coded, so
+ * a stage added on the server shows up in the editor without a release here.
+ */
 export const fetchEmailStages = async (): Promise<EmailStage[]> => {
   const json = await readJson(
     await fetch(`${BASE}/stages`),
@@ -87,6 +112,12 @@ export const fetchEmailStages = async (): Promise<EmailStage[]> => {
         number: Number(raw?.number ?? 0),
         label: raw?.label ?? "",
         description: raw?.description ?? "",
+        // Normalised rather than trusted: a server that has not shipped the
+        // stage kinds yet answers without them, and `undefined` would read as
+        // "verifier" only by luck.
+        kind: raw?.kind === "verifier" ? "verifier" : "finder",
+        needsLinkedInUrl: !!raw?.needsLinkedInUrl,
+        needsEmail: !!raw?.needsEmail,
       }))
     : [];
 };
