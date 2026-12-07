@@ -48,6 +48,12 @@ export const CloneActionIcon: React.FC = () => (
   </svg>
 );
 
+export const DownloadActionIcon: React.FC = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path {...stroke} d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+  </svg>
+);
+
 export const DeleteActionIcon: React.FC = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <path {...stroke} d="M4 7h16M10 4h4M9.5 7l.7 12.1a1.5 1.5 0 0 0 1.5 1.4h.6a1.5 1.5 0 0 0 1.5-1.4L14.5 7" />

@@ -6,6 +6,7 @@ import {
   BulkEditActionIcon,
   CloneActionIcon,
   DeleteActionIcon,
+  DownloadActionIcon,
   SegmentActionIcon,
   UnsubscribeActionIcon,
 } from "./contactBulkActionIcons";
@@ -2284,6 +2285,13 @@ const handleDeleteContacts = () => {
     }
 
     actions.push({
+      key: "download",
+      label: "Download",
+      icon: <DownloadActionIcon />,
+      onClick: (ids) => { if (selectedView) handleDownloadView(selectedView, ids); },
+    });
+
+    actions.push({
       key: "delete",
       label: "Delete",
       icon: <DeleteActionIcon />,
@@ -2295,7 +2303,7 @@ const handleDeleteContacts = () => {
 
     return actions;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedContacts, isUnsubscribing, isCloningContact, isDeletingContact]);
+  }, [selectedContacts, selectedView, isUnsubscribing, isCloningContact, isDeletingContact]);
 
 
   const handleDownloadView = async (view: ViewItem, chosenIds?: string[]) => {
@@ -2805,7 +2813,6 @@ const handleDeleteContacts = () => {
               revealColumn={validationColumnToReveal?.scopeId === selectedView?.id ? validationColumnToReveal : null}
               onRevealHandled={() => setValidationColumnToReveal(null)}
               showDetailToggle
-              onDownload={() => selectedView && handleDownloadView(selectedView, Array.from(selectedContacts))}
               validationAction={{
                 onClick: () => dispatch(openPanel("validate-view-contacts-panel")),
                 selectedCount: selectedContacts.size,

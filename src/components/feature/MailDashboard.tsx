@@ -3374,7 +3374,7 @@ const fetchLogsByCampaign = async (campaignId: string) => {
               <div className="md-chart-with-totals">
                 {/* Area chart */}
                 <div className="md-chart-main">
-                  {loading ? <div className="md-skeleton md-skeleton--chart" aria-label="Loading chart" /> : <ResponsiveContainer width="100%" height={240}>
+                  {loading ? <div className="md-skeleton md-skeleton--chart" role="status">Loading graph...</div> : <ResponsiveContainer width="100%" height={240}>
                     <AreaChart
                       data={graphStats.length ? graphStats : [{ displayDate: "", sent: 0, opens: 0, clicks: 0 }]}
                       margin={{ top: 6, right: 8, left: 0, bottom: 4 }}

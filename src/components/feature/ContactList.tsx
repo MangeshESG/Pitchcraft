@@ -9,6 +9,7 @@ import {
   BulkEditActionIcon,
   CloneActionIcon,
   DeleteActionIcon,
+  DownloadActionIcon,
   SegmentActionIcon,
   UnsubscribeActionIcon,
 } from "./contactBulkActionIcons";
@@ -2563,6 +2564,16 @@ const formatTimeIST = formatUserTime;
     }
 
     actions.push({
+      key: "download",
+      label: "Download",
+      icon: <DownloadActionIcon />,
+      onClick: (ids) => {
+        if (viewMode === "detail" && selectedDataFileForView) handleDownloadList(selectedDataFileForView, ids);
+        else if (segmentViewMode === "detail" && selectedSegmentForView) handleDownloadSegment(selectedSegmentForView, ids);
+      },
+    });
+
+    actions.push({
       key: "delete",
       label: "Delete",
       icon: <DeleteActionIcon />,
@@ -2916,7 +2927,6 @@ const filterFields: any = useMemo(() => {
                   revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
-                  onDownload={() => selectedDataFileForView && handleDownloadList(selectedDataFileForView, Array.from(detailSelectedContacts))}
                   validationAction={{
                     onClick: () => dispatch(openPanel("validate-contacts-panel")),
                     selectedCount: detailSelectedContacts.size,
@@ -3837,7 +3847,6 @@ const filterFields: any = useMemo(() => {
                   revealColumn={validationColumnToReveal?.scopeType === "segment" && validationColumnToReveal.scopeId === selectedSegmentForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
-                  onDownload={() => selectedSegmentForView && handleDownloadSegment(selectedSegmentForView, Array.from(detailSelectedContacts))}
                   validationAction={{
                     onClick: () => dispatch(openPanel("validate-contacts-panel")),
                     selectedCount: detailSelectedContacts.size,
