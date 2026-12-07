@@ -60,9 +60,44 @@ export interface EnhancementField {
   options?: string[];
 }
 
+/**
+ * A saved column-and-instruction combination for the enhancement check.
+ *
+ * The same enrichment gets run week after week - the same eight columns, the
+ * same paragraph about preferring the company's own website - so a preset is
+ * the difference between one click and rebuilding the selection by hand. Held
+ * per client, which is the account the panel runs in wherever it was opened
+ * from, so it is there again next time.
+ */
+export interface EnrichmentPreset {
+  id: number;
+  name: string;
+  /** What the preset does, in a sentence, shown beside it in the panel. */
+  description?: string | null;
+  /**
+   * Maintained by an admin and shared by every account. Everyone else sees
+   * it, runs it, and cannot change it.
+   */
+  isSystem: boolean;
+  /** The column keys, in the order they were saved. */
+  fields: string[];
+  instructions?: string | null;
+  /** Whether a run from this preset keeps the values it replaces. */
+  keepOriginal: boolean;
+  /** Applied on its own when the enhancement check is first chosen. */
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
 export interface ContactFitBrief {
   id: number;
   name: string;
+  /** One sentence saying what the brief is for, shown beside it. */
+  description?: string | null;
+  /** Shared with every account, and writable only by an admin. */
+  isSystem: boolean;
   briefText: string;
   isDefault: boolean;
   createdAt: string;
@@ -73,9 +108,37 @@ export interface ContactFitBrief {
 export type ValidationJobStatus =
   | "queued"
   | "running"
+  /** A stop has been asked for; the run is still finishing what it had started. */
+  | "cancelling"
   | "completed"
   | "partial"
-  | "failed";
+  | "failed"
+  /** Stopped on purpose. Not a failure: what it scored is kept. */
+  | "cancelled";
+
+/** One stage of an email run, as the panel's pipeline reads it. */
+export interface EmailStageProgress {
+  stage: string;
+  /**
+   * Its 1-based position in this run. Presets reorder the pipeline, so this is
+   * not the stage's position in the catalogue.
+   */
+  number: number;
+  /**
+   * "finder" or "verifier" — which decides how the two counters below read.
+   * Absent on a run saved before verification existed, so treat anything else
+   * as a finder.
+   */
+  kind?: "finder" | "verifier";
+  /** Contacts this stage was actually asked about. */
+  checked: number;
+  /** Addresses found, or — for a verifier — found deliverable. */
+  found: number;
+  /** Contacts handed to the stage behind it, or found not deliverable. */
+  passedOn: number;
+  /** Contacts sitting in this stage right now. Zero once the run has ended. */
+  inProgress: number;
+}
 
 export interface ValidationJob {
   id: number;
@@ -96,6 +159,37 @@ export interface ValidationJob {
   calculatedCost: number;
   creditsCharged: number;
   elapsedMs: number;
+  /**
+   * How the run's scores are spread so far, for the progress tiles: at or
+   * above the passing mark, below it, and finished but unscored. Counted over
+   * the contacts this run has completed, so they climb with the bar rather
+   * than counting scores an earlier run left behind. Only the single-job
+   * endpoint fills them; the run log leaves them at 0.
+   */
+  highScoreCount: number;
+  lowScoreCount: number;
+  inconclusiveCount: number;
+  /**
+   * The same run counted the way an enrichment run is read: contacts that came
+   * back with something to change, and contacts whose existing values were
+   * confirmed. An enrich run proposes rather than scores, so the score buckets
+   * are not the question being asked of it.
+   */
+  proposedUpdateCount: number;
+  confirmedCount: number;
+  /**
+   * An email run only: the stages it is running, and what each has done so
+   * far. Empty for every other check.
+   */
+  stages: string[];
+  stageProgress: EmailStageProgress[];
+  /** The four outcomes an email run is read by. */
+  newEmailCount: number;
+  updatedEmailCount: number;
+  confirmedEmailCount: number;
+  notFoundCount: number;
+  /** Dispatched to the search and not yet back. Zero once the run has ended. */
+  inProgressCount: number;
   /** The columns an enhancement run was pointed at. Empty for every other check. */
   targetFields?: string[];
   /** What the user typed into the run panel. */
@@ -117,7 +211,7 @@ export interface ValidationSource {
  *
  * The comments say what is wrong in prose; this says what the value should be,
  * in a shape a button can act on. Three of the four checks produce them from a
- * model; email validity builds its own from whatever Prospeo or Hunter
+ * model; email validity builds its own from whatever the email search
  * returned, with no model involved.
  */
 export interface ValidationSuggestion {
@@ -159,6 +253,17 @@ export interface AppliedSuggestion {
    * `customFieldName` is where that one lives.
    */
   columnKey?: string | null;
+  /**
+   * The "Original ..." column a copy of the replaced value was just filed
+   * under, and what it holds. Both null unless this accept was the one that
+   * took the copy: a column enriched before already has its original on the
+   * row as fetched, and a run with the box unticked keeps none at all.
+   *
+   * Patched onto the row from here rather than refetched, so the new column
+   * appears in the grid the moment the correction is accepted.
+   */
+  originalColumnKey?: string | null;
+  originalValue?: string | null;
   value: string;
   fullName?: string | null;
   firstName?: string | null;
@@ -449,6 +554,23 @@ export const saveValidationBatchSize = async (
 
 // ---------------------------------------------------------------- briefs
 
+/**
+ * A brief as the panel uses it. Normalised here rather than trusted, because
+ * a row written before the system-brief columns existed answers without them
+ * and `undefined` would read as "not a system brief" only by luck.
+ */
+const toBrief = (raw: any): ContactFitBrief => ({
+  id: Number(raw?.id) || 0,
+  name: raw?.name ?? "",
+  description: raw?.description ?? null,
+  isSystem: !!raw?.isSystem,
+  briefText: raw?.briefText ?? "",
+  isDefault: !!raw?.isDefault,
+  createdAt: raw?.createdAt ?? "",
+  updatedAt: raw?.updatedAt ?? null,
+  updatedBy: raw?.updatedBy ?? null,
+});
+
 export const fetchBriefs = async (
   clientId: string | number
 ): Promise<ContactFitBrief[]> => {
@@ -457,7 +579,7 @@ export const fetchBriefs = async (
     "Briefs could not be loaded"
   );
 
-  return Array.isArray(json?.briefs) ? json.briefs : [];
+  return Array.isArray(json?.briefs) ? json.briefs.map(toBrief) : [];
 };
 
 export const saveBrief = async (
@@ -465,6 +587,12 @@ export const saveBrief = async (
   brief: {
     id?: number;
     name: string;
+    description?: string | null;
+    /**
+     * Refused by the server for anyone but an admin, so it travels as what it
+     * is — a request — rather than as the decision.
+     */
+    isSystem?: boolean;
     briefText: string;
     isDefault: boolean;
     updatedBy?: string;
@@ -472,11 +600,17 @@ export const saveBrief = async (
 ): Promise<ContactFitBrief> => {
   const json = await postJson(
     `${BASE}/briefs`,
-    { ...brief, id: brief.id ?? 0, clientId: Number(clientId) },
+    {
+      ...brief,
+      id: brief.id ?? 0,
+      description: brief.description ?? null,
+      isSystem: !!brief.isSystem,
+      clientId: Number(clientId),
+    },
     "The brief could not be saved"
   );
 
-  return json.brief;
+  return toBrief(json.brief);
 };
 
 export const setDefaultBrief = async (
@@ -498,6 +632,94 @@ export const deleteBrief = async (
     `${BASE}/briefs/delete/${briefId}?clientId=${clientId}`,
     {},
     "The brief could not be deleted"
+  );
+};
+
+// --------------------------------------------------------------- presets
+
+const toPreset = (raw: any): EnrichmentPreset => ({
+  id: Number(raw?.id) || 0,
+  name: raw?.name ?? "",
+  description: raw?.description ?? null,
+  isSystem: !!raw?.isSystem,
+  fields: Array.isArray(raw?.fields) ? raw.fields.filter(Boolean) : [],
+  instructions: raw?.instructions ?? null,
+  // Absent on a row written before the column existed, which kept originals.
+  keepOriginal: raw?.keepOriginal !== false,
+  isDefault: !!raw?.isDefault,
+  createdAt: raw?.createdAt ?? "",
+  updatedAt: raw?.updatedAt ?? null,
+  updatedBy: raw?.updatedBy ?? null,
+});
+
+export const fetchEnrichmentPresets = async (
+  clientId: string | number
+): Promise<EnrichmentPreset[]> => {
+  const json = await readJson(
+    await fetch(`${BASE}/presets?clientId=${clientId}`),
+    "Presets could not be loaded"
+  );
+
+  return Array.isArray(json?.presets) ? json.presets.map(toPreset) : [];
+};
+
+/**
+ * Creates a preset, or overwrites the one whose id is given.
+ *
+ * `isSystem` is a request, not a statement: the server checks the client for
+ * admin rights and refuses the save outright if it does not have them, so a
+ * browser that sets the flag on its own gets a 403 rather than a shared
+ * preset.
+ */
+export const saveEnrichmentPreset = async (
+  clientId: string | number,
+  preset: {
+    id?: number;
+    name: string;
+    description?: string | null;
+    isSystem?: boolean;
+    fields: string[];
+    instructions?: string | null;
+    keepOriginal?: boolean;
+    isDefault?: boolean;
+    updatedBy?: string;
+  }
+): Promise<EnrichmentPreset> => {
+  const json = await postJson(
+    `${BASE}/presets`,
+    {
+      ...preset,
+      id: preset.id ?? 0,
+      isSystem: !!preset.isSystem,
+      keepOriginal: preset.keepOriginal !== false,
+      isDefault: !!preset.isDefault,
+      clientId: Number(clientId),
+    },
+    "The preset could not be saved"
+  );
+
+  return toPreset(json.preset);
+};
+
+export const setDefaultEnrichmentPreset = async (
+  clientId: string | number,
+  presetId: number
+): Promise<void> => {
+  await postJson(
+    `${BASE}/presets/set-default?clientId=${clientId}&presetId=${presetId}`,
+    {},
+    "The default could not be changed"
+  );
+};
+
+export const deleteEnrichmentPreset = async (
+  clientId: string | number,
+  presetId: number
+): Promise<void> => {
+  await postJson(
+    `${BASE}/presets/delete/${presetId}?clientId=${clientId}`,
+    {},
+    "The preset could not be deleted"
   );
 };
 
@@ -537,6 +759,21 @@ export const runValidation = async (request: {
   fields?: string[];
   /** Enhancement only: what the user asked for, in their own words. */
   instructions?: string | null;
+  /**
+   * Enhancement only: keep a copy of every value the run's suggestions
+   * replace, under an "Original ..." column.
+   *
+   * Omitting it preserves originals — the server defaults it to true, because
+   * losing a value because a flag went unsent is not a failure the user could
+   * have seen coming.
+   */
+  preserveOriginals?: boolean;
+  /**
+   * Email check only: which of the four search stages to run, from the chosen
+   * preset. Omitted or empty means all four — what every email run did before
+   * presets existed, and what the extension still gets by never sending it.
+   */
+  stages?: string[];
   requestedBy?: string;
 }): Promise<ValidationJob> => {
   const json = await postJson(
@@ -558,6 +795,27 @@ export const fetchJob = async (
   );
 
   return json.job;
+};
+
+/**
+ * Asks a run to stop. What it has already scored is kept and the credits it
+ * did not earn come back; the job lands on "cancelled" once it notices, which
+ * may be a batch later than the click.
+ */
+export const stopJob = async (
+  clientId: string | number,
+  jobId: number
+): Promise<string> => {
+  // An empty JSON body rather than no body at all: the live WAF refuses a POST
+  // it cannot type, and this is the shape every other query-string POST here
+  // already goes out as.
+  const json = await postJson(
+    `${BASE}/job/${jobId}/stop?clientId=${clientId}`,
+    {},
+    "The run could not be stopped"
+  );
+
+  return json?.message ?? "Stopping.";
 };
 
 export const fetchJobs = async (

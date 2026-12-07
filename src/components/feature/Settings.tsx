@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import Tracking from "./Tracking";
 import EmailSignature from "./EmailSignature";
 import DateTimeSettings from "./DateTimeSettings";
-import ContactFitBriefsPanel from "./validation/ContactFitBriefsPanel";
 import ValidationJobLog from "./validation/ValidationJobLog";
 import WebsiteContactSettings from "./WebsiteContactSettings";
 import {
@@ -45,8 +44,8 @@ const Settings: React.FC<SettingsProps> = ({ selectedClient, isAdmin }) => {
         <p className={pageSubClass}>
           {settingsSubTab === "Verification"
             ? isAdmin
-              ? "Targeting briefs for the Target Audience Match check, and what every validation run has cost."
-              : "Targeting briefs for the Target Audience Match check and validation run history."
+              ? "Every Audience Assurance run, and what it cost. Targeting briefs are written in the Validate panel, under Manage briefs."
+              : "Every Audience Assurance run. Targeting briefs are written in the Validate panel, under Manage briefs."
             : "Manage tracking, date and time, and email signature settings for this client."}
         </p>
 
@@ -74,12 +73,7 @@ const Settings: React.FC<SettingsProps> = ({ selectedClient, isAdmin }) => {
           <EmailSignature selectedClient={selectedClient} />
         )}
         {settingsSubTab === "Verification" && (
-          <>
-            <ContactFitBriefsPanel selectedClient={selectedClient} />
-            <div className="mt-8">
-              <ValidationJobLog selectedClient={selectedClient} isAdmin={isAdmin} />
-            </div>
-          </>
+          <ValidationJobLog selectedClient={selectedClient} isAdmin={isAdmin} />
         )}
         {settingsSubTab === "WebsiteContacts" && (
           <WebsiteContactSettings selectedClient={selectedClient} />

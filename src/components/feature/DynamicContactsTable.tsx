@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import PaginationControls from "./PaginationControls";
 import CommonSidePanel from "../common/CommonSidePanel";
 import ValidateContactsButton, { ValidationRunProgress } from "./validation/ValidateContactsButton";
+import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCells";
+import EnrichedValueCell from "./validation/EnrichedValueCell";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import type { ColumnPreference } from "../../api/columnPreferences";
@@ -32,7 +34,12 @@ export interface BulkAction {
   key: string;
   label: string;
   icon?: React.ReactNode;
+  /** Destructive actions sit apart, at the far end of the bar. */
   danger?: boolean;
+  /** Greys the action out — "Deleting…" while the last click is still running. */
+  disabled?: boolean;
+  /** Hover text, when the label alone does not say enough. */
+  title?: string;
   onClick: (selectedIds: string[]) => void;
 }
 
@@ -69,6 +76,17 @@ interface DynamicContactsTableProps {
     /** The run in flight, so the button can stand in as its progress bar. */
     progress?: ValidationRunProgress | null;
   };
+  /**
+   * The Enrich action, which opens the second run panel — email discovery and
+   * Customisable Data Enhancement. Same shape as `validationAction` because it
+   * is the same button with a different word; a grid that offers one usually
+   * offers both, but they are separate props so a grid can offer only one.
+   */
+  enrichAction?: {
+    onClick: () => void;
+    selectedCount: number;
+    progress?: ValidationRunProgress | null;
+  };
   customColumns?: ColumnConfig[];
   excludeFields?: string[];
   includeFields?: string[];
@@ -98,7 +116,12 @@ interface DynamicContactsTableProps {
    * column with an icon here shows that icon in place of its initials, and the
    * written-out name stays on hover either way.
    */
-  headerIcons?: Record<string, string>;
+  /**
+   * A glyph to set before a heading's text, by column key. The heading still
+   * reads as its own name — the glyph is a way of finding the column again,
+   * not a replacement for the word. A string is taken as an image URL.
+   */
+  headerIcons?: Record<string, React.ReactNode>;
   searchFields?: string[];
   primaryKey?: string;
 
@@ -110,6 +133,13 @@ interface DynamicContactsTableProps {
   onAddItem?: () => void;
   onRefresh?: () => void | Promise<void>;
   onDownload?: () => void;
+  /**
+   * Anything the surface wants in the detail header between Refresh and Add
+   * contact — the filter builder's trigger, today. It is a slot rather than a
+   * prop per button because what belongs there is the surface's business, not
+   * the grid's.
+   */
+  headerActions?: React.ReactNode;
   isRefreshing?: boolean;
   hideSearch?: boolean;
   customHeader?: React.ReactNode;
@@ -136,9 +166,17 @@ interface DynamicContactsTableProps {
 
   currentTab?: string;
 
-  /** Optional floating bulk-action bar buttons */
+  /**
+   * What can be done with the rows that are ticked.
+   *
+   * These render in the toolbar row itself, which the selection takes over
+   * while anything is ticked — the search, the Columns button and the
+   * pagination are all for choosing rows, and once rows have been chosen they
+   * are in the way of the thing the user is now doing. Grids that pass no
+   * actions keep their toolbar and get the floating bar at the foot instead.
+   */
   bulkActions?: BulkAction[];
-  /** Called when the bulk bar "Clear" button is pressed */
+  /** Called when the selection bar's "Clear" button is pressed */
   onClearSelection?: () => void;
 
   /**
@@ -313,6 +351,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   autoGenerateColumns = true,
   showDetailToggle = false,
   validationAction,
+  enrichAction,
   customColumns,
   excludeFields = [],
   includeFields = [],
@@ -330,6 +369,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   onAddItem,
   onRefresh,
   onDownload,
+  headerActions,
   isRefreshing = false,
   hideSearch = false,
   customHeader,
@@ -743,6 +783,22 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
   const visibleColumns = columns.filter((c) => c.visible);
 
+  /**
+   * Which cells a validation or enrichment run rewrote, per row.
+   *
+   * Worked out once per page of data rather than per render: reading them
+   * means parsing up to five JSON blobs off every row, and the grid
+   * re-renders on every sort, search keystroke and column toggle. Keyed by
+   * the row object, which sorting and paging pass through untouched.
+   */
+  const enrichedByRow = useMemo(() => {
+    const byRow = new WeakMap<object, Record<string, EnrichedCell>>();
+    processedData.forEach((row: any) => {
+      if (row && typeof row === "object") byRow.set(row, enrichedCellsForRow(row));
+    });
+    return byRow;
+  }, [processedData]);
+
   // ---------- Twin horizontal scrollbars ----------
   // A wide column set is otherwise only scrollable from the bottom of the
   // grid, which on a full page of rows is off screen. The strip above the
@@ -959,8 +1015,31 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     });
   };
 
+  const selectedCount = selectedItems?.size ?? 0;
+
+  /**
+   * Whether the selection takes over the toolbar row.
+   *
+   * Only for grids that gave the bar something to do. On a grid with no bulk
+   * actions the bar would be a count and a Clear link that had swallowed the
+   * search box, so those keep the toolbar and the floating bar at the foot.
+   */
+  const hasInlineSelectionBar =
+    selectedCount > 0 &&
+    ((bulkActions?.length ?? 0) > 0 || !!validationAction || !!enrichAction);
+
+  const clearSelection = () => {
+    if (onClearSelection) {
+      onClearSelection();
+      return;
+    }
+    Array.from(selectedItems ?? []).forEach((id) => onSelectItem?.(id));
+  };
+
   // ---------- Floating bulk bar ----------
   const renderBulkBar = () => {
+    // Never both: the inline bar already carries the count and the Clear.
+    if (hasInlineSelectionBar) return null;
     if (!selectedItems || selectedItems.size === 0) return null;
     const ids     = Array.from(selectedItems);
     const actions = bulkActions || [];
@@ -983,16 +1062,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
             </button>
           ))}
           <div className="dt-bulkbar__sep" />
-          <button
-            onClick={() => {
-              if (onClearSelection) {
-                onClearSelection();
-              } else {
-                ids.forEach((id) => onSelectItem?.(id));
-              }
-            }}
-            className="dt-bulkbar__clear"
-          >
+          <button onClick={clearSelection} className="dt-bulkbar__clear">
             <svg viewBox="0 0 24 24" width="14" height="14">
               <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" d="m6 6 12 12M18 6 6 18"/>
             </svg>
@@ -1041,6 +1111,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
             {onRefresh && (
               <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
             )}
+            {headerActions}
             {onAddItem && (
               <button className="dt-btn-default" onClick={onAddItem}>
                 <svg viewBox="0 0 24 24" width="14" height="14">
@@ -1055,12 +1126,13 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
       <div className="dt-custom-header-row">
         <div className="dt-custom-header-content">{customHeader}</div>
-        {viewMode === "detail" && (onRefresh || onAddItem || onDownload) && (
+        {viewMode === "detail" && (onRefresh || onAddItem || onDownload || headerActions) && (
           <div className="dt-detail-actions dt-detail-actions--mobile">
             {onDownload && <button type="button" className="dt-btn-default" onClick={onDownload}>Download</button>}
             {onRefresh && (
               <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
             )}
+            {headerActions}
             {onAddItem && (
               <button className="dt-btn-default" onClick={onAddItem}>
                 <svg viewBox="0 0 24 24" width="14" height="14">
@@ -1073,8 +1145,78 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
         )}
       </div>
 
+      {/* Selection bar — stands in for the toolbar while rows are ticked. */}
+      {hasInlineSelectionBar && (
+        <div className="dt-selbar">
+          <span className="dt-selbar__count">
+            <span className="dt-selbar__num">{selectedCount}</span>
+            selected
+          </span>
+
+          <button type="button" className="dt-selbar__clear" onClick={clearSelection}>
+            Clear
+          </button>
+
+          <span className="dt-selbar__sep" aria-hidden="true" />
+
+          {/* The two run panels keep their own buttons rather than becoming
+              plain actions: they double as the progress bar of a run that is
+              still going, which a bare label cannot do. */}
+          {validationAction && (
+            <ValidateContactsButton
+              label="Validate"
+              onClick={validationAction.onClick}
+              progress={validationAction.progress}
+              title="Validation checks"
+            />
+          )}
+          {enrichAction && (
+            <ValidateContactsButton
+              mode="enrich"
+              onClick={enrichAction.onClick}
+              progress={enrichAction.progress}
+              title="Find missing emails, or fill and check any column with AI"
+            />
+          )}
+
+          {(bulkActions ?? [])
+            .filter((action) => !action.danger)
+            .map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="dt-selbar__btn"
+                onClick={() => action.onClick(Array.from(selectedItems ?? []))}
+                disabled={action.disabled}
+                title={action.title || action.label}
+              >
+                {action.icon}
+                {action.label}
+              </button>
+            ))}
+
+          <span className="dt-selbar__spacer" />
+
+          {(bulkActions ?? [])
+            .filter((action) => action.danger)
+            .map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="dt-selbar__btn is-danger"
+                onClick={() => action.onClick(Array.from(selectedItems ?? []))}
+                disabled={action.disabled}
+                title={action.title || action.label}
+              >
+                {action.icon}
+                {action.label}
+              </button>
+            ))}
+        </div>
+      )}
+
       {/* Toolbar */}
-      {!hideSearch && (
+      {!hideSearch && !hasInlineSelectionBar && (
         <div className="dt-toolbar">
           <div className="dt-toolbar__left">
             <div className="dt-search">
@@ -1098,7 +1240,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
           <div className="dt-toolbar__right">
             {/* Validation + detail switch read as one control, so they share a frame. */}
-            {(validationAction || showDetailToggle) && (
+            {(validationAction || enrichAction || showDetailToggle) && (
               <div className="dt-action-group">
                 {validationAction && (
                   <ValidateContactsButton
@@ -1109,6 +1251,19 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       validationAction.selectedCount === 0
                         ? "Select contact(s) to use validation checks"
                         : "Validation checks"
+                    }
+                  />
+                )}
+                {enrichAction && (
+                  <ValidateContactsButton
+                    mode="enrich"
+                    onClick={enrichAction.onClick}
+                    progress={enrichAction.progress}
+                    disabled={enrichAction.selectedCount === 0}
+                    title={
+                      enrichAction.selectedCount === 0
+                        ? "Select contact(s) to enrich"
+                        : "Find missing emails, or fill and check any column with AI"
                     }
                   />
                 )}
@@ -1217,22 +1372,27 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                           onChange={(e) => handleSelectAll(e.target.checked)}
                         />
                       ) : (
-                        <span className="dt-th-label">
+                        <span
+                          className={`dt-th-label${headerIcon ? " dt-th-label--stacked" : ""}`}
+                        >
+                          {headerIcon && (
+                            <span className="dt-th-icon" aria-hidden="true">
+                              {typeof headerIcon === "string" ? (
+                                <img src={headerIcon} alt="" />
+                              ) : (
+                                headerIcon
+                              )}
+                            </span>
+                          )}
                           {isIconColumn ? (
-                            <abbr className="dt-th-abbr" title={fullLabel}>
+                            <abbr className="dt-th-abbr dt-th-text" title={fullLabel}>
                               <span className="dt-th-abbr__short">
-                                {headerIcon ? (
-                                  <span className="dt-th-icon" aria-hidden="true">
-                                    <img src={headerIcon} alt="" />
-                                  </span>
-                                ) : (
-                                  abbreviateLabel(fullLabel)
-                                )}
+                                {abbreviateLabel(fullLabel)}
                               </span>
                               <span className="dt-th-abbr__full">{fullLabel}</span>
                             </abbr>
                           ) : (
-                            fullLabel
+                            <span className="dt-th-text">{fullLabel}</span>
                           )}
                           {sortable && (
                             <svg viewBox="0 0 24 24" className={`dt-sort-icon${isSorted ? " is-active" : ""}`}>
@@ -1300,6 +1460,9 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                 displayData.map((item, index) => {
                   const id         = item[primaryKey]?.toString();
                   const isSelected = !!selectedItems?.has(id);
+                  // Which of this row's cells a validation or enrichment run
+                  // rewrote, so they can be told apart from what was uploaded.
+                  const enriched   = enrichedByRow.get(item) ?? {};
                   return (
                     <tr key={id || index} className={isSelected ? "is-selected" : ""}>
                       {leadingColumn && !showCheckboxes && renderLeadingBodyCell(item)}
@@ -1307,14 +1470,26 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       {visibleColumns.map((column) => {
                         const isNameCol = ["name", "full_name", "first_name"].includes(column.key);
                         const hasCustomFormatter = !!customFormatters[column.key];
+                        // Tinted when a check rewrote this cell. Keyed in lower
+                        // case because a generated column keeps whatever
+                        // casing the row carried.
+                        const mark = column.key === "checkbox"
+                          ? undefined
+                          : enriched[column.key.toLowerCase()];
+                        const content = isNameCol && !hasCustomFormatter
+                          ? renderNameCell(item)
+                          : getFormattedValue(item, column, index);
                         const bodyCell = (
                           <td
                             key={column.key}
-                            className={column.key === "checkbox" ? "dt-td-check" : ""}
+                            className={[
+                              column.key === "checkbox" ? "dt-td-check" : "",
+                              mark ? "dt-td--enriched" : "",
+                            ].filter(Boolean).join(" ")}
                           >
-                            {isNameCol && !hasCustomFormatter
-                              ? renderNameCell(item)
-                              : getFormattedValue(item, column, index)}
+                            {mark
+                              ? <EnrichedValueCell mark={mark}>{content}</EnrichedValueCell>
+                              : content}
                           </td>
                         );
                         if (column.key === "checkbox" && (leadingColumn || showProfileCol)) {

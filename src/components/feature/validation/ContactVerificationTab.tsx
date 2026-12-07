@@ -326,7 +326,7 @@ const ContactVerificationTab: React.FC<ContactVerificationTabProps> = ({
 
                 {/* Every check can offer corrections now: the three model
                     checks from their own prompts, email validity from whatever
-                    Prospeo or Hunter returned. */}
+                    the email search returned. */}
                 {!!offered.length && (
                   <SuggestionList
                     suggestions={offered}
