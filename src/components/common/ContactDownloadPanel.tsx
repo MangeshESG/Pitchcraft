@@ -1,0 +1,87 @@
+import React, { useEffect, useMemo, useState } from "react";
+import CommonSidePanel from "./CommonSidePanel";
+
+export type DownloadColumn = { key: string; header: string; getValue?: (contact: any) => any };
+export type DownloadFormat = "csv" | "xlsx";
+
+type Props = {
+  isOpen: boolean;
+  onClose: () => void;
+  contacts: any[];
+  columns: DownloadColumn[];
+  loading?: boolean;
+  chosenIds?: string[];
+  onDownload: (keys: string[], format: DownloadFormat, chosenOnly: boolean) => void;
+};
+
+const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, columns, loading = false, chosenIds, onDownload }) => {
+  const [contactScope, setContactScope] = useState<"all" | "chosen">("all");
+  const [mode, setMode] = useState<"populated" | "manual">("populated");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [format, setFormat] = useState<DownloadFormat>("xlsx");
+  const [search, setSearch] = useState("");
+  const exportContacts = useMemo(() => contactScope === "chosen"
+    ? contacts.filter((contact) => chosenIds?.includes(String(contact.id))) : contacts, [contactScope, contacts, chosenIds]);
+  const populated = useMemo(() => columns.filter((column) => exportContacts.some((contact) => {
+    const value = column.getValue ? column.getValue(contact) : contact[column.key];
+    return value !== null && value !== undefined && value !== "";
+  })), [columns, exportContacts]);
+  const activeKeys = mode === "populated" ? populated.map((column) => column.key) : selected;
+
+  useEffect(() => {
+    if (isOpen) { setContactScope("all"); setMode("populated"); setSelected([]); setFormat("xlsx"); setSearch(""); }
+  }, [isOpen]);
+
+  const visibleColumns = columns.filter((column) => column.header.toLowerCase().includes(search.toLowerCase()));
+  return <CommonSidePanel isOpen={isOpen} onClose={onClose} title="Download contacts" width={520}
+    footerContent={<>
+      <span className="text-sm font-medium">{loading ? "Loading contacts..." : `${exportContacts.length.toLocaleString()} contacts · ${activeKeys.length} columns`}</span>
+      <button type="button" className="button primary" disabled={loading || !activeKeys.length || !exportContacts.length}
+        onClick={() => onDownload(activeKeys, format, contactScope === "chosen")}>Download</button>
+    </>}>
+    <p className="mb-5 text-sm text-gray-500">Export contacts from your current list, view or segment.</p>
+    {chosenIds && <>
+      <label className="mb-1 block text-sm font-semibold">Contacts to download</label>
+      <select value={contactScope} onChange={(event) => setContactScope(event.target.value as "all" | "chosen")}
+        className="mb-4 w-full rounded-lg border border-gray-300 p-2 text-sm">
+        <option value="all">All contacts ({contacts.length.toLocaleString()})</option>
+        <option value="chosen">Chosen contacts ({chosenIds.length.toLocaleString()})</option>
+      </select>
+    </>}
+    <label className="mb-1 block text-sm font-semibold">Columns to download</label>
+    <select value={mode} onChange={(event) => setMode(event.target.value as "populated" | "manual")}
+      className="w-full rounded-lg border border-gray-300 p-2 text-sm">
+      <option value="populated">All populated columns</option>
+      <option value="manual">Choose columns manually</option>
+    </select>
+    {mode === "populated" ?
+      <p className="mt-1 text-xs text-gray-500">{columns.length - populated.length} completely empty columns will be excluded.</p> :
+      <div className="mt-3 rounded-lg border border-gray-200 p-3">
+        <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search columns..."
+          className="mb-2 w-full rounded border border-gray-300 p-2 text-sm" />
+        <div className="mb-2 flex gap-4 text-xs text-[#238552]">
+          <button type="button" onClick={() => setSelected(populated.map((column) => column.key))}>Select populated</button>
+          <button type="button" onClick={() => setSelected(columns.map((column) => column.key))}>Select all</button>
+          <button type="button" onClick={() => setSelected([])}>Clear</button>
+        </div>
+        <div className="max-h-64 overflow-y-auto border-t border-gray-100 pt-2">
+          {visibleColumns.map((column) => <label key={column.key} className="flex items-center gap-2 py-1 text-sm">
+            <input type="checkbox" checked={selected.includes(column.key)} onChange={(event) => setSelected((current) => event.target.checked
+              ? [...current, column.key] : current.filter((key) => key !== column.key))} />
+            <span className="flex-1">{column.header}</span>
+            <span className="text-xs text-gray-500">{exportContacts.length ? Math.round(100 * exportContacts.filter((contact) => {
+              const value = column.getValue ? column.getValue(contact) : contact[column.key];
+              return value !== null && value !== undefined && value !== "";
+            }).length / exportContacts.length) : 0}%</span>
+          </label>)}
+        </div>
+      </div>}
+    <fieldset className="mt-5 flex gap-6 text-sm">
+      <legend className="mb-2 font-semibold">File format</legend>
+      <label><input type="radio" checked={format === "xlsx"} onChange={() => setFormat("xlsx")} /> Excel (.xlsx)</label>
+      <label><input type="radio" checked={format === "csv"} onChange={() => setFormat("csv")} /> CSV (.csv)</label>
+    </fieldset>
+  </CommonSidePanel>;
+};
+
+export default ContactDownloadPanel;

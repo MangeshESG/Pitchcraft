@@ -613,6 +613,11 @@ const DashboardContactsCard: React.FC<{
   const [hasNextPage, setHasNextPage] = useState(false);
   const [loading, setLoading] = useState(true);
   const [favoriteRefresh, setFavoriteRefresh] = useState(0);
+  const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" }>({ key: "full_name", direction: "asc" });
+  const sortColumn = (key: string) => {
+    setSort((current) => ({ key, direction: current.key === key && current.direction === "asc" ? "desc" : "asc" }));
+    setPage(1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -623,6 +628,8 @@ const DashboardContactsCard: React.FC<{
         pageNumber: String(page),
         pageSize: String(PAGE_SIZE),
         favoritesOnly: String(favoritesOnly),
+        sortBy: sort.key,
+        sortDirection: sort.direction,
       });
       if (search.trim()) params.set("search", search.trim());
       try {
@@ -643,7 +650,7 @@ const DashboardContactsCard: React.FC<{
       }
     }, search.trim() ? 300 : 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [clientId, favoritesOnly, page, search, refreshKey, favoriteRefresh]);
+  }, [clientId, favoritesOnly, page, search, sort, refreshKey, favoriteRefresh]);
 
   useEffect(() => {
     if (!favoritesOnly) return;
@@ -680,7 +687,17 @@ const DashboardContactsCard: React.FC<{
       <div className="mt-4 min-h-[160px] overflow-x-auto rounded-xl border border-gray-100">
         <table className="w-full min-w-[820px] text-left text-xs">
           <thead className="border-b border-gray-100 text-[10px] uppercase tracking-wide text-gray-400">
-            <tr><th className="py-2 pl-2">Favorite</th><th>Name</th><th>Email</th><th>Company</th><th>Job title</th><th>Country</th><th>Status</th></tr>
+            <tr>{([
+              ["favorite", "Favorite"], ["full_name", "Name"], ["email", "Email"],
+              ["company_name", "Company"], ["job_title", "Job title"],
+              ["country_or_address", "Country"], ["status", "Status"],
+            ] as const).map(([key, label]) =>
+              <th key={key} className={key === "favorite" ? "py-2 pl-2" : undefined} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>
+                <button type="button" onClick={() => sortColumn(key)} className="inline-flex items-center gap-1 hover:text-[#3f9f42]" title={`Sort by ${label}`}>
+                  {label}<span aria-hidden="true">{sort.key === key ? (sort.direction === "asc" ? "↑" : "↓") : "↕"}</span>
+                </button>
+              </th>
+            )}</tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
             {contacts.map((contact) => <tr key={contact.id} className="hover:bg-gray-50">

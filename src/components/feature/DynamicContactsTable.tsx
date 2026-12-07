@@ -109,6 +109,7 @@ interface DynamicContactsTableProps {
   backLabel?: string;
   onAddItem?: () => void;
   onRefresh?: () => void | Promise<void>;
+  onDownload?: () => void;
   isRefreshing?: boolean;
   hideSearch?: boolean;
   customHeader?: React.ReactNode;
@@ -328,6 +329,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   backLabel = "Back",
   onAddItem,
   onRefresh,
+  onDownload,
   isRefreshing = false,
   hideSearch = false,
   customHeader,
@@ -1035,6 +1037,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
             )}
           </div>
           <div className="dt-detail-actions dt-detail-actions--desktop">
+            {onDownload && <button type="button" className="dt-btn-default" onClick={onDownload}>Download</button>}
             {onRefresh && (
               <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
             )}
@@ -1052,8 +1055,9 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
       <div className="dt-custom-header-row">
         <div className="dt-custom-header-content">{customHeader}</div>
-        {viewMode === "detail" && (onRefresh || onAddItem) && (
+        {viewMode === "detail" && (onRefresh || onAddItem || onDownload) && (
           <div className="dt-detail-actions dt-detail-actions--mobile">
+            {onDownload && <button type="button" className="dt-btn-default" onClick={onDownload}>Download</button>}
             {onRefresh && (
               <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
             )}

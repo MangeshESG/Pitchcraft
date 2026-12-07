@@ -11,6 +11,8 @@ import EditContactModal from "./contact_profile/EditContactModal";
 import CreateListModal from "./CreateListModal";
 import SegmentModal from "../common/SegmentModal";
 import CommonSidePanel from "../common/CommonSidePanel";
+import ContactDownloadPanel, { DownloadFormat } from "../common/ContactDownloadPanel";
+import { downloadContactsFile } from "../common/downloadContactsFile";
 import FilterBuilder from "../common/FilterBuilder";
 import ContactViews, { fetchClientViews } from "./ContactViews";
 import BulkUpdatePanel from "./BulkUpdatePanel";
@@ -420,6 +422,8 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
 
   // Segments state - moved before usage to fix TDZ error
   const [segments, setSegments] = useState<Segment[]>([]);
+  const [downloadTarget, setDownloadTarget] = useState<{ name: string; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
+  const downloadRequestRef = useRef(0);
 
   // Lightweight views summary - used for the header KPI strip (count + "added this month")
   const [headerViews, setHeaderViews] = useState<{ id: number; created_at?: string }[]>([]);
@@ -1957,13 +1961,8 @@ const formatTimeIST = formatUserTime;
     }));
   };
 
-  // Helper function to convert data to CSV
-  const downloadCSV = (data: any[], filename: string) => {
-    if (!data || data.length === 0) {
-      showContactMessage("No data to export", "warning");
-      return;
-    }
-    // Define all possible columns
+  // Columns available in the download panel.
+  const getDownloadColumns = (data: any[]): CsvColumn[] => {
     const baseColumns: CsvColumn[] = [
       // First column on purpose: this is the id the client keys their CRM
       // records on when we hand updated records back.
@@ -2009,89 +2008,23 @@ const formatTimeIST = formatUserTime;
       })),
     ];
 
-    const customColumns: CsvColumn[] = getCustomFieldColumns(data);
-    const allColumns = [...baseColumns, ...customColumns];
-
-    // Use all columns instead of filtering by data availability
-    const columnsToExport = allColumns;
-
-    // Create header row with all columns
-    const headers = columnsToExport.map((col) => col.header);
-
-    // Map the data to CSV rows
-    const csvRows = [
-      headers.join(","), // Header row
-      ...data.map((contact) => {
-        const row = columnsToExport.map((column) => {
-          let value = column.getValue ? column.getValue(contact) : contact[column.key];
-          if (value === null || value === undefined) value = "";
-
-          // Format boolean values for hasLinkedInInfo and hasNotes
-          if (column.key === "hasLinkedInInfo" || column.key === "hasWebSearchData" || column.key === "hasNotes") {
-            value = value === true ? "Yes" : value === false ? "No" : "";
-          }
-
-          // A download is read by other software, so the dates in it stay in
-          // the sortable ISO form rather than following the screen's format.
-          if (
-            (column.key === "created_at" ||
-              column.key === "updated_at" ||
-              column.key === "email_sent_at") &&
-            value
-          ) {
-            value = formatIsoDate(value);
-          }
-
-          // Convert to string
-          const stringValue = String(value);
-
-          // Escape values that contain commas, quotes, or newlines
-          if (
-            stringValue.includes(",") ||
-            stringValue.includes('"') ||
-            stringValue.includes("\n") ||
-            stringValue.includes("\r")
-          ) {
-            return `"${stringValue.replace(/"/g, '""')}"`;
-          }
-
-          return stringValue;
-        });
-
-        return row.join(",");
-      }),
-    ];
-
-    // Create CSV content with BOM for Excel compatibility
-    const BOM = "\uFEFF";
-    const csvContent = BOM + csvRows.join("\n");
-
-    // Create blob and download
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-
-    link.setAttribute("href", url);
-    link.setAttribute("download", `${filename}.csv`);
-    link.style.visibility = "hidden";
-
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    // Clean up the URL object
-    URL.revokeObjectURL(url);
+    return [...baseColumns, ...getCustomFieldColumns(data)];
   };
+
   // Add these functions after your existing handler functions
 
   // Download list data
-  const handleDownloadList = async (file: DataFileItem) => {
+  const handleDownloadList = async (file: DataFileItem, chosenIds?: string[]) => {
+    const requestId = ++downloadRequestRef.current;
+    setDownloadTarget({ name: file.name, contacts: [], loading: true, chosenIds });
+    setListActionsAnchor(null);
     try {
-      setIsLoading(true);
 
       // Fetch all contacts for this list
       const response = await fetch(
-        `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${file.id}`
+        file.id === -1
+          ? `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageSize=0`
+          : `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${file.id}&pageSize=0`
       );
 
       if (!response.ok) throw new Error("Failed to fetch contacts");
@@ -2099,28 +2032,24 @@ const formatTimeIST = formatUserTime;
       const data: ContactsResponse = await response.json();
       const contacts = data.contacts || [];
 
-      if (contacts.length === 0) {
-        showContactMessage("No contacts to download", "warning");
-        return;
-      }
-
-      // Download as CSV
-      const filename = `${file.name.replace(/[^a-z0-9]/gi, "_")}_${new Date().toISOString().split("T")[0]
-        }`;
-      downloadCSV(contacts, filename);
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: file.name, contacts, loading: false, chosenIds });
     } catch (error) {
       console.error("Error downloading list:", error);
-      showContactMessage("Failed to download list data", "error");
+      if (requestId === downloadRequestRef.current) {
+        showContactMessage("Failed to download list data", "error");
+        setDownloadTarget(null);
+      }
     } finally {
-      setIsLoading(false);
       setListActionsAnchor(null);
     }
   };
 
   // Download segment data
-  const handleDownloadSegment = async (segment: any) => {
+  const handleDownloadSegment = async (segment: any, chosenIds?: string[]) => {
+    const requestId = ++downloadRequestRef.current;
+    setDownloadTarget({ name: segment.name, contacts: [], loading: true, chosenIds });
+    setSegmentActionsAnchor(null);
     try {
-      setIsLoadingSegments(true);
 
       // Fetch all contacts for this segment using the new endpoint
       const response = await fetch(
@@ -2132,20 +2061,14 @@ const formatTimeIST = formatUserTime;
       const data = await response.json();
       const contacts = data.contacts || [];
 
-      if (!contacts || contacts.length === 0) {
-        showContactMessage("No contacts to download", "warning");
-        return;
-      }
-
-      // Download as CSV
-      const filename = `${segment.name.replace(/[^a-z0-9]/gi, "_")}_${new Date().toISOString().split("T")[0]
-        }`;
-      downloadCSV(contacts, filename);
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: segment.name, contacts, loading: false, chosenIds });
     } catch (error) {
       console.error("Error downloading segment:", error);
-      showContactMessage("Failed to download segment data", "error");
+      if (requestId === downloadRequestRef.current) {
+        showContactMessage("Failed to download segment data", "error");
+        setDownloadTarget(null);
+      }
     } finally {
-      setIsLoadingSegments(false);
       setSegmentActionsAnchor(null);
     }
   };
@@ -2589,6 +2512,7 @@ const filterFields: any = useMemo(() => {
                   revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
+                  onDownload={() => selectedDataFileForView && handleDownloadList(selectedDataFileForView, Array.from(detailSelectedContacts))}
                   validationAction={{
                     onClick: () => dispatch(openPanel("validate-contacts-panel")),
                     selectedCount: detailSelectedContacts.size,
@@ -3700,6 +3624,7 @@ const filterFields: any = useMemo(() => {
                   revealColumn={validationColumnToReveal?.scopeType === "segment" && validationColumnToReveal.scopeId === selectedSegmentForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
+                  onDownload={() => selectedSegmentForView && handleDownloadSegment(selectedSegmentForView, Array.from(detailSelectedContacts))}
                   validationAction={{
                     onClick: () => dispatch(openPanel("validate-contacts-panel")),
                     selectedCount: detailSelectedContacts.size,
@@ -4860,6 +4785,26 @@ const filterFields: any = useMemo(() => {
         }}
       />
       
+      <ContactDownloadPanel
+        isOpen={downloadTarget !== null}
+        onClose={() => { downloadRequestRef.current++; setDownloadTarget(null); }}
+        contacts={downloadTarget?.contacts || []}
+        columns={getDownloadColumns(downloadTarget?.contacts || [])}
+        loading={downloadTarget?.loading}
+        chosenIds={downloadTarget?.chosenIds}
+        onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean) => {
+          if (!downloadTarget) return;
+          const filename = `${downloadTarget.name.replace(/[^a-z0-9]/gi, "_")}_${new Date().toISOString().split("T")[0]}`;
+          try {
+            const contacts = chosenOnly ? downloadTarget.contacts.filter((contact) => downloadTarget.chosenIds?.includes(String(contact.id))) : downloadTarget.contacts;
+            await downloadContactsFile(contacts, getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key)), filename, format);
+            setDownloadTarget(null);
+          } catch (error) {
+            console.error("Download failed:", error);
+            showContactMessage("Failed to download contacts", "error");
+          }
+        }}
+      />
       <CommonSidePanel
         isOpen={categoryEditor !== null}
         onClose={() => setCategoryEditor(null)}
