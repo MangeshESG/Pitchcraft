@@ -3,6 +3,7 @@ import CommonSidePanel from "./CommonSidePanel";
 
 export type DownloadColumn = { key: string; header: string; getValue?: (contact: any) => any };
 export type DownloadFormat = "csv" | "xlsx";
+export type DownloadMode = "populated" | "all" | "manual";
 
 type Props = {
   isOpen: boolean;
@@ -11,12 +12,12 @@ type Props = {
   columns: DownloadColumn[];
   loading?: boolean;
   chosenIds?: string[];
-  onDownload: (keys: string[], format: DownloadFormat, chosenOnly: boolean) => void;
+  onDownload: (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => void;
 };
 
 const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, columns, loading = false, chosenIds, onDownload }) => {
   const [contactScope, setContactScope] = useState<"all" | "chosen">("all");
-  const [mode, setMode] = useState<"populated" | "manual">("populated");
+  const [mode, setMode] = useState<"populated" | "all" | "manual">("populated");
   const [selected, setSelected] = useState<string[]>([]);
   const [format, setFormat] = useState<DownloadFormat>("xlsx");
   const [search, setSearch] = useState("");
@@ -26,7 +27,8 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
     const value = column.getValue ? column.getValue(contact) : contact[column.key];
     return value !== null && value !== undefined && value !== "";
   })), [columns, exportContacts]);
-  const activeKeys = mode === "populated" ? populated.map((column) => column.key) : selected;
+  const activeKeys = mode === "populated" ? populated.map((column) => column.key)
+    : mode === "all" ? columns.map((column) => column.key) : selected;
 
   useEffect(() => {
     if (isOpen) { setContactScope("all"); setMode("populated"); setSelected([]); setFormat("xlsx"); setSearch(""); }
@@ -37,7 +39,7 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
     footerContent={<>
       <span className="text-sm font-medium">{loading ? "Loading contacts..." : `${exportContacts.length.toLocaleString()} contacts · ${activeKeys.length} columns`}</span>
       <button type="button" className="button primary" disabled={loading || !activeKeys.length || !exportContacts.length}
-        onClick={() => onDownload(activeKeys, format, contactScope === "chosen")}>Download</button>
+        onClick={() => onDownload(activeKeys, format, contactScope === "chosen", mode, mode === "populated" ? columns.length - populated.length : 0)}>Download</button>
     </>}>
     <p className="mb-5 text-sm text-gray-500">Export contacts from your current list, view or segment.</p>
     {chosenIds && <>
@@ -49,13 +51,15 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
       </select>
     </>}
     <label className="mb-1 block text-sm font-semibold">Columns to download</label>
-    <select value={mode} onChange={(event) => setMode(event.target.value as "populated" | "manual")}
+    <select value={mode} onChange={(event) => setMode(event.target.value as "populated" | "all" | "manual")}
       className="w-full rounded-lg border border-gray-300 p-2 text-sm">
       <option value="populated">All populated columns</option>
+      <option value="all">All columns (including empty)</option>
       <option value="manual">Choose columns manually</option>
     </select>
     {mode === "populated" ?
       <p className="mt-1 text-xs text-gray-500">{columns.length - populated.length} completely empty columns will be excluded.</p> :
+      mode === "all" ? <p className="mt-1 text-xs text-gray-500">Empty columns will also be included.</p> :
       <div className="mt-3 rounded-lg border border-gray-200 p-3">
         <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search columns..."
           className="mb-2 w-full rounded border border-gray-300 p-2 text-sm" />

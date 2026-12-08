@@ -675,9 +675,15 @@ const DashboardContactsCard: React.FC<{
             <button type="button" role="tab" aria-selected={!favoritesOnly} onClick={() => { setContacts([]); setFavoritesOnly(false); setPage(1); }}
               className={!favoritesOnly ? "border-b-2 border-[#3f9f42] text-[#3f9f42]" : "text-gray-500"}>All contacts</button>
           </div>
-          <p className="mt-0.5 text-[12px] text-gray-500">Page {page}</p>
         </div>
         <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-gray-500">Page {page}</span>
+            {(page > 1 || hasNextPage) && <>
+              <button type="button" disabled={page === 1 || loading} onClick={() => setPage((value) => value - 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Prev</button>
+              <button type="button" disabled={!hasNextPage || loading} onClick={() => setPage((value) => value + 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Next</button>
+            </>}
+          </div>
           {loading && <span className="text-xs text-gray-500" role="status">Loading...</span>}
           <input type="search" value={search} placeholder="Search contacts..."
             onChange={(event) => { setSearch(event.target.value); setPage(1); }}
@@ -719,10 +725,13 @@ const DashboardContactsCard: React.FC<{
           </tbody>
         </table>
       </div>
-      {(page > 1 || hasNextPage) && <div className="mt-4 flex justify-end gap-2 text-xs">
-        <button type="button" disabled={page === 1 || loading} onClick={() => setPage((value) => value - 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Prev</button>
-        <button type="button" disabled={!hasNextPage || loading} onClick={() => setPage((value) => value + 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Next</button>
-      </div>}
+      <div className="mt-4 flex items-center justify-end gap-2 text-xs">
+        <span className="text-gray-500">Page {page}</span>
+        {(page > 1 || hasNextPage) && <>
+          <button type="button" disabled={page === 1 || loading} onClick={() => setPage((value) => value - 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Prev</button>
+          <button type="button" disabled={!hasNextPage || loading} onClick={() => setPage((value) => value + 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Next</button>
+        </>}
+      </div>
     </section>
   );
 };

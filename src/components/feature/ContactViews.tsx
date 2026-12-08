@@ -16,8 +16,9 @@ import FilterBuilder from "../common/FilterBuilder";
 import type { ViewEditorPayload } from "../common/FilterBuilder";
 import AppModal from "../common/AppModal";
 import CommonSidePanel from "../common/CommonSidePanel";
-import ContactDownloadPanel, { DownloadFormat } from "../common/ContactDownloadPanel";
+import ContactDownloadPanel, { DownloadFormat, DownloadMode } from "../common/ContactDownloadPanel";
 import { downloadContactsFile } from "../common/downloadContactsFile";
+import { notifyContactDownload } from "../common/notifyContactDownload";
 import "./ContactList.new.css";
 import WebsiteGlobeIcon from "../common/WebsiteGlobeIcon";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
@@ -772,7 +773,7 @@ const ContactViews: React.FC<ContactViewsProps> = ({
   const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
   const [viewActionsAnchor, setViewActionsAnchor] = useState<string | null>(null);
   const [downloadingViewId, setDownloadingViewId] = useState<number | null>(null);
-  const [downloadTarget, setDownloadTarget] = useState<{ name: string; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
+  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
   const downloadRequestRef = useRef(0);
   const [showBulkUpdatePanel, setShowBulkUpdatePanel] = useState(false);
   const [showSaveSegmentModal, setShowSaveSegmentModal] = useState(false);
@@ -2308,7 +2309,7 @@ const handleDeleteContacts = () => {
 
   const handleDownloadView = async (view: ViewItem, chosenIds?: string[]) => {
     const requestId = ++downloadRequestRef.current;
-    setDownloadTarget({ name: view.name, contacts: [], loading: true, chosenIds });
+    setDownloadTarget({ name: view.name, id: view.id, contacts: [], loading: true, chosenIds });
     setViewActionsAnchor(null);
 
     setDownloadingViewId(view.id);
@@ -2334,12 +2335,12 @@ const handleDeleteContacts = () => {
       if (!contacts.length) {
         showContactMessage("No contacts to download.", "error");
         updateViewCountCache(view.id, 0);
-        if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, contacts: [], loading: false, chosenIds });
+        if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, id: view.id, contacts: [], loading: false, chosenIds });
         return;
       }
 
       updateViewCountCache(view.id, contactCount);
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, contacts, loading: false, chosenIds });
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, id: view.id, contacts, loading: false, chosenIds });
     } catch (error) {
       console.error("Error downloading view:", error);
       showContactMessage("Failed to download view data.", "error");
@@ -3139,13 +3140,18 @@ effectiveUserId={String(clientId)}
   columns={getDownloadColumns(downloadTarget?.contacts || [])}
   loading={downloadTarget?.loading}
   chosenIds={downloadTarget?.chosenIds}
-  onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean) => {
+  onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => {
     if (!downloadTarget) return;
     const filename = `${downloadTarget.name.replace(/[^a-z0-9]/gi, "_")}_${new Date().toISOString().split("T")[0]}`;
     try {
       const contacts = chosenOnly ? downloadTarget.contacts.filter((contact) => downloadTarget.chosenIds?.includes(String(contact.id))) : downloadTarget.contacts;
-      await downloadContactsFile(contacts, getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key)), filename, format);
+      const columns = getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key));
+      await downloadContactsFile(contacts, columns, filename, format);
       setDownloadTarget(null);
+      void notifyContactDownload({ clientId: Number(clientId), sourceType: "View", sourceName: downloadTarget.name,
+        sourceId: downloadTarget.id, contactCount: contacts.length,
+        chosenOnly, mode, emptyColumnsExcluded, columns, format, filename })
+        .catch((error) => { console.error(error); showContactMessage("Contacts downloaded, but notification email failed.", "error"); });
     } catch (error) {
       console.error("Download failed:", error);
       showContactMessage("Failed to download view data.", "error");

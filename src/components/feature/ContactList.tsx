@@ -19,8 +19,9 @@ import EditContactModal from "./contact_profile/EditContactModal";
 import CreateListModal from "./CreateListModal";
 import SegmentModal from "../common/SegmentModal";
 import CommonSidePanel from "../common/CommonSidePanel";
-import ContactDownloadPanel, { DownloadFormat } from "../common/ContactDownloadPanel";
+import ContactDownloadPanel, { DownloadFormat, DownloadMode } from "../common/ContactDownloadPanel";
 import { downloadContactsFile } from "../common/downloadContactsFile";
+import { notifyContactDownload } from "../common/notifyContactDownload";
 import FilterBuilder from "../common/FilterBuilder";
 import ContactViews, { fetchClientViews } from "./ContactViews";
 import BulkUpdatePanel from "./BulkUpdatePanel";
@@ -431,7 +432,7 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
 
   // Segments state - moved before usage to fix TDZ error
   const [segments, setSegments] = useState<Segment[]>([]);
-  const [downloadTarget, setDownloadTarget] = useState<{ name: string; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
+  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; type: "List" | "Segment"; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
   const downloadRequestRef = useRef(0);
 
   // Lightweight views summary - used for the header KPI strip (count + "added this month")
@@ -2281,7 +2282,7 @@ const formatTimeIST = formatUserTime;
   // Download list data
   const handleDownloadList = async (file: DataFileItem, chosenIds?: string[]) => {
     const requestId = ++downloadRequestRef.current;
-    setDownloadTarget({ name: file.name, contacts: [], loading: true, chosenIds });
+    setDownloadTarget({ name: file.name, id: file.id, type: "List", contacts: [], loading: true, chosenIds });
     setListActionsAnchor(null);
     try {
 
@@ -2297,7 +2298,7 @@ const formatTimeIST = formatUserTime;
       const data: ContactsResponse = await response.json();
       const contacts = data.contacts || [];
 
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: file.name, contacts, loading: false, chosenIds });
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: file.name, id: file.id, type: "List", contacts, loading: false, chosenIds });
     } catch (error) {
       console.error("Error downloading list:", error);
       if (requestId === downloadRequestRef.current) {
@@ -2312,7 +2313,7 @@ const formatTimeIST = formatUserTime;
   // Download segment data
   const handleDownloadSegment = async (segment: any, chosenIds?: string[]) => {
     const requestId = ++downloadRequestRef.current;
-    setDownloadTarget({ name: segment.name, contacts: [], loading: true, chosenIds });
+    setDownloadTarget({ name: segment.name, id: segment.id, type: "Segment", contacts: [], loading: true, chosenIds });
     setSegmentActionsAnchor(null);
     try {
 
@@ -2326,7 +2327,7 @@ const formatTimeIST = formatUserTime;
       const data = await response.json();
       const contacts = data.contacts || [];
 
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: segment.name, contacts, loading: false, chosenIds });
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: segment.name, id: segment.id, type: "Segment", contacts, loading: false, chosenIds });
     } catch (error) {
       console.error("Error downloading segment:", error);
       if (requestId === downloadRequestRef.current) {
@@ -4827,13 +4828,18 @@ const filterFields: any = useMemo(() => {
         columns={getDownloadColumns(downloadTarget?.contacts || [])}
         loading={downloadTarget?.loading}
         chosenIds={downloadTarget?.chosenIds}
-        onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean) => {
+        onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => {
           if (!downloadTarget) return;
           const filename = `${downloadTarget.name.replace(/[^a-z0-9]/gi, "_")}_${new Date().toISOString().split("T")[0]}`;
           try {
             const contacts = chosenOnly ? downloadTarget.contacts.filter((contact) => downloadTarget.chosenIds?.includes(String(contact.id))) : downloadTarget.contacts;
-            await downloadContactsFile(contacts, getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key)), filename, format);
+            const columns = getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key));
+            await downloadContactsFile(contacts, columns, filename, format);
             setDownloadTarget(null);
+            void notifyContactDownload({ clientId: Number(effectiveUserId), sourceType: downloadTarget.type,
+              sourceName: downloadTarget.name, sourceId: downloadTarget.id, contactCount: contacts.length,
+              chosenOnly, mode, emptyColumnsExcluded, columns, format, filename })
+              .catch((error) => { console.error(error); showContactMessage("Contacts downloaded, but notification email failed.", "error"); });
           } catch (error) {
             console.error("Download failed:", error);
             showContactMessage("Failed to download contacts", "error");

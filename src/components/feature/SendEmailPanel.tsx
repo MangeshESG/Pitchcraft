@@ -413,15 +413,16 @@ setOverwriteDatabase,
             <h3 id="campaign-actions-heading" className="mb-1.5 text-[13px] font-semibold text-[#18251d]">
               Campaign actions
             </h3>
-            <div className="grid grid-cols-2 gap-1.5" role="group" aria-labelledby="campaign-actions-heading">
+            <div className="flex border-b border-[#d1d5db]" role="tablist" aria-labelledby="campaign-actions-heading">
               {panelTabs.map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  aria-pressed={panelTab === tab.id}
+                  role="tab"
+                  aria-selected={panelTab === tab.id}
                   onClick={() => handleTabChange(tab.id)}
-                  className={`min-h-[30px] rounded-md border px-2 text-center text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18251d] ${
-                    panelTab === tab.id ? "border-[#0e1510] bg-[#0e1510] text-white" : "border-[#d1d5db] bg-transparent text-[#18251d] hover:bg-[#f5f6f8]"
+                  className={`min-h-[34px] flex-1 border-b-2 px-2 text-center text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18251d] ${
+                    panelTab === tab.id ? "border-[#3f9f42] text-[#3f9f42]" : "border-transparent text-[#18251d] hover:text-[#3f9f42]"
                   }`}
                 >
                   {tab.label}
