@@ -8,6 +8,7 @@ import {
   faEdit,
   faEnvelopeOpen,
   faGear,
+  faComments,
   faList,
   faRobot, // Add this for Campaign Builder
 } from "@fortawesome/free-solid-svg-icons";
@@ -31,6 +32,9 @@ import DataFile from "./feature/datafile";
 import axios from "axios";
 import Header from "./common/Header";
 import API_BASE_URL from "../config";
+import { extractGenerationInsights } from "../utils/generationInsights";
+import { EmailHighlight, parseEmailHighlights } from "../utils/emailHighlights";
+import { DEFAULT_DATE_TIME_PREFERENCES, setDateTimePreferences, formatUserDateTime } from "./common/dateTimePreferences";
 import { useDispatch } from "react-redux";
 import { useModel } from "../ModelContext";
 import { AppDispatch } from "../Redux/store"; // ✅ import AppDispatch
@@ -40,7 +44,10 @@ import { useAppData } from "../contexts/AppDataContext";
 import { Dashboard } from "./feature/Dashboard";
 import EmailCampaignBuilder from "./feature/blueprint/EmailCampaignBuilder";
 import DeepSeekSearchGenerator from "./feature/blueprint/DeepSeekSearchGenerator";
-import Tracking from "./feature/Tracking";
+import Settings from "./feature/Settings";
+import Profile from "./feature/Profile";
+import AdminSettings from "./feature/AdminSettings";
+import ChatSupport from "./feature/ChatSupport";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { saveUserCredit } from "../slices/authSLice";
 import { useCreditCheck } from "../hooks/useCreditCheck";
@@ -50,11 +57,19 @@ import { useSoundAlert } from "./common/useSoundAlert";
 import { link } from "node:fs";
 import LoadingSpinner from "./common/LoadingSpinner";
 import CustomFieldSettings from "./feature/CustomFieldSettings";
-import ContactDetailView from "./feature/contacts/ContactDetailView";
+import ContactDetailView from "./feature/contact_profile/ContactDetailView";
 import { closePanel } from "../slices/panelSlice";
+import { contactLogLabel, outputLogStamp, resetOutputLogClock } from "../utils/outputLog";
+import {
+  ModelUsage,
+  averageLeg,
+  mergeModelUsage,
+} from "../utils/usageSummary";
+import { fetchAiModelSettings } from "../utils/aiModelSettings";
+// Same-origin: the API serves this app, so pitch generation goes to the host
+// that loaded the page.
+const PITCH_GENERATION_API_BASE_URL = API_BASE_URL;
 
-const PITCH_GENERATION_API_BASE_URL = "https://playground.esuk.co.uk";
-//const PITCH_GENERATION_API_BASE_URL = "https://localhost:7216";
 
 
 interface Prompt {
@@ -121,6 +136,99 @@ interface Campaign {
   description?: string;
 }
 
+// Everything the generation API hands back for one contact.
+interface GeneratedEmailResult {
+  emailBody: string;
+  emailSubject: string;
+  generated: boolean;
+  finalPrompt: string;
+  webSearchData: string;
+  notes: string;
+  emails: string;
+  professionalSummary: string;
+  /** Source highlights, kept out of the body so it stays send-ready. */
+  emailHighlights: EmailHighlight[];
+  usage: {
+    totalTokens: number;
+    totalCost: number;
+    /** What each model was billed for: research and writing are usually
+     *  different models, and the usage box reports them apart. */
+    models: ModelUsage[];
+  };
+}
+
+/** Model names to fall back on when the usage legs do not carry their own. */
+interface GenerationModelNames {
+  /** Writes the body and the subject. */
+  generationModel?: string;
+  /** Runs the research step. */
+  webSearchModel?: string;
+}
+
+// Usage block returned by /api/email-generation/generate (web search + body +
+// subject are already summed server-side). Each leg also names the model it
+// was billed to, which is what lets the usage box break the spend down per
+// model.
+//
+// Those per-leg names are recent. Where they are missing, the names resolved
+// from the response's details block and from Settings > AI models stand in, so
+// the box attributes spend correctly against an API that predates them.
+const normalizeGenerationUsage = (
+  usage: any,
+  fallbackModels: GenerationModelNames = {},
+) => {
+  const toNumber = (value: unknown) => {
+    const numericValue = Number(value);
+    return Number.isFinite(numericValue) ? numericValue : 0;
+  };
+
+  const leg = (model: unknown, tokens: unknown, cost: unknown): ModelUsage[] => {
+    const name = String(model ?? "").trim();
+    const legTokens = toNumber(tokens);
+    const legCost = toNumber(cost);
+
+    // A leg that did not run (manual subject, personalization search off) has
+    // no model and nothing to attribute.
+    if (!name || (legTokens === 0 && legCost === 0)) return [];
+
+    return [{ model: name, tokens: legTokens, cost: legCost, calls: 1 }];
+  };
+
+  const models = mergeModelUsage(
+    [],
+    [
+      ...leg(
+        usage?.webSearchModel ?? usage?.WebSearchModel ?? fallbackModels.webSearchModel,
+        usage?.webSearchTokens ?? usage?.WebSearchTokens,
+        usage?.webSearchCost ?? usage?.WebSearchCost,
+      ),
+      ...leg(
+        usage?.bodyModel ?? usage?.BodyModel ?? fallbackModels.generationModel,
+        usage?.bodyTokens ?? usage?.BodyTokens,
+        usage?.bodyCost ?? usage?.BodyCost,
+      ),
+      ...leg(
+        usage?.subjectModel ?? usage?.SubjectModel ?? fallbackModels.generationModel,
+        usage?.subjectTokens ?? usage?.SubjectTokens,
+        usage?.subjectCost ?? usage?.SubjectCost,
+      ),
+    ],
+  );
+
+  return {
+    totalTokens: toNumber(usage?.totalTokens ?? usage?.TotalTokens),
+    totalCost: toNumber(usage?.totalCost ?? usage?.TotalCost),
+    models,
+  };
+};
+
+const normalizeCampaigns = (data: any): Campaign[] => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.campaigns)) return data.campaigns;
+  if (Array.isArray(data?.data)) return data.data;
+  return [];
+};
+
 interface OutputInterface {
   outputForm: {
     generatedContent: string;
@@ -139,8 +247,11 @@ interface OutputInterface {
       regenerateIndex: number;
       nextPageToken?: string | null;
       prevPageToken?: string | null;
+      /** One-off steer typed in the editor, dropped into the blueprint's
+       *  {manual_instruction} slot for this regeneration only. */
+      manualInstruction?: string;
     },
-  ) => void;
+  ) => void | Promise<void>;
 
   outputFormHandler: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
   setOutputForm: React.Dispatch<
@@ -189,7 +300,7 @@ interface OutputInterface {
   >;
   selectedClient: string;
   isStarted?: boolean;
-  handleStart?: (startIndex?: number) => void;
+  handleStart?: (startIndex?: number, endIndex?: number) => void | Promise<void>;
   handlePauseResume?: () => void;
   handleReset?: () => void;
   handleStop?: () => void; // Add this line
@@ -241,6 +352,12 @@ interface SettingsFormType {
   overwriteDatabase: boolean;
   // Add any other properties that your settingsForm has
 }
+
+interface SelectedInboxUnreadCounts {
+  associated: number;
+  external: number;
+  allMessages: number;
+}
 const MainPage: React.FC = () => {
   const unlockAudio = () => {
     const audio = new Audio(
@@ -270,6 +387,39 @@ const MainPage: React.FC = () => {
     closeCreditModal,
     handleSkipModal,
   } = useCreditCheck();
+  const [forceShowCreditModal, setForceShowCreditModal] = useState(false);
+
+  const canGenerateFromCreditResponse = (creditResponse: any) => {
+    if (typeof creditResponse === "number") {
+      return creditResponse > 0;
+    }
+
+    if (!creditResponse || typeof creditResponse !== "object") {
+      return false;
+    }
+
+    return (
+      creditResponse.canGenerate !== false &&
+      Number(creditResponse.total ?? creditResponse.credits ?? 0) > 0
+    );
+  };
+
+  const ensureCanGenerateWithCredits = async (
+    clientId?: string | number | null,
+  ) => {
+    if ((sessionStorage.getItem("isDemoAccount") ?? localStorage.getItem("isDemoAccount")) === "true") {
+      return true;
+    }
+
+    const currentCredits = await checkUserCredits(clientId);
+    const canGenerate = canGenerateFromCreditResponse(currentCredits);
+
+    if (!canGenerate) {
+      setForceShowCreditModal(true);
+    }
+
+    return canGenerate;
+  };
 
   // Listen for credit modal event from login
   useEffect(() => {
@@ -299,6 +449,7 @@ const MainPage: React.FC = () => {
   const triggerRefresh = appData.triggerRefresh;
   const setClientSettings = appData.setClientSettings;
   const clientSettings = appData.clientSettings;
+
   const refreshTrigger = appData.refreshTrigger;
   const clientId = useSelector((state: RootState) => state.client.clientId);
   const [formData, setFormData] = useState({
@@ -358,6 +509,7 @@ const MainPage: React.FC = () => {
   );
 
   const stopRef = useRef(false);
+  const kraftResumeIndexRef = useRef<number | null>(null);
   const [isStarted, setIsStarted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPitchUpdateCompleted, setIsPitchUpdateCompleted] = useState(false);
@@ -407,11 +559,9 @@ const MainPage: React.FC = () => {
 
   // Update page title when tab changes
   useEffect(() => {
+    // The contact detail page sets its title after loading the contact's name.
+    if (isContactDetailPage) return;
     const getPageTitle = () => {
-      if (isContactDetailPage) {
-        return "Contact Details";
-      }
-
       switch (tab) {
         case "Dashboard":
           return "Dashboard - View progress and help videos";
@@ -444,6 +594,10 @@ const MainPage: React.FC = () => {
               : "Mail Schedules - Configure email, schedule sends and review analytics";
         case "Settings":
           return "Settings - Application settings and tracking";
+        case "Chat":
+          return "Chat - Live chat support inbox";
+        case "Profile":
+          return "Profile - Edit your account details";
         case "MyPlan":
           return "My Plan";
         default:
@@ -459,7 +613,23 @@ const MainPage: React.FC = () => {
     initialTab === "DataCampaigns",
   );
   const [showSettingsSubmenu, setShowSettingsSubmenu] = useState(false);
-  const [settingsSubTab, setSettingsSubTab] = useState<string>("Tracking");
+  const [settingsSubTab, setSettingsSubTab] = useState<string>("General");
+  const [inboxUnreadCount, setInboxUnreadCount] = useState<number>(0);
+  const [selectedInboxUnreadCounts, setSelectedInboxUnreadCounts] =
+    useState<SelectedInboxUnreadCounts>({
+      associated: 0,
+      external: 0,
+      allMessages: 0,
+    });
+  const [showInboxSubmenu, setShowInboxSubmenu] = useState(initialTab === "Mail" && initialMailSubTab === "Inbox");
+  const [inboxSubTab, setInboxSubTab] = useState<string>(() => {
+    // Only set from URL if we're actually on the Mail/Inbox tab
+    if (initialTab === "Mail" && initialMailSubTab === "Inbox") {
+      const params = new URLSearchParams(location.search);
+      return params.get("inboxSubTab") || "Inbox";
+    }
+    return "Inbox";
+  });
 
   useEffect(() => {
     // Safety reset for stuck loader after login
@@ -508,7 +678,11 @@ const MainPage: React.FC = () => {
       if (initialTab === "TestTemplate") return "List";
       return prev;
     });
-    if (initialTab !== "Settings") {
+    // Profile lives under the Settings group, so landing there (e.g. via the
+    // header name link) should expand that group rather than collapse it.
+    if (initialTab === "Profile") {
+      setShowSettingsSubmenu(true);
+    } else if (initialTab !== "Settings") {
       setShowSettingsSubmenu(false);
     }
   }, [
@@ -518,6 +692,13 @@ const MainPage: React.FC = () => {
   ]);
 
   useEffect(() => {
+    const forceMyPlanRedirect =
+      sessionStorage.getItem("forceMyPlanRedirect") === "true";
+
+    if (forceMyPlanRedirect && initialTab === "MyPlan" && tab !== "MyPlan") {
+      return;
+    }
+
     const params = new URLSearchParams(latestLocationSearchRef.current);
     let nextSearch = "";
 
@@ -555,6 +736,42 @@ const MainPage: React.FC = () => {
     }
   }, [tab, contactsSubTab, mailSubTab, navigate]);
 
+  useEffect(() => {
+    if (sessionStorage.getItem("forceMyPlanRedirect") !== "true") {
+      return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    const isOnMyPlanRoute =
+      location.pathname === "/main" && params.get("tab") === "MyPlan";
+
+    if (!isOnMyPlanRoute) {
+      navigate("/main?tab=MyPlan", { replace: true });
+    }
+
+    if (tab !== "MyPlan") {
+      setTab("MyPlan");
+    }
+
+    setShowContactsSubmenu(false);
+    setShowMailSubmenu(false);
+
+    const timer = window.setTimeout(() => {
+      sessionStorage.removeItem("forceMyPlanRedirect");
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [location.pathname, location.search, navigate, tab]);
+
+  const goToMyPlan = () => {
+    sessionStorage.setItem("forceMyPlanRedirect", "true");
+    setTab("MyPlan");
+    if (isContactDetailPage) {
+      const appBaseUrl = window.location.href.split("#")[0];
+      window.location.href = `${appBaseUrl}#/main?tab=MyPlan`;
+    }
+  };
+
   const [showDataFileUpload, setShowDataFileUpload] = useState(false);
   const [mountedTabs, setMountedTabs] = useState<Record<string, boolean>>(() => ({
     [initialTab]: true,
@@ -576,7 +793,8 @@ const MainPage: React.FC = () => {
   }, [showDataFileUpload]);
 
   const [isLoadingClientSettings, setIsLoadingClientSettings] = useState(false);
-  const clientID = sessionStorage.getItem("clientId");
+  const clientID =
+    sessionStorage.getItem("clientId") ?? localStorage.getItem("clientId");
   const [lastLoadedClientId, setLastLoadedClientId] = useState<string | null>(
     null,
   );
@@ -634,7 +852,7 @@ const MainPage: React.FC = () => {
 
         const data = await response.json();
         console.log("data", data);
-        setCampaigns(data);
+        setCampaigns(normalizeCampaigns(data));
         //  setCampaigns(data.campaigns || []);
       } catch (error) {
         console.error("Error fetching campaigns:", error);
@@ -651,10 +869,21 @@ const MainPage: React.FC = () => {
     const fetchClientData = async () => {
       try {
         const response = await fetch(`${API_BASE_URL}/api/auth/allUserDetails`);
-        const data: Client[] = await response.json();
-        setClientNames(data);
+
+        if (!response.ok) throw new Error(`Client list request failed (${response.status})`);
+
+        const data = await response.json();
+
+        // Checked rather than asserted. `const data: Client[]` only tells the
+        // compiler what to expect; when the API answers with an error object
+        // instead — a 500, a restart, a proxy page — that object lands in state
+        // and the header's .map over it takes the whole app down. An empty
+        // dropdown is a far better failure than a blank screen.
+        setClientNames(Array.isArray(data) ? data : []);
       } catch (error) {
         console.error("Error fetching client details:", error);
+        setClientNames([]);
+        setClientNames([]);
       }
     };
 
@@ -791,7 +1020,19 @@ const handleClientChange = async (
 };
 
   useEffect(() => {
-    const isAdminString = sessionStorage.getItem("isAdmin");
+    // Mirror per-tab login flags into localStorage so a Dashboard opened in a
+    // new tab (where sessionStorage is empty) can still read them. Covers the
+    // already-logged-in session without requiring a fresh login.
+    ["isAdmin", "clientId", "isDemoAccount"].forEach((key) => {
+      const value = sessionStorage.getItem(key);
+      if (value !== null) localStorage.setItem(key, value);
+    });
+
+    // sessionStorage is per-tab and is not reliably copied into a newly opened
+    // tab (e.g. Dashboard opened via the logo), so fall back to the shared
+    // localStorage mirror written at login.
+    const isAdminString =
+      sessionStorage.getItem("isAdmin") ?? localStorage.getItem("isAdmin");
     const isAdmin = isAdminString === "true"; // Correct comparison
     setUserRole(isAdmin ? "ADMIN" : "USER");
   }, []);
@@ -855,82 +1096,20 @@ const handleClientChange = async (
   const [cachedContacts, setCachedContacts] = useState<any[]>([]);
   const effectiveUserId = selectedClient !== "" ? selectedClient : userId;
 
-  //  Close popup when clicking outside for support details
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        popupRef.current &&
-        !popupRef.current.contains(event.target as Node) &&
-        buttonRef.current &&
-        !buttonRef.current.contains(event.target as Node)
-      ) {
-        setShowSupportPopup(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-    };
-  }, []);
+    if (!effectiveUserId) return;
+    fetch(`${API_BASE_URL}/api/auth/date-time-settings/${effectiveUserId}`)
+      .then(async (response) => response.ok ? response.json() : null)
+      .then((data) => data && setDateTimePreferences({
+        timeZone: data.timeZone || DEFAULT_DATE_TIME_PREFERENCES.timeZone,
+        timeZoneLabel: data.timeZoneLabel,
+        dateFormat: data.dateFormat || DEFAULT_DATE_TIME_PREFERENCES.dateFormat,
+        timeFormat: data.timeFormat || DEFAULT_DATE_TIME_PREFERENCES.timeFormat,
+      }))
+      .catch(() => undefined);
+  }, [effectiveUserId]);
 
   const handleSubjectTextChange = (value: string) => {};
-  const cleanHtml = (value?: string) => {
-  if (!value) return "";
-
-  return value
-    .replace(/&nbsp;/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<[^>]*>/g, "")
-    .trim();
-};
-
-  const decodeHtmlEntities = (value?: string) => {
-    if (!value) return "";
-
-    return value
-      .replace(/&nbsp;/gi, " ")
-      .replace(/&amp;/gi, "&")
-      .replace(/&lt;/gi, "<")
-      .replace(/&gt;/gi, ">")
-      .replace(/&quot;/gi, '"')
-      .replace(/&#39;/gi, "'");
-  };
-
-  const normalizeEmailContextText = (value?: string) => {
-    if (!value) return "";
-
-    return cleanHtml(
-      decodeHtmlEntities(value)
-        .replace(/```html/gi, "")
-        .replace(/```/g, ""),
-    ).replace(/\n{3,}/g, "\n\n");
-  };
-
-  const formatPromptDate = (value?: string) => {
-    if (!value) return "";
-
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-
-    return parsed.toLocaleString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  };
-
-  const shouldInjectPlaceholder = (
-    placeholderKey: string,
-    ...sources: Array<string | undefined | null>
-  ): boolean => {
-    const token = `{${placeholderKey}}`;
-    return sources.some((source) => source?.includes(token));
-  };
-
   const getEmailTrailHtml = (emailBody?: string) => {
     if (!followupEnabled || !emailBody) return "";
 
@@ -954,43 +1133,6 @@ const handleClientChange = async (
     const oldThread = getEmailTrailHtml(previousEmailBody);
 
     return oldThread ? `${pitch}\n\n${oldThread}` : pitch;
-  };
-
-  const buildReplacements = (
-    entry: any,
-    currentDate: string,
-    toneSettings: any,
-    scrappedData?: string,
-  ): Record<string, any> => {
-    return {
-      company_name: entry.company_name || entry.company || "",
-      company_name_friendly: entry.company_name_friendly || entry.company || "",
-      job_title: entry.job_title || entry.title || "",
-      location: entry.country_or_address || entry.location || "",
-      full_name: entry.full_name || entry.name || "",
-      linkedin_url: entry.linkedin_url || entry.linkedin || "",
-      website: entry.website || "",
-      date: currentDate,
-      notes: entry.notes || "",
-      use_email: entry.use_email || "",
-      use_emails: entry.use_emails || entry.use_email || "",
-          // ✅ SANITIZED LINKEDIN
-      linkedin_info: cleanHtml(
-        entry.linkedIninformation || entry.linkedin_info
-      ),
-      // ✅ Add here, with optional default
-      search_output_summary: scrappedData || "",
-
-      // Tone Settings tab values
-      language: toneSettings.language || "",
-      emojis: toneSettings.emojis || "",
-      tone: toneSettings.tone || "",
-      chatty: toneSettings.chatty || "",
-      creativity: toneSettings.creativity || "",
-      reasoning: toneSettings.reasoning || "",
-      dateGreeting: toneSettings.dateGreeting || "",
-      dateFarewell: toneSettings.dateFarewell || "",
-    };
   };
 
   const [isFetchingContacts, setIsFetchingContacts] = useState(false);
@@ -1111,12 +1253,16 @@ const handleClientChange = async (
           dataFileId: dataFileId || entry.dataFileId || entry.DataFileId || entry.data_file_id || "null", // Add dataFileId to response
           segmentId: segmentId || "null", // Add segmentId to response
           name: entry.full_name || "N/A",
+          // ✅ carry first/last name so {first_name}/{last_name} can be replaced
+          first_name: entry.first_name || "",
+          last_name: entry.last_name || "",
           title: entry.job_title || "N/A",
           company: entry.company_name || "N/A",
           location: entry.country_or_address || "N/A",
           website: entry.website || "N/A",
           linkedin: entry.linkedin_url || "N/A",
           pitch: entry.email_body || "No email body found",
+          email_highlights: entry.email_highlights ?? entry.emailHighlights ?? null,
           timestamp: entry.created_at || new Date().toISOString(),
           nextPageToken: null,
           prevPageToken: null,
@@ -1127,6 +1273,7 @@ const handleClientChange = async (
           emailsentdate: entry.email_sent_at || "N/A",
           notes: entry.notes || "",
           linkedin_info: entry.linkedIninformation || "",
+          web_search_data: entry.web_search_data ?? entry.webSearchData ?? entry.WebSearchData ?? "",
 
         }));
 
@@ -1226,8 +1373,8 @@ const handleClientChange = async (
     isPauseReport: boolean = false,
   ) => {
     // use the values from the top of your component!
-    const formattedStartTime = startTime ? startTime.toLocaleString() : "N/A";
-    const formattedEndTime = endTime ? endTime.toLocaleString() : "N/A";
+    const formattedStartTime = formatUserDateTime(startTime, "N/A");
+    const formattedEndTime = formatUserDateTime(endTime, "N/A");
     const lastPitch =
       generatedPitches.length > 0
         ? generatedPitches[generatedPitches.length - 1].pitch
@@ -1336,17 +1483,8 @@ const handleClientChange = async (
   var scrapfailedreq = 0;
   var totaltokensused = 0;
 
-  // Helper function to format date and time
-  function formatDateTime(date: Date): string {
-    const day = String(date.getDate()).padStart(2, "0");
-    const month = String(date.getMonth() + 1).padStart(2, "0"); // Months are zero-based
-    const year = date.getFullYear();
-    const hours = String(date.getHours()).padStart(2, "0");
-    const minutes = String(date.getMinutes()).padStart(2, "0");
-    const seconds = String(date.getSeconds()).padStart(2, "0");
-
-    return `${day}.${month}.${year} ${hours}:${minutes}:${seconds}`;
-  }
+  // The output log's own stamping (timestamp with seconds plus the step's
+  // duration) now lives in outputLogStamp — see src/utils/outputLog.ts.
 
 
 
@@ -1499,152 +1637,151 @@ const handleClientChange = async (
     }
   }, [selectedCampaign]);
 
-  // =====================================================
-  // 🟢 STEP 3: READ subject config from campaign placeholders
-  // =====================================================
-  const getSubjectMode = () => {
+  /**
+   * The models configured in Settings > AI models, resolved once per kraft run.
+   *
+   * The generation response names the writing model itself, but nothing in it
+   * identifies the research model on older builds — and the usage box has to
+   * say which model each slice of the spend went to. One call per run, cached
+   * here, answers that; it is re-read on the next run so a model changed in
+   * Settings is picked up.
+   */
+  const aiModelNamesRef = useRef<{
+    generationModel: string;
+    webSearchModel: string;
+  } | null>(null);
+
+  const resolveAiModelNames = async () => {
+    if (aiModelNamesRef.current) return aiModelNamesRef.current;
+
     try {
-      const cfg = JSON.parse(
-        sessionStorage.getItem("campaignSubjectConfig") || "{}",
-      );
+      const { settings } = await fetchAiModelSettings();
 
-      // Explicit NO → manual subject
-      if (cfg.aiMode === "no") {
-        return {
-          isAI: false,
-          manualTemplate: cfg.manualTemplate || "",
-        };
-      }
+      const modelFor = (purposeKey: string) =>
+        (settings.find((setting) => setting.purposeKey === purposeKey)?.modelName ?? "").trim();
 
-      // YES / missing / invalid → AI subject
-      return {
-        isAI: true,
-        manualTemplate: cfg.manualTemplate || "",
+      const resolved = {
+        generationModel: modelFor("email_generation"),
+        webSearchModel: modelFor("web_search"),
       };
-    } catch {
-      return {
-        isAI: true,
-        manualTemplate: "",
-      };
+
+      aiModelNamesRef.current = resolved;
+      return resolved;
+    } catch (error) {
+      // Not worth failing a kraft over: the box just shows no model.
+      console.error("Could not resolve AI model settings:", error);
+      return { generationModel: "", webSearchModel: "" };
     }
   };
+
+  // Running totals across the whole kraft session (survive re-renders).
   const totalEmailTokensRef = useRef(0);
-const totalEmailCostRef = useRef(0);
-const totalEmailCountRef = useRef(0); // <-- emails, NOT api calls
+  const totalEmailCostRef = useRef(0);
+  const totalEmailCountRef = useRef(0); // <-- emails, NOT api calls
+  // Wall-clock time spent inside the generation calls, which is what the
+  // average time per contact is drawn from. Queue waits and the operator's own
+  // pauses are deliberately not in here — this is time the run actually spent
+  // generating.
+  const totalEmailDurationMsRef = useRef(0);
+  // Per-model spend for the whole session, so the box can show which models
+  // were used and what each one cost.
+  const totalModelUsageRef = useRef<ModelUsage[]>([]);
 
-useEffect(() => {
-  console.log(
-    "Current prompt length:",
-    allprompt[currentIndex]?.length
-  );
-}, [allprompt, currentIndex]);
+  /**
+   * The usage string rendered by the admin usage box: this contact, the
+   * per-contact average, and the session total. Written as JSON on
+   * outputForm.usage, parsed back by parseUsageSummary.
+   */
+  const buildUsagePayload = (last: {
+    tokens: number;
+    cost: number;
+    durationMs: number;
+    models: ModelUsage[];
+    emails: number;
+  }) => {
+    const total = {
+      tokens: totalEmailTokensRef.current,
+      cost: totalEmailCostRef.current,
+      durationMs: totalEmailDurationMsRef.current,
+      models: totalModelUsageRef.current,
+      emails: totalEmailCountRef.current,
+    };
 
-const fetchGenerationNotes = async (
-  clientId: string | number,
-  contactId: string | number,
-) => {
-  try {
-    const response = await fetch(
-      `${API_BASE_URL}/api/notes/Get-All-Note?clientId=${clientId}&contactId=${contactId}`,
-      { headers: { accept: "*/*" } },
+    return JSON.stringify({
+      last,
+      average: averageLeg(total, total.emails),
+      total,
+    });
+  };
+
+  useEffect(() => {
+    console.log("Current prompt length:", allprompt[currentIndex]?.length);
+  }, [allprompt, currentIndex]);
+
+/**
+ * Single source of truth for email generation.
+ *
+ * POST /api/email-generation/generate resolves the blueprint, notes, email
+ * conversation, professional summary, web research, body and subject, then
+ * saves the contact, deducts the credit and writes kraft history. The frontend
+ * only renders what comes back — it no longer builds prompts or chains calls.
+ */
+const generateEmailViaBackend = async (params: {
+  blueprintId: number;
+  contactId: number | string;
+  clientId: number | string;
+  overwriteExisting?: boolean;
+  /** Fills {manual_instruction} in the blueprint for this call only. */
+  manualInstruction?: string;
+}): Promise<GeneratedEmailResult> => {
+  const response = await fetch(`${PITCH_GENERATION_API_BASE_URL}/api/email-generation/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", accept: "*/*" },
+    body: JSON.stringify({
+      blueprintId: Number(params.blueprintId),
+      contactId: Number(params.contactId),
+      clientId: String(params.clientId),
+      overwriteExisting: params.overwriteExisting ?? true,
+      manualInstruction: params.manualInstruction ?? "",
+    }),
+  });
+
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok || !(data?.success ?? data?.Success)) {
+    throw new Error(
+      data?.message || data?.Message || `Generation failed (${response.status})`,
     );
-
-    if (!response.ok) return "";
-
-    const json = await response.json();
-
-    if (!json?.success || !Array.isArray(json.data)) return "";
-
-    const usableNotes = json.data
-      .filter((n: any) => n.isUseInGenration === true) // ✅ EXACT FIELD NAME
-      .map((n: any) =>
-        (n.note || "")
-          .replace(/&nbsp;/g, " ")   // ✅ Clean HTML artifacts
-          .replace(/<[^>]*>/g, "")   // ✅ Strip any tags if present
-          .trim(),
-      )
-      .filter(Boolean);
-
-    return usableNotes.join("\n"); // ✅ BEST for prompts
-  } catch (err) {
-    console.error("Notes fetch failed:", err);
-    return "";
   }
-};
 
-const fetchEmailConversationContext = async (
-  clientId: string | number,
-  contactId: string | number,
-) => {
-  try {
-    const response = await fetch(
-      `${API_BASE_URL}/api/Crm/email-conversation-context?clientId=${clientId}&contactId=${contactId}`,
-      { headers: { accept: "*/*" } },
-    );
+  const insights = extractGenerationInsights(data);
 
-    if (!response.ok) return "";
+  // The writing model is named in the response; the research model is not, so
+  // it comes from the configured settings.
+  const configuredModels = await resolveAiModelNames();
+  const details = data?.details ?? data?.Details ?? {};
+  const fallbackModels: GenerationModelNames = {
+    generationModel:
+      String(details?.model ?? details?.Model ?? "").trim() ||
+      configuredModels.generationModel,
+    webSearchModel: configuredModels.webSearchModel,
+  };
 
-    const json = await response.json();
-    const promptContext =
-      typeof json?.promptContext === "string" ? json.promptContext.trim() : "";
-
-    if (promptContext) {
-      return promptContext;
-    }
-
-    const emails = Array.isArray(json?.emails) ? json.emails : [];
-
-    if (emails.length === 0) return "";
-
-    return emails
-      .map((email: any, emailIndex: number) => {
-        const emailBody = normalizeEmailContextText(email?.body);
-        const emailLines = [
-          `Conversation ${emailIndex + 1}`,
-          `Sent: ${formatPromptDate(email?.sentAt) || "Unknown"}`,
-          `From: ${email?.senderName || ""} ${email?.senderEmailId ? `<${email.senderEmailId}>` : ""}`.trim(),
-          `To: ${email?.recipientName || ""} ${email?.toEmail ? `<${email.toEmail}>` : ""}`.trim(),
-          `Subject: ${email?.subject || ""}`,
-          emailBody ? `Email Body:\n${emailBody}` : "",
-        ].filter(Boolean);
-
-        const replyLines = (email.replies || [])
-          .map((reply: any, replyIndex: number) => {
-            const replyBody = normalizeEmailContextText(
-              reply?.body || reply?.replyBody || reply?.message,
-            );
-            const replyFrom =
-              reply?.fromEmail ||
-              reply?.senderEmail ||
-              reply?.senderEmailId ||
-              reply?.email ||
-              "";
-            const replyName =
-              reply?.fromName || reply?.senderName || reply?.name || "";
-            const replyDate =
-              reply?.replyAt || reply?.date || reply?.sentAt || reply?.receivedAt;
-            const replySubject = reply?.subject || "";
-
-            return [
-              `Reply ${replyIndex + 1}`,
-              `Sent: ${formatPromptDate(replyDate) || "Unknown"}`,
-              `From: ${replyName || replyFrom ? `${replyName}${replyName && replyFrom ? " " : ""}${replyFrom ? `<${replyFrom}>` : ""}` : "Unknown"}`,
-              replySubject ? `Subject: ${replySubject}` : "",
-              replyBody ? `Reply Body:\n${replyBody}` : "",
-            ]
-              .filter(Boolean)
-              .join("\n");
-          })
-          .filter(Boolean)
-          .join("\n\n");
-
-        return [emailLines.join("\n"), replyLines].filter(Boolean).join("\n\n");
-      })
-      .join("\n\n--------------------\n\n");
-  } catch (err) {
-    console.error("Email context fetch failed:", err);
-    return "";
-  }
+  return {
+    emailBody: data.emailBody ?? data.EmailBody ?? "",
+    emailSubject: data.emailSubject ?? data.EmailSubject ?? "",
+    // false when the contact already had an email and overwrite was off
+    generated: (data.generated ?? data.Generated ?? true) as boolean,
+    finalPrompt: insights.finalPrompt,
+    webSearchData: insights.webSearchData,
+    notes: insights.notes,
+    emails: insights.emails,
+    professionalSummary: insights.professionalSummary,
+    emailHighlights: parseEmailHighlights(
+      data.emailHighlights ?? data.EmailHighlights,
+    ),
+    usage: normalizeGenerationUsage(data.usage ?? data.Usage, fallbackModels),
+  };
 };
 
 const resolvePromptSafely = async () => {
@@ -1694,12 +1831,21 @@ const resolvePromptSafely = async () => {
       nextPageToken?: string | null;
       prevPageToken?: string | null;
       startFromIndex?: number;
+      endAtIndex?: number;
       useCachedData?: boolean;
+      /** One-off steer from the editor's instruction panel. Only the
+       *  single-contact regeneration path carries it — a bulk kraft run has no
+       *  per-contact instruction to apply. */
+      manualInstruction?: string;
     },
   ) => {
     let lastEmailTokens = 0;
     let lastEmailCost = 0;
     let lastEmailGenerations = 0;
+    // The models billed for the most recent contact, and how long that contact
+    // took end to end.
+    let lastEmailModels: ModelUsage[] = [];
+    let lastEmailDurationMs = 0;
 
   
     // Calculate effectiveUserId first
@@ -1708,10 +1854,11 @@ const resolvePromptSafely = async () => {
     if (
       tab === "Output" &&
       !options?.regenerate &&
-      sessionStorage.getItem("isDemoAccount") !== "true"
+      (sessionStorage.getItem("isDemoAccount") ?? localStorage.getItem("isDemoAccount")) !== "true"
     ) {
-      const currentCredits = await checkUserCredits(tempEffectiveUserId);
-      if (currentCredits && !currentCredits.canGenerate) {
+      const canGenerate = await ensureCanGenerateWithCredits(tempEffectiveUserId);
+      if (!canGenerate) {
+        setIsProcessing(false); // release the Stop button
         return; // Stop execution if can't generate
       }
     }
@@ -1726,6 +1873,7 @@ const resolvePromptSafely = async () => {
         }
       } catch (error) {
         console.error("❌ Failed to load campaign blueprint:", error);
+        setIsProcessing(false); // release the Stop button
         return;
       }
     }
@@ -1735,148 +1883,6 @@ const resolvePromptSafely = async () => {
       month: "long",
       day: "numeric",
     });
-
-    const replaceAllPlaceholders = (
-      text: string,
-      replacements: { [key: string]: any },
-    ) => {
-      if (!text) return "";
-
-      let result = text;
-
-      // Log what we're working with
-      //console.log("Original text (first 200 chars):", text.substring(0, 200));
-      console.log("Replacements:", replacements);
-
-      // Simple split-join approach which is more reliable
-      Object.entries(replacements).forEach(([key, value]) => {
-        const placeholder = `{${key}}`;
-        const cleanValue = value || "";
-
-        console.log(
-          `Looking for: "${placeholder}", replacing with: "${cleanValue}"`,
-        );
-        console.log(
-          `Found ${
-            (
-              text.match(
-                new RegExp(placeholder.replace(/[{}]/g, "\\$&"), "g"),
-              ) || []
-            ).length
-          } occurrences`,
-        );
-
-        // Use split-join which is more reliable than regex for literal strings
-        result = result.split(placeholder).join(cleanValue);
-      });
-
-      console.log("Result (first 200 chars):", result.substring(0, 200));
-      console.log(
-        "Remaining placeholders:",
-        result.match(/\{[^}]+\}/g) || "none",
-      );
-
-      return result;
-    };
-
-    const isGptModel = (modelName?: string) =>
-      (modelName || "").trim().toLowerCase().startsWith("gpt");
-
-    const toUsageNumber = (value: unknown) => {
-      const numericValue = Number(value);
-      return Number.isFinite(numericValue) ? numericValue : 0;
-    };
-
-    const normalizeUsage = (payload: any) => {
-      const usage = payload?.usage || payload?.Usage || payload || {};
-      const generation = usage?.generation || usage?.Generation || {};
-      const webSearch = usage?.webSearch || usage?.WebSearch || {};
-      const totalCost =
-        usage?.totalCost ??
-        usage?.TotalCost ??
-        usage?.currentCost ??
-        usage?.CurrentCost ??
-        usage?.cost;
-      const totalTokens =
-        usage?.totalTokens ??
-        usage?.TotalTokens ??
-        usage?.tokens ??
-        (toUsageNumber(webSearch?.totalTokens ?? webSearch?.TotalTokens) +
-          toUsageNumber(generation?.totalTokens ?? generation?.TotalTokens));
-
-      return {
-        totalTokens: toUsageNumber(totalTokens),
-        currentCost: toUsageNumber(totalCost),
-      };
-    };
-
-    const fillWebSearchDataForNonGpt = async (
-      promptText: string,
-      replacements: Record<string, any>,
-      promptConfig?: Prompt | null,
-    ) => {
-      if (isGptModel(selectedModelNameA)) {
-        return {
-          promptText,
-          webSearchData: "",
-          searchResults: [] as string[],
-          usage: { totalTokens: 0, currentCost: 0 },
-        };
-      }
-
-      const instructionTemplate =
-        promptConfig?.webSearchInstructions || instructionsParamA || "";
-      const webSearchReplacements = {
-        ...(promptConfig?.placeholderValues || {}),
-        ...replacements,
-      };
-      const filledInstructions = replaceAllPlaceholders(
-        instructionTemplate,
-        webSearchReplacements,
-      );
-
-      if (!filledInstructions.trim()) {
-        return {
-          promptText: promptText.replace("{web_searched_data}", ""),
-          webSearchData: "",
-          searchResults: [] as string[],
-          usage: { totalTokens: 0, currentCost: 0 },
-        };
-      }
-
-      const response = await fetch(
-        `${API_BASE_URL}/api/auth/websearch`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            instructions: filledInstructions,
-          }),
-        },
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data?.message || data?.Message || "Web search failed");
-      }
-
-      const webSearchData =
-        data?.webSearchData || data?.WebSearchData || data?.summary || "";
-      const searchResults =
-        data?.searchResults || data?.SearchResults || [];
-
-      const promptWithSearchData = promptText.includes("{web_searched_data}")
-        ? promptText.replace("{web_searched_data}", webSearchData)
-        : `${promptText}\n\n${webSearchData}`;
-
-      return {
-        promptText: promptWithSearchData,
-        webSearchData,
-        searchResults,
-        usage: normalizeUsage(data?.usage || data?.Usage),
-      };
-    };
 
     const setContactInsights = (
       targetIndex: number,
@@ -1925,17 +1931,17 @@ const resolvePromptSafely = async () => {
     };
 
     setTab(tab);
-    // If already processing, show loader and prevent multiple starts
+    // Block a second run while one is in flight. handleStart flips
+    // isProcessing before calling this, but goToTab already holds the previous
+    // render's closure, so the legitimate start still gets through — only
+    // later re-entries (e.g. regenerate mid-run) are stopped here.
     if (isProcessing) {
       return;
     }
 
-    const selectedModelNameA = promptForRun?.model || selectedModelName;
-    const searchterm = searchTermForm.searchTerm;
-    const instructionsParamA = searchTermForm.instructions;
-    const systemInstructionsA = settingsForm.systemInstructions;
-    const subject_instruction = settingsForm.subjectInstructions;
-
+    // Model, search terms, system instructions and subject instructions all
+    // live on the blueprint and are applied server-side by
+    // /api/email-generation/generate — nothing to assemble here anymore.
     const startTime = new Date();
 
     let parsedClientId: number;
@@ -1988,6 +1994,12 @@ const resolvePromptSafely = async () => {
     }
 
     setStartTime(startTime);
+    // A run's first log line has no preceding step, so drop the previous run's
+    // (or the previous send's) timestamp before anything is logged.
+    resetOutputLogClock();
+    // Re-read Settings > AI models for this run, in case the models changed
+    // since the last one.
+    aiModelNamesRef.current = null;
     let generatedPitches: any[] = []; // Declare and initialize generatedPitches
 
     setIsProcessing(true);
@@ -1998,9 +2010,8 @@ const resolvePromptSafely = async () => {
         const missingVars = [];
         if (!promptForRun) missingVars.push("prompt template");
 
-        const errorMessage = `<span style="color: red">[${formatDateTime(
-          new Date(),
-        )}] Error: Cannot generate pitch. Missing required parameters: ${missingVars.join(
+        const errorStamp = outputLogStamp();
+        const errorMessage = `<span style="color: red">${errorStamp} Error: Cannot generate pitch. Missing required parameters: ${missingVars.join(
           ", ",
         )}</span>`;
 
@@ -2019,6 +2030,8 @@ const resolvePromptSafely = async () => {
         lastEmailTokens = 0;
         lastEmailCost = 0;
         lastEmailGenerations = 0;
+        lastEmailModels = [];
+        lastEmailDurationMs = 0;
 
         const index =
           typeof options.regenerateIndex === "number"
@@ -2038,10 +2051,11 @@ const resolvePromptSafely = async () => {
         const safePrompt = promptForRun || await resolvePromptSafely();
 
         if (!safePrompt) {
+          const stamp = outputLogStamp();
           setOutputForm(prev => ({
             ...prev,
             generatedContent:
-              `<span style="color:red">[${formatDateTime(new Date())}] Error: Prompt template not loaded</span><br/>`
+              `<span style="color:red">${stamp} Error: Prompt template not loaded</span><br/>`
               + prev.generatedContent,
           }));
 
@@ -2053,118 +2067,18 @@ const resolvePromptSafely = async () => {
 
         const full_name = entry.full_name || entry.name;
         const company_name = entry.company_name || entry.company;
+        // The row's 1-based position in the list, so every log line below says
+        // which contact it is about.
+        const contact_ref = contactLogLabel(index + 1, full_name);
 
-        const generationNotes = await fetchGenerationNotes(
-          effectiveUserId,
-          entry.id,
-        );
-        const emailConversationContext = (
-          shouldInjectPlaceholder(
-            "use_email",
-            systemInstructionsA,
-            safePrompt.text || "",
-          ) ||
-          shouldInjectPlaceholder(
-            "use_emails",
-            systemInstructionsA,
-            safePrompt.text || "",
-          )
-        )
-          ? await fetchEmailConversationContext(effectiveUserId, entry.id)
-          : "";
+        const blueprintId = Number(safePrompt.id);
 
-        let replacements = buildReplacements(entry, currentDate, {});
-        replacements.notes = generationNotes;
-        replacements.use_email = emailConversationContext;
-        replacements.use_emails = emailConversationContext;
-
-        const scrappedData = "";
-
-        replacements = {
-          ...replacements,
-          search_output_summary: scrappedData,
-        };
-
-        const systemPrompt = replaceAllPlaceholders(
-          systemInstructionsA,
-          replacements,
-        );
-
-        let replacedPromptText = replaceAllPlaceholders(
-          safePrompt.text || "",
-          replacements,
-        );
-
-        const webSearchResult = await fillWebSearchDataForNonGpt(
-          replacedPromptText,
-          replacements,
-          safePrompt,
-        );
-        replacedPromptText = webSearchResult.promptText;
-        replacements.search_output_summary = webSearchResult.webSearchData || "";
-        const webSearchTokens = webSearchResult.usage.totalTokens;
-        const webSearchCost = webSearchResult.usage.currentCost;
-
-        lastEmailTokens += webSearchTokens;
-        lastEmailCost += webSearchCost;
-
-        totalEmailTokensRef.current += webSearchTokens;
-        totalEmailCostRef.current += webSearchCost;
-
-        cost += webSearchCost;
-        totaltokensused += webSearchTokens;
-
-        const promptToSend = `\n${systemPrompt}\n${replacedPromptText}`;
-
-        setOutputForm(prev => ({
-          ...prev,
-          currentPrompt: promptToSend,
-          searchResults: webSearchResult.searchResults,
-          allScrapedData: webSearchResult.webSearchData,
-        }));
-
-        setallprompt(prev => {
-          const updated = [...prev];
-          updated[index] = promptToSend;
-          return updated;
-        });
-
-        setContactInsights(index, {
-          webSearchData: webSearchResult.webSearchData,
-          searchResults: webSearchResult.searchResults,
-          notes: generationNotes,
-          emailContext: emailConversationContext,
-          linkedinInfo: replacements.linkedin_info,
-        });
-
-        setOutputForm(prev => ({
-          ...prev,
-          generatedContent:
-            `<span style="color: blue">[${formatDateTime(new Date())}] Crafting phase #1 integritas , for contact ${full_name} with company name ${company_name} and domain ${
-            entry.email}</span><br/>`
-            + prev.generatedContent,
-        }));
-
-        const pitchResponse = await fetch(
-          `${PITCH_GENERATION_API_BASE_URL}/api/auth/generatepitch`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              scrappedData: systemPrompt,
-              prompt: replacedPromptText,
-              ModelName: selectedModelNameA,
-            }),
-          },
-        );
-
-        const pitchData = await pitchResponse.json();
-
-        if (!pitchResponse.ok || !pitchData?.response?.content) {
+        if (!blueprintId) {
+          const stamp = outputLogStamp();
           setOutputForm(prev => ({
             ...prev,
             generatedContent:
-              `<span style="color:red">[${formatDateTime(new Date())}] Phase #1 integritas incomplete for contact ${full_name} with company name ${company_name} and domain ${entry.email}</span><br/>`
+              `<span style="color:red">${stamp} Error: Blueprint id missing — cannot kraft ${contact_ref}</span><br/>`
               + prev.generatedContent,
           }));
 
@@ -2174,155 +2088,156 @@ const resolvePromptSafely = async () => {
           return;
         }
 
-        const bodyUsage = normalizeUsage(pitchData.response);
-        const bodyTokens = bodyUsage.totalTokens;
-        const bodyCost = bodyUsage.currentCost;
+        const craftingStamp = outputLogStamp();
+        setOutputForm(prev => ({
+          ...prev,
+          generatedContent:
+            `<span style="color: blue">${craftingStamp} Crafting phase #1 integritas , for contact ${contact_ref} with company name ${company_name} and domain ${
+            entry.email}</span><br/>`
+            + prev.generatedContent,
+        }));
 
-        lastEmailTokens += bodyTokens;
-        lastEmailCost += bodyCost;
+        // 🚀 One backend call does prompt building, research, body, subject,
+        // the contact save, the credit deduction and the kraft history.
+        let generation: GeneratedEmailResult;
+        const regenerationStartedAt = Date.now();
+        try {
+          generation = await generateEmailViaBackend({
+            blueprintId,
+            contactId: entry.id,
+            clientId: effectiveUserId,
+            overwriteExisting: true,
+            manualInstruction: options?.manualInstruction ?? "",
+          });
+        } catch (generationError: any) {
+          console.error("Regeneration failed:", generationError);
+          const failureStamp = outputLogStamp();
+          setOutputForm(prev => ({
+            ...prev,
+            generatedContent:
+              `<span style="color:red">${failureStamp} Phase #1 integritas incomplete for contact ${contact_ref} with company name ${company_name} and domain ${entry.email}${
+                generationError?.message ? ` — ${generationError.message}` : ""
+              }</span><br/>`
+              + prev.generatedContent,
+          }));
 
-        totalEmailTokensRef.current += bodyTokens;
-        totalEmailCostRef.current += bodyCost;
+          setIsProcessing(false);
+          setIsPitchUpdateCompleted(true);
+          setIsPaused(true);
+          return;
+        }
+
+        const generationTokens = generation.usage.totalTokens;
+        const generationCost = generation.usage.totalCost;
+        const regenerationDurationMs = Date.now() - regenerationStartedAt;
+
+        lastEmailTokens += generationTokens;
+        lastEmailCost += generationCost;
+        lastEmailModels = mergeModelUsage(lastEmailModels, generation.usage.models);
+        lastEmailDurationMs += regenerationDurationMs;
+
+        totalEmailTokensRef.current += generationTokens;
+        totalEmailCostRef.current += generationCost;
+        totalEmailDurationMsRef.current += regenerationDurationMs;
+        totalModelUsageRef.current = mergeModelUsage(
+          totalModelUsageRef.current,
+          generation.usage.models,
+        );
 
         lastEmailGenerations = 1;
         totalEmailCountRef.current += 1;
 
-        cost += bodyCost;
-        totaltokensused += bodyTokens;
+        cost += generationCost;
+        totaltokensused += generationTokens;
+
+        const subjectLine = generation.emailSubject;
         const displayPitch = mergeGeneratedPitchWithEmailTrail(
-          pitchData.response.content,
+          generation.emailBody,
           entry.email_body || entry.pitch,
         );
 
         setOutputForm(prev => ({
           ...prev,
+          currentPrompt: generation.finalPrompt,
+          searchResults: [],
+          allScrapedData: generation.webSearchData,
+        }));
+
+        setallprompt(prev => {
+          const updated = [...prev];
+          updated[index] = generation.finalPrompt;
+          return updated;
+        });
+
+        setContactInsights(index, {
+          webSearchData: generation.webSearchData,
+          searchResults: [],
+          notes: generation.notes,
+          emailContext: generation.emails,
+          linkedinInfo: generation.professionalSummary,
+        });
+
+        const successStamp = outputLogStamp();
+        setOutputForm(prev => ({
+          ...prev,
           generatedContent:
-            `<span style="color:green">[${formatDateTime(new Date())}] Pitch successfully crafted for contact ${full_name} with company name ${company_name} and domain ${entry.email}</span><br/>`
+            `<span style="color:green">${successStamp} Pitch successfully crafted for contact ${contact_ref} with company name ${company_name} and domain ${entry.email}</span><br/>`
             + prev.generatedContent,
           linkLabel: displayPitch,
         }));
 
-        // ✅ SUBJECT LOGIC UNCHANGED
-            const { isAI, manualTemplate } = getSubjectMode();
-            let subjectLine = "";
-
-            // --- CASE 1: AI SUBJECT ---
-            if (isAI) {
-              const filledSubjectInstruction = replaceAllPlaceholders(
-                subject_instruction,
-                {
-                  ...replacements,
-                  generated_pitch: pitchData.response?.content || "",
-                },
-              );
-
-              const subjectRequestBody = {
-                scrappedData: filledSubjectInstruction,
-                prompt: pitchData.response?.content,
-                ModelName: selectedModelNameA,
-              };
-
-              const subjectResponse = await fetch(
-                `${PITCH_GENERATION_API_BASE_URL}/api/auth/generatepitch`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify(subjectRequestBody),
-                },
-              );
-
-              if (subjectResponse.ok) {
-                const subjectData = await subjectResponse.json();
-
-                subjectLine = subjectData.response?.content || "";
-
-                const subjectUsage = normalizeUsage(subjectData?.response);
-                const subjectTokens = subjectUsage.totalTokens;
-                const subjectCost = subjectUsage.currentCost;
-
-                lastEmailTokens += subjectTokens;
-                lastEmailCost += subjectCost;
-
-                totalEmailTokensRef.current += subjectTokens;
-                totalEmailCostRef.current += subjectCost;
-
-                cost += subjectCost;
-                totaltokensused += subjectTokens;
-              }
-            }
-
-            // --- CASE 2: MANUAL SUBJECT ---
-            else if (manualTemplate.trim()) {
-              subjectLine = replaceAllPlaceholders(manualTemplate, {
-                ...replacements,
-                generated_pitch: pitchData.response?.content || "",
-              });
-            }
-
-            setOutputForm(prev => ({
+        setOutputForm(prev => ({
           ...prev,
-          usage: JSON.stringify({
-            last: {
-              tokens: lastEmailTokens,
-              cost: Number(lastEmailCost.toFixed(6)),
-              emails: lastEmailGenerations,
-            },
-            total: {
-              tokens: totalEmailTokensRef.current,
-              cost: Number(totalEmailCostRef.current.toFixed(6)),
-              emails: totalEmailCountRef.current,
-            },
+          usage: buildUsagePayload({
+            tokens: lastEmailTokens,
+            cost: lastEmailCost,
+            durationMs: lastEmailDurationMs,
+            models: lastEmailModels,
+            emails: lastEmailGenerations,
           }),
           emailSubject: subjectLine,
         }));
 
-
-
-
-      let updateSucceeded = false;
-
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/crm/contacts/update-email`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            clientId: effectiveUserId,
-            contactId: entry.id,
-            GPTGenerate: true,
-            emailSubject: subjectLine,
-            emailBody: pitchData.response.content,
-          }),
-        });
-
-        updateSucceeded = response.ok;   // ✅ VALID (same scope)
-      } catch (e) {
-        console.error("Database update error:", e);
-      }
-        if (!updateSucceeded) {
+        // The backend saved the contact as part of the generation call.
+        const savedStamp = outputLogStamp();
         setOutputForm(prev => ({
           ...prev,
           generatedContent:
-            `<span style="color: orange">[${formatDateTime(
-              new Date(),
-            )}] Updating contact in database incomplete for ${full_name}.</span><br/>`
+            `<span style="color: green">${savedStamp} Updated pitch in database for contact ${contact_ref} with company name ${company_name} and domain ${entry.email}.</span><br/>`
             + prev.generatedContent,
         }));
-      } else {
-        setOutputForm(prev => ({
-          ...prev,
-          generatedContent:
-            `<span style="color: green">[${formatDateTime(
-              new Date(),
-            )}] Updated pitch in database for ${full_name}.</span><br/>`
-            + prev.generatedContent,
-        }));
-      }
 
+        try {
+          const userCreditResponse = await fetch(
+            `${API_BASE_URL}/api/crm/user_credit?clientId=${effectiveUserId}`,
+          );
+          if (!userCreditResponse.ok) {
+            throw new Error("Failed to fetch user credit");
+          }
+
+          const userCreditData = await userCreditResponse.json();
+          dispatch(saveUserCredit(userCreditData));
+
+          window.dispatchEvent(
+            new CustomEvent("creditUpdated", {
+              detail: { clientId: effectiveUserId },
+            }),
+          );
+        } catch (creditError) {
+          console.error("User credit API error:", creditError);
+        }
 
         setAllResponses(prev =>
           prev.map(r =>
             r.id === entry.id
-              ? { ...r, pitch: displayPitch, subject: subjectLine }
+              ? {
+                  ...r,
+                  pitch: displayPitch,
+                  email_highlights: generation.emailHighlights,
+                  subject: subjectLine,
+                  // Refresh the "Krafted" date to reflect this regeneration.
+                  lastemailupdateddate: new Date().toISOString(),
+                }
               : r,
           ),
         );
@@ -2457,13 +2372,18 @@ const resolvePromptSafely = async () => {
         return;
       }
 
-      // Process all contacts
-      for (let i = currentIndex; i < contacts.length; i++) {
+      // The selected final contact is inclusive; never generate past it.
+      const endExclusive = options?.endAtIndex === undefined
+        ? contacts.length
+        : Math.min(options.endAtIndex + 1, contacts.length);
+      for (let i = currentIndex; i < endExclusive; i++) {
 
         // 🔄 Reset LAST email counters per contact
         lastEmailTokens = 0;
         lastEmailCost = 0;
         lastEmailGenerations = 0;
+        lastEmailModels = [];
+        lastEmailDurationMs = 0;
 
         // Start from currentIndex instead of 0
         const entry = contacts[i];
@@ -2474,17 +2394,17 @@ const resolvePromptSafely = async () => {
           return;
         }
 
-        // Process the entry
-        const urlParam: string = `https://www.${entry.email.split("@")[1]}`;
+        // Show the contact being processed before awaiting credits or generation.
+        setCurrentIndex(i);
+
+        // Process the entry — only the fields the log messages need; every
+        // other contact field is resolved server-side.
         try {
-          var company_name_friendly = entry.company_name;
           var full_name = entry.full_name;
-          var job_title = entry.job_title;
-          var location = entry.country_or_address;
-          var linkedin_url = entry.linkedin_url;
-          var emailbody = entry.email_body;
-          var website = entry.website;
           var company_name = entry.company_name;
+          // The contact's 1-based position in the list being krafted, carried
+          // into every log line for this contact.
+          var contact_ref = contactLogLabel(i + 1, full_name);
 
           // Check if email already exists and if we should overwrite
           if (entry.email_body && !settingsForm.overwriteDatabase) {
@@ -2492,12 +2412,11 @@ const resolvePromptSafely = async () => {
               ? i
               : allResponses.length;
 
+            const skippedStamp = outputLogStamp();
             setOutputForm((prevOutputForm) => ({
               ...prevOutputForm,
               generatedContent:
-                `<span style="color: orange">[${formatDateTime(
-                  new Date(),
-                )}] Pitch crafted for contact ${full_name} with company name ${company_name} and domain ${
+                `<span style="color: orange">${skippedStamp} Pitch crafted for contact ${contact_ref} with company name ${company_name} and domain ${
                   entry.email
                 } </span><br/>` + prevOutputForm.generatedContent,
               linkLabel: entry.email_body,
@@ -2529,6 +2448,8 @@ const resolvePromptSafely = async () => {
               viewId: viewId ? parseInt(viewId) : null,
             };
 
+            kraftResumeIndexRef.current =
+              responseIndex + 1 < endExclusive ? responseIndex + 1 : null;
             setAllResponses((prevResponses) => {
               const updated = [...prevResponses];
 
@@ -2538,10 +2459,9 @@ const resolvePromptSafely = async () => {
                 updated.push(existingResponse);
               }
 
-              setCurrentIndex(responseIndex);
-
               return updated;
             });
+            setCurrentIndex(responseIndex);
 
             // Update these to use responseIndex logic
 
@@ -2617,12 +2537,11 @@ const resolvePromptSafely = async () => {
           } else {
             foundRecordWithoutPitch = true;
             if (isDemoAccount) {
+              const trialStamp = outputLogStamp();
               setOutputForm((prevOutputForm) => ({
                 ...prevOutputForm,
                 generatedContent:
-                  `<span style="color: blue">[${formatDateTime(
-                    new Date(),
-                  )}] Subscription: Trial mode. Processing is paused. Contact support on Live Chat (bottom right) or London: +44 (0) 207 660 4243 | New York: +1 (0) 315 400 2402 or email info@dataji.co </span><br/>` +
+                  `<span style="color: blue">${trialStamp} Subscription: Trial mode. Processing is paused. Contact support on Live Chat (bottom right) or London: +44 (0) 207 660 4243 | New York: +1 (0) 315 400 2402 or email info@dataji.co </span><br/>` +
                   prevOutputForm.generatedContent,
               }));
 
@@ -2633,165 +2552,86 @@ const resolvePromptSafely = async () => {
             }
           }
 
-          // Step 1: Scrape Website with caching
-          // ✅ Resolve notes dynamically from backend
-          const generationNotes = await fetchGenerationNotes(
+          const hasCreditsForThisEmail = await ensureCanGenerateWithCredits(
             effectiveUserId,
-            entry.id,
-          );
-          const emailConversationContext = (
-            shouldInjectPlaceholder(
-              "use_email",
-              systemInstructionsA,
-              promptForRun?.text || "",
-            ) ||
-            shouldInjectPlaceholder(
-              "use_emails",
-              systemInstructionsA,
-              promptForRun?.text || "",
-            )
-          )
-            ? await fetchEmailConversationContext(effectiveUserId, entry.id)
-            : "";
-
-          let replacements = buildReplacements(entry, currentDate, {
-            urlParam,
-          });
-
-          // ✅ Inject filtered notes into placeholder system
-          replacements.notes = generationNotes;
-          replacements.use_email = emailConversationContext;
-          replacements.use_emails = emailConversationContext;
-
-
-          const searchTermBody = replaceAllPlaceholders(
-            searchterm,
-            replacements,
-          );
-          const filledInstructions = replaceAllPlaceholders(
-            instructionsParamA,
-            replacements,
           );
 
-          const summary = {};
-          const searchResults = [];
-          const scrappedData = "";
+          if (!hasCreditsForThisEmail) {
+            kraftResumeIndexRef.current = i;
+            setCurrentIndex(i);
+            const creditStamp = outputLogStamp();
+            setOutputForm((prevOutputForm) => ({
+              ...prevOutputForm,
+              generatedContent:
+                `<span style="color: orange">${creditStamp} Credit limit reached. Processing paused before crafting ${contactLogLabel(
+                  i + 1,
+                  full_name || entry.email,
+                )}.</span><br/>` +
+                prevOutputForm.generatedContent,
+            }));
 
-          replacements = {
-            ...replacements,
-            search_output_summary: scrappedData || "",
-          };
+            moreRecords = false;
+            stopRef.current = true;
+            break;
+          }
 
-          let systemPrompt = replaceAllPlaceholders(
-            systemInstructionsA,
-            replacements,
-          );
+          // 🚀 ONE BACKEND CALL PER CONTACT
+          // The API resolves notes, email history, professional summary, web
+          // research, the final prompt, the body and the subject, then saves
+          // the contact, deducts the credit and records kraft history.
+          const blueprintId = Number(promptForRun?.id);
 
-          let replacedPromptText = replaceAllPlaceholders(
-            promptForRun?.text || "",
-            replacements,
-          );
+          if (!blueprintId) {
+            const blueprintStamp = outputLogStamp();
+            setOutputForm((prevOutputForm) => ({
+              ...prevOutputForm,
+              generatedContent:
+                `<span style="color: red">${blueprintStamp} Error: Blueprint id missing — cannot kraft ${contact_ref}.</span><br/>` +
+                prevOutputForm.generatedContent,
+            }));
 
-          const webSearchResult = await fillWebSearchDataForNonGpt(
-            replacedPromptText,
-            replacements,
-            promptForRun,
-          );
-          replacedPromptText = webSearchResult.promptText;
-          replacements.search_output_summary = webSearchResult.webSearchData || "";
-          const webSearchTokens = webSearchResult.usage.totalTokens;
-          const webSearchCost = webSearchResult.usage.currentCost;
-
-          lastEmailTokens += webSearchTokens;
-          lastEmailCost += webSearchCost;
-
-          totalEmailTokensRef.current += webSearchTokens;
-          totalEmailCostRef.current += webSearchCost;
-
-          cost += webSearchCost;
-          totaltokensused += webSearchTokens;
-
-          const promptToSend = `
-          ${systemPrompt}
-
-          ${replacedPromptText}
-          `;
+            moreRecords = false;
+            stopRef.current = true;
+            break;
+          }
 
           const promptTargetIndex = shouldReplaceFromIndex
             ? i
             : allResponses.length + generatedPitches.length;
 
-          setallprompt((prev) => {
-          const updated = [...prev];
-
-          if (promptTargetIndex < updated.length) {
-            updated[promptTargetIndex] = promptToSend;
-          } else {
-            updated.push(promptToSend);
-          }
-
-          return updated;
-        });
-
-          setContactInsights(promptTargetIndex, {
-            webSearchData: webSearchResult.webSearchData,
-            searchResults: webSearchResult.searchResults,
-            notes: generationNotes,
-            emailContext: emailConversationContext,
-            linkedinInfo: replacements.linkedin_info,
-          });
-
-          setOutputForm((prevState) => ({
-            ...prevState,
-            currentPrompt: promptToSend,
-            searchResults: webSearchResult.searchResults,
-            allScrapedData: webSearchResult.webSearchData,
-          }));
-
+          const loopCraftingStamp = outputLogStamp();
           setOutputForm((prevOutputForm) => ({
             ...prevOutputForm,
 
             generatedContent:
-              `<span style="color: blue">[${formatDateTime(
-                new Date(),
-              )}] Crafting phase #1 integritas , for contact ${full_name} with company name ${company_name} and domain ${
+              `<span style="color: blue">${loopCraftingStamp} Crafting phase #1 integritas , for contact ${contact_ref} with company name ${company_name} and domain ${
                 entry.email
               }</span><br/>` + prevOutputForm.generatedContent,
           }));
 
-          const requestBody = {
-            scrappedData: systemPrompt,
-            prompt: replacedPromptText,
-            ModelName: selectedModelNameA,
-          };
-          const pitchResponse = await fetch(
-            `${PITCH_GENERATION_API_BASE_URL}/api/auth/generatepitch`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(requestBody),
-            },
-          );
+          let generation: GeneratedEmailResult;
+          const generationStartedAt = Date.now();
+          try {
+            generation = await generateEmailViaBackend({
+              blueprintId,
+              contactId: entry.id,
+              clientId: effectiveUserId,
+              overwriteExisting: true,
+            });
+          } catch (generationError: any) {
+            console.error(`Generation failed for ${entry.email}:`, generationError);
 
-          const pitchData = await pitchResponse.json();
-          if (!pitchResponse.ok) {
-            const formattedTime = formatDateTime(new Date());
-
-
-           
-
-            
+            const loopFailureStamp = outputLogStamp();
             setOutputForm((prevOutputForm) => ({
               ...prevOutputForm,
 
               generatedContent:
-                `<span style="color: red">[${formatDateTime(
-                  new Date(),
-                )}] Phase #1 integritas incomplete for contact ${full_name} with company name ${company_name} and domain ${
+                `<span style="color: red">${loopFailureStamp} Phase #1 integritas incomplete for contact ${contact_ref} with company name ${company_name} and domain ${
                   entry.email
-                }</span><br/>` + prevOutputForm.generatedContent,
-             
+                }${generationError?.message ? ` — ${generationError.message}` : ""}</span><br/>` +
+                prevOutputForm.generatedContent,
             }));
+
             generatedPitches.push({
               ...entry,
               pitch: "Error Crafting pitch",
@@ -2799,52 +2639,77 @@ const resolvePromptSafely = async () => {
             continue;
           }
 
-            successReq += 1;
+          successReq += 1;
 
-            const bodyUsage = normalizeUsage(pitchData.response);
-            const bodyTokens = bodyUsage.totalTokens;
-            const bodyCost = bodyUsage.currentCost;
+          const generationTokens = generation.usage.totalTokens;
+          const generationCost = generation.usage.totalCost;
+          const generationDurationMs = Date.now() - generationStartedAt;
 
-            // LAST
-// LAST
-lastEmailTokens += bodyTokens;
-lastEmailCost += bodyCost;
+          // LAST
+          lastEmailTokens += generationTokens;
+          lastEmailCost += generationCost;
+          lastEmailModels = mergeModelUsage(lastEmailModels, generation.usage.models);
+          lastEmailDurationMs += generationDurationMs;
 
-// TOTAL (persisted)
-totalEmailTokensRef.current += bodyTokens;
-totalEmailCostRef.current += bodyCost;
+          // TOTAL (persisted)
+          totalEmailTokensRef.current += generationTokens;
+          totalEmailCostRef.current += generationCost;
+          totalEmailDurationMsRef.current += generationDurationMs;
+          totalModelUsageRef.current = mergeModelUsage(
+            totalModelUsageRef.current,
+            generation.usage.models,
+          );
 
-// ✅ ONE EMAIL GENERATED (body is mandatory)
-lastEmailGenerations = 1;
-totalEmailCountRef.current += 1;
+          // ✅ ONE EMAIL GENERATED
+          lastEmailGenerations = 1;
+          totalEmailCountRef.current += 1;
 
+          // keep legacy totals
+          cost += generationCost;
+          totaltokensused += generationTokens;
 
-            // keep legacy totals
-            cost += bodyCost;
-            totaltokensused += bodyTokens;
-            const displayPitch = mergeGeneratedPitchWithEmailTrail(
-              pitchData.response.content,
-              entry.email_body || entry.pitch,
-            );
+          const subjectLine = generation.emailSubject;
+          const displayPitch = mergeGeneratedPitchWithEmailTrail(
+            generation.emailBody,
+            entry.email_body || entry.pitch,
+          );
 
+          setallprompt((prev) => {
+            const updated = [...prev];
+
+            if (promptTargetIndex < updated.length) {
+              updated[promptTargetIndex] = generation.finalPrompt;
+            } else {
+              updated.push(generation.finalPrompt);
+            }
+
+            return updated;
+          });
+
+          setContactInsights(promptTargetIndex, {
+            webSearchData: generation.webSearchData,
+            searchResults: [],
+            notes: generation.notes,
+            emailContext: generation.emails,
+            linkedinInfo: generation.professionalSummary,
+          });
+
+          setOutputForm((prevState) => ({
+            ...prevState,
+            currentPrompt: generation.finalPrompt,
+            searchResults: [],
+            allScrapedData: generation.webSearchData,
+          }));
 
           // Success: Update UI with the generated pitch
+          const loopSuccessStamp = outputLogStamp();
           setOutputForm((prevOutputForm) => ({
             ...prevOutputForm,
 
             generatedContent:
-              `<span style="color: green">[${formatDateTime(
-                new Date(),
-              )}] Pitch successfully crafted for contact ${full_name} with company name ${company_name} and domain ${
+              `<span style="color: green">${loopSuccessStamp} Pitch successfully crafted for contact ${contact_ref} with company name ${company_name} and domain ${
                 entry.email
               }</span><br/>` + prevOutputForm.generatedContent,
-     
-            
-          }));
-
-          setOutputForm((prevOutputForm) => ({
-            ...prevOutputForm,
-            linkLabel: displayPitch,
           }));
 
           generatedPitches.push({
@@ -2856,109 +2721,22 @@ totalEmailCountRef.current += 1;
             website: entry.website || "N/A",
             linkedin: entry.linkedin_url || "N/A",
             pitch: displayPitch,
+            email_highlights: generation.emailHighlights,
             subject: entry.email_subject || "N/A",
             lastemailupdateddate: entry.updated_at || "N/A",
             emailsentdate: entry.email_sent_at || "N/A",
           });
 
-          // Generate subject line
-
-          // ---------------- SUBJECT GENERATION (PLACEHOLDER CONTROLLED ONLY) ----------------
-          const { isAI, manualTemplate } = getSubjectMode();
-
-          let subjectLine = "";
-
-          // --- CASE 1: AI SUBJECT ---
-          if (isAI) {
-            const filledSubjectInstruction = replaceAllPlaceholders(
-              subject_instruction,
-              {
-                ...replacements,
-                generated_pitch: pitchData.response?.content || "",
-              },
-            );
-
-            const subjectRequestBody = {
-              scrappedData: filledSubjectInstruction,
-              prompt: pitchData.response?.content,
-              ModelName: selectedModelNameA,
-            };
-
-            const subjectResponse = await fetch(
-              `${PITCH_GENERATION_API_BASE_URL}/api/auth/generatepitch`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(subjectRequestBody),
-              },
-            );
-
-          if (subjectResponse.ok) {
-            const subjectData = await subjectResponse.json();
-
-            subjectLine = subjectData.response?.content || "";
-
-            const subjectUsage = normalizeUsage(subjectData?.response);
-            const subjectTokens = subjectUsage.totalTokens;
-            const subjectCost = subjectUsage.currentCost;
-
-            // LAST (same email)
-// LAST (same email)
-lastEmailTokens += subjectTokens;
-lastEmailCost += subjectCost;
-
-// TOTAL
-totalEmailTokensRef.current += subjectTokens;
-totalEmailCostRef.current += subjectCost;
-
-// ⚠️ DO NOT increment email count here
-// subject is part of SAME email
-
-
-            // legacy totals (if still used elsewhere)
-            cost += subjectCost;
-            totaltokensused += subjectTokens;
-          }
-
-
-          }
-
-          // --- CASE 2: MANUAL SUBJECT ---
-          else if (manualTemplate.trim()) {
-            subjectLine = replaceAllPlaceholders(manualTemplate, {
-              company_name,
-              job_title,
-              location,
-              full_name,
-              linkedin_url,
-              website,
-              date: currentDate,
-              search_output_summary: scrappedData || "",
-              generated_pitch: pitchData.response?.content || "",
-            });
-          }
-
-          // --- CASE 3: NOTHING ---
-          else {
-            subjectLine = "";
-          }
-          // ---------------- SUBJECT GENERATION END ----------------
           setOutputForm((prev) => ({
-  ...prev,
-  usage: JSON.stringify({
-    last: {
-      tokens: lastEmailTokens,
-      cost: Number(lastEmailCost.toFixed(6)),
-      emails: lastEmailGenerations, // always 1
-    },
-    total: {
-      tokens: totalEmailTokensRef.current,
-      cost: Number(totalEmailCostRef.current.toFixed(6)),
-      emails: totalEmailCountRef.current,
-    },
-  }),
-}));
-
+            ...prev,
+            usage: buildUsagePayload({
+              tokens: lastEmailTokens,
+              cost: lastEmailCost,
+              durationMs: lastEmailDurationMs,
+              models: lastEmailModels,
+              emails: lastEmailGenerations, // always 1
+            }),
+          }));
 
           // Update the linkLabel to show both subject and pitch
           setOutputForm((prevOutputForm) => ({
@@ -2978,6 +2756,7 @@ totalEmailCostRef.current += subjectCost;
             website: entry.website || "N/A",
             linkedin: entry.linkedin_url || "N/A",
             pitch: displayPitch,
+            email_highlights: generation.emailHighlights,
             subject: subjectLine,
             lastemailupdateddate: entry.updated_at || "N/A",
             emailsentdate: entry.email_sent_at || "N/A",
@@ -2993,6 +2772,7 @@ totalEmailCostRef.current += subjectCost;
             website: entry.website || "N/A",
             linkedin: entry.linkedin_url || "N/A",
             pitch: displayPitch,
+            email_highlights: generation.emailHighlights,
             subject: subjectLine,
             timestamp: new Date().toISOString(),
             id: entry.id,
@@ -3045,108 +2825,58 @@ totalEmailCostRef.current += subjectCost;
             return updated;
           });
 
+          kraftResumeIndexRef.current =
+            responseIndex + 1 < endExclusive ? responseIndex + 1 : null;
           setCurrentIndex(responseIndex);
           setRecentlyAddedOrUpdatedId(newResponse.id);
 
-          // ✅ Update database with new API (in main processing loop)
+          // ✅ The contact was already saved by the generation API — just
+          // reflect it in the log and refresh the credit balance.
+          const loopSavedStamp = outputLogStamp();
+          setOutputForm((prevOutputForm) => ({
+            ...prevOutputForm,
+            generatedContent:
+              `<span style="color: green">${loopSavedStamp} Updated pitch in database for contact ${contact_ref} with company name ${company_name} and domain ${
+                entry.email
+              }.</span><br/>` +
+              prevOutputForm.generatedContent,
+          }));
+
+          if (isSoundEnabledRef.current) {
+            playSound();
+          }
+
           try {
-            if (entry.id && pitchData.response.content) {
-              const requestBody: any = {
-                clientId: effectiveUserId,
-                contactId: entry.id,
-                GPTGenerate: true,
-                emailSubject: subjectLine,
-                emailBody: pitchData.response.content,
-              };
+            const userCreditResponse = await fetch(
+              `${API_BASE_URL}/api/crm/user_credit?clientId=${effectiveUserId}`,
+            );
+            if (!userCreditResponse.ok)
+              throw new Error("Failed to fetch user credit");
 
-              // Add segmentId or dataFileId based on priority
-              if (segmentId) {
-                requestBody.segmentId = segmentId;
-              } else if (parsedDataFileId) {
-                requestBody.dataFileId = parsedDataFileId;
-              }
+            const userCreditData = await userCreditResponse.json();
+            dispatch(saveUserCredit(userCreditData));
 
-              const updateContactResponse = await fetch(
-                `${API_BASE_URL}/api/crm/contacts/update-email`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify(requestBody),
-                },
-              );
-
-              if (!updateContactResponse.ok) {
-                const updateContactError = await updateContactResponse.json();
-                setOutputForm((prevOutputForm) => ({
-                  ...prevOutputForm,
-                  generatedContent:
-                    `<span style="color: orange">[${formatDateTime(
-                      new Date(),
-                    )}] Updating contact in database incomplete for ${full_name}. Error: ${
-                      updateContactError.Message || "Unknown error"
-                    }</span><br/>` + prevOutputForm.generatedContent,
-                }));
-                if (isSoundEnabledRef.current) {
-                  playSound();
-                }
-              } else {
-                setOutputForm((prevOutputForm) => ({
-                  ...prevOutputForm,
-                  generatedContent:
-                    `<span style="color: green">[${formatDateTime(
-                      new Date(),
-                    )}] Updated pitch in database for ${full_name}.</span><br/>` +
-                    prevOutputForm.generatedContent,
-                }));
-                if (isSoundEnabledRef.current) {
-                  playSound();
-                }
-                try {
-                  const userCreditResponse = await fetch(
-                    `${API_BASE_URL}/api/crm/user_credit?clientId=${effectiveUserId}`,
-                  );
-                  if (!userCreditResponse.ok)
-                    throw new Error("Failed to fetch user credit");
-
-                  const userCreditData = await userCreditResponse.json();
-                  console.log("User credit data:", userCreditData);
-                  dispatch(saveUserCredit(userCreditData));
-
-                  // Dispatch custom event to notify credit update
-                  window.dispatchEvent(
-                    new CustomEvent("creditUpdated", {
-                      detail: { clientId: effectiveUserId },
-                    }),
-                  );
-                } catch (creditError) {
-                  console.error("User credit API error:", creditError);
-                }
-              }
-            }
-          } catch (updateError) {
-            setOutputForm((prevOutputForm) => ({
-              ...prevOutputForm,
-              generatedContent:
-                `<span style="color: orange">[${formatDateTime(
-                  new Date(),
-                )}] Database update error for ${full_name}.</span><br/>` +
-                prevOutputForm.generatedContent,
-            }));
+            // Dispatch custom event to notify credit update
+            window.dispatchEvent(
+              new CustomEvent("creditUpdated", {
+                detail: { clientId: effectiveUserId },
+              }),
+            );
+          } catch (creditError) {
+            console.error("User credit API error:", creditError);
           }
 
           console.log("Delaying " + delayTime + " secs");
           // await delay(delayTime * 1000); // 1-second delay
         } catch (error) {
+          const caughtStamp = outputLogStamp();
           setOutputForm((prevOutputForm: any) => ({
             ...prevOutputForm,
             generatedContent:
-              `<span style="color: red">[${formatDateTime(
-                new Date(),
-              )}] Phase #1 integritas incomplete for contact ${
-                entry.full_name
-              } with company name ${entry.company_name} and domain ${
+              `<span style="color: red">${caughtStamp} Phase #1 integritas incomplete for contact ${contactLogLabel(
+                i + 1,
+                entry.full_name,
+              )} with company name ${entry.company_name} and domain ${
                 entry.email
               }</span><br/>` + prevOutputForm.generatedContent,
             usage:
@@ -3175,6 +2905,7 @@ totalEmailCostRef.current += subjectCost;
       if (!stopRef.current) {
         // Reset all tracking variables
 
+        kraftResumeIndexRef.current = null;
         stopRef.current = false;
         setIsPaused(true);
       }
@@ -3280,6 +3011,7 @@ totalEmailCostRef.current += subjectCost;
   );
 
   const clearOutputForm = () => {
+    resetOutputLogClock();
     setOutputForm((prevForm) => ({
       ...prevForm,
       generatedContent: "",
@@ -3373,9 +3105,6 @@ totalEmailCostRef.current += subjectCost;
   }
 
   const IsAdmin = sessionStorage.getItem("IsAdmin");
-  const [showSupportPopup, setShowSupportPopup] = useState(false);
-  const popupRef = useRef<HTMLDivElement | null>(null);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
 
   // State for data files
   const [dataFiles, setDataFiles] = useState<DataFile[]>([]);
@@ -3430,20 +3159,28 @@ totalEmailCostRef.current += subjectCost;
     }
   };
 
-  const handleStart = async (startIndex?: number) => {
+  const handleStart = async (startIndex?: number, endIndex?: number) => {
     if (!selectedPrompt) return;
 
-    // Use the passed startIndex or current index, don't clear all data
-    const indexToStart = startIndex !== undefined ? startIndex : currentIndex;
+    // Use explicit range starts first; otherwise resume from the next pending contact.
+    const indexToStart =
+      startIndex !== undefined
+        ? startIndex
+        : kraftResumeIndexRef.current ?? currentIndex;
 
+    setCurrentIndex(indexToStart);
     setAllRecordsProcessed(false);
     setIsStarted(true);
     setIsPaused(false);
-    //setIsProcessing(true);
+    // Flip the button to Stop immediately — goToTab only reaches its own
+    // setIsProcessing(true) after the credit check and blueprint load, which
+    // left the button showing "Start" for a few network round trips.
+    setIsProcessing(true);
     stopRef.current = false;
 
-    goToTab("Output", {
+    await goToTab("Output", {
       startFromIndex: indexToStart,
+      endAtIndex: endIndex,
       useCachedData: true,
     });
   };
@@ -3552,6 +3289,7 @@ const lastPitch =
     if (!isPaused) return;
     // Stop any ongoing generation process
     stopRef.current = true;
+    kraftResumeIndexRef.current = null;
 
     // Reset all state variables
     setIsStarted(false);
@@ -3600,7 +3338,8 @@ const lastPitch =
   };
 
   // Get the demo account status directly from session storage
-  const isDemoAccount = sessionStorage.getItem("isDemoAccount") === "true";
+  const isDemoAccount =
+    (sessionStorage.getItem("isDemoAccount") ?? localStorage.getItem("isDemoAccount")) === "true";
 
   // Set default delay for demo users
   useEffect(() => {
@@ -3615,6 +3354,63 @@ const lastPitch =
   }, [isDemoAccount]);
   //for output
 
+  // Fetch inbox unread count
+  useEffect(() => {
+    const fetchInboxUnreadCount = async () => {
+      if (!selectedClient && !clientID) return;
+      
+      const effectiveClientId = selectedClient || clientID;
+      
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/Inbox/unread-count?clientId=${effectiveClientId}`,
+          { headers: { accept: '*/*' } }
+        );
+        
+        if (response.ok) {
+          const data = await response.json();
+          setInboxUnreadCount(data.grandTotalUnreadCount || 0);
+        }
+      } catch (error) {
+        console.error('Error fetching inbox unread count:', error);
+      }
+    };
+
+    fetchInboxUnreadCount();
+    // Refresh count every 30 seconds
+    const interval = setInterval(fetchInboxUnreadCount, 30000);
+    return () => clearInterval(interval);
+  }, [selectedClient, clientID]);
+
+  const handleSelectedInboxUnreadCountsChange = useCallback(
+    (counts: SelectedInboxUnreadCounts) => {
+      setSelectedInboxUnreadCounts(counts);
+    },
+    [],
+  );
+
+  const renderInboxTabUnreadBadge = (count: number) => {
+    if (count <= 0) return null;
+
+    return (
+      <span
+        style={{
+          backgroundColor: '#3f9f42',
+          color: 'white',
+          borderRadius: '10px',
+          padding: '2px 8px',
+          fontSize: '12px',
+          fontWeight: 'bold',
+          minWidth: '20px',
+          textAlign: 'center',
+          lineHeight: 1.2,
+        }}
+      >
+        {count}
+      </span>
+    );
+  };
+
   // fetch campaigns in parent
   useEffect(() => {
     const fetchCampaigns = async () => {
@@ -3623,7 +3419,7 @@ const lastPitch =
           `${API_BASE_URL}/api/auth/campaigns/client/${effectiveUserId}`,
         );
         const data = await response.json();
-        setCampaigns(data);
+        setCampaigns(normalizeCampaigns(data));
         // setCampaigns(data.campaigns || []);
       } catch (err) {
         console.error("Error fetching campaigns", err);
@@ -3637,6 +3433,7 @@ const handleCampaignChange = async (
   const campaignId = event.target.value;
 
   setSelectedCampaign(campaignId);
+  kraftResumeIndexRef.current = null;
 
   if (!campaignId) {
     setSelectionMode("manual");
@@ -3657,7 +3454,7 @@ const handleCampaignChange = async (
   setSelectedPrompt(null);
   setCurrentIndex(0);
 
-  const campaign = campaigns.find(c => c.id.toString() === campaignId);
+  const campaign = normalizeCampaigns(campaigns).find(c => String(c?.id) === campaignId);
   if (!campaign) return;
 
 try {
@@ -3694,8 +3491,28 @@ try {
 }
 };
 
+  // When the Kraft emails tab becomes active with a pending "kraftCampaignId"
+  // request (set by the Kraft icon on the Campaigns page), auto-select that
+  // campaign so its contacts load in the Output panel.
+  useEffect(() => {
+    if (tab !== "Output") return;
+    const kraftId = sessionStorage.getItem("kraftCampaignId");
+    if (!kraftId) return;
+    if (!campaigns || campaigns.length === 0) return;
+    if (!normalizeCampaigns(campaigns).some((c) => String(c?.id) === kraftId)) return;
+    if (String(selectedCampaign) === kraftId) {
+      sessionStorage.removeItem("kraftCampaignId");
+      return;
+    }
+    sessionStorage.removeItem("kraftCampaignId");
+    handleCampaignChange({
+      target: { value: kraftId },
+    } as React.ChangeEvent<HTMLSelectElement>);
+  }, [tab, campaigns]);
+
   const handleClearAll = () => {
     stopRef.current = true;
+    kraftResumeIndexRef.current = null;
 
     processCacheRef.current = {};
     setAllRecordsProcessed(false);
@@ -3777,9 +3594,20 @@ try {
 
   const [selectedDataFileId, setSelectedDataFileId] = useState("");
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(
+    () => typeof window === "undefined" || window.innerWidth > 640,
+  );
 
   const clearUsage = () => {
+    // The box reports a session; clearing it starts a new one, so the running
+    // totals behind it reset as well. Leaving them would make the next email
+    // reappear with the old totals and a meaningless average.
+    totalEmailTokensRef.current = 0;
+    totalEmailCostRef.current = 0;
+    totalEmailCountRef.current = 0;
+    totalEmailDurationMsRef.current = 0;
+    totalModelUsageRef.current = [];
+
     setOutputForm((prevOutputForm: any) => ({
       ...prevOutputForm,
       usage: "", // Correctly clears the usage field
@@ -3794,29 +3622,31 @@ try {
   const shouldRenderTab = (tabName: string) =>
     mountedTabs[tabName] || tab === tabName;
 
-  const [showBlueprintSubmenu, setShowBlueprintSubmenu] =
-    useState<boolean>(
-      initialTab === "TestTemplate" ||
-        initialTab === "Playground" ||
-        initialTab === "DeepSeekSearch",
-    );
-  const [blueprintSubTab, setBlueprintSubTab] = useState<string>(() => {
-    if (initialTab === "Playground") return "Playground";
-    if (initialTab === "DeepSeekSearch") return "DeepSeekSearch";
-    return "List";
-  });
+  // Blueprints is now a single direct link (no submenu). The setters are kept so
+  // other menu handlers can still reset this state; the values are no longer read.
+  const [, setShowBlueprintSubmenu] = useState<boolean>(false);
+  const [, setBlueprintSubTab] = useState<string>("List");
 
   const handleSidebarNavigation = (
   e: React.MouseEvent<HTMLDivElement>
   ) => {
     const target = e.target as HTMLElement;
+    const clickedMenuButton = target.closest(
+      ".side-menu-button, .submenu-button",
+    );
 
-    if (target.closest(".side-menu-button, .submenu-button")) {
+    if (clickedMenuButton) {
       dispatch(closePanel());
+      const opensSubmenu =
+        clickedMenuButton.classList.contains("side-menu-button") &&
+        Boolean(clickedMenuButton.closest("li.has-submenu"));
+      if (window.innerWidth <= 640 && !opensSubmenu) {
+        setIsSidebarOpen(false);
+      }
     }
   };
 
-  <Header onUpgradeClick={() => setTab("MyPlan")} connectTo={true} />;
+  <Header onUpgradeClick={goToMyPlan} connectTo={true} />;
 
   return (
     // <div className="login-container pitch-page flex-col d-flex">
@@ -3824,15 +3654,23 @@ try {
       {/* Sidebar */}
       {isSidebarOpen && (
         <aside
-          className={`bg-white border-r shadow-sm flex flex-col transition-all duration-300 h-full`}
+          className="main-page-sidebar bg-white border-r shadow-sm flex flex-col transition-all duration-300 h-full"
         >
           <div className="p-2 text-xl font-bold border-b">
             <div className="flex justify-between items-start">
-              <img
-                src={pitchLogo}
-                alt="Pitchcraft Logo"
-                style={{ height: "100px" }}
-              />
+              <a
+                href={`${window.location.pathname}#/main?tab=Dashboard${
+                  selectedClient ? `&clientId=${selectedClient}` : ""
+                }`}
+                target="_blank"
+                title="Open Dashboard in a new tab"
+              >
+                <img
+                  src={pitchLogo}
+                  alt="Pitchcraft Logo"
+                  style={{ height: "100px", cursor: "pointer" }}
+                />
+              </a>
               <button
                 onClick={() => setIsSidebarOpen(!isSidebarOpen)}
                 className="w-[40px] h-[40px] flex items-center justify-center rounded-md bg-gray-200 hover:bg-gray-300 mt-[10px]"
@@ -3844,7 +3682,7 @@ try {
               </button>
             </div>
           </div>
-          <div className="overflow-y-auto h-full">
+          <div className="overflow-y-auto flex-1 min-h-0 sidebar-scroll">
             <nav className="flex-1 py-4 space-y-2">
               {/* Side Menu */}
               <div className="side-menu" onClick={handleSidebarNavigation}>
@@ -3885,125 +3723,6 @@ try {
                         </span>
                         <span className="menu-text">Dashboard</span>
                       </button>
-                    </li>
-
-                    <li
-                      className={`${
-                        tab === "TestTemplate" ||
-                        tab === "Playground" ||
-                        tab === "DeepSeekSearch"
-                          ? "active"
-                          : ""
-                      } ${
-                        showBlueprintSubmenu
-                          ? "has-submenu submenu-open"
-                          : "has-submenu"
-                      }`}
-                    >
-                      <button
-                        onClick={() => {
-                          if (tab !== "TestTemplate") {
-                            setTab("TestTemplate");
-                            setShowBlueprintSubmenu(true);
-                            setShowMailSubmenu(false);
-                            setShowContactsSubmenu(false);
-                            setShowSettingsSubmenu(false);
-                            navigate("/main?tab=TestTemplate");
-                          } else {
-                            setShowBlueprintSubmenu((prev: boolean) => !prev);
-                          }
-                        }}
-                        className="side-menu-button"
-                        title="Create and manage email blueprints"
-                      >
-                        <span className="menu-icon">
-                          <FontAwesomeIcon
-                            icon={faFileAlt}
-                            className="text-[#333333] text-lg"
-                          />
-                        </span>
-                        <span className="menu-text">Blueprints</span>
-                        <span className="submenu-arrow">
-                          <FontAwesomeIcon
-                            icon={faAngleRight}
-                            className="text-[#333333] text-lg"
-                          />
-                        </span>
-                      </button>
-
-                      {/* Submenu items */}
-                      {showBlueprintSubmenu && (
-                        <ul className="submenu">
-                          {/* Normal Blueprint list */}
-                          <li
-                            className={
-                              blueprintSubTab === "List" ? "active" : ""
-                            }
-                          >
-                            <button
-                              onClick={() => {
-                                setBlueprintSubTab("List");
-                                setTab("TestTemplate");
-
-                                // FIX: Delay writing to session to avoid breaking navigation
-                                setTimeout(() => {
-                                  sessionStorage.setItem(
-                                    "campaign_activeTab",
-                                    "build",
-                                  );
-                                }, 0);
-
-                                navigate("/main?tab=TestTemplate");
-                              }}
-                              className="submenu-button"
-                            >
-                              Blueprints
-                            </button>
-                          </li>
-
-                          {/* ADMIN only Playground */}
-                          {userRole === "ADMIN" && (
-                            <>
-                              <li
-                                className={
-                                  blueprintSubTab === "Playground"
-                                    ? "active"
-                                    : ""
-                                }
-                              >
-                                {/* <button
-                                  onClick={() => {
-                                    setBlueprintSubTab("Playground");
-                                    setTab("Playground");
-                                    navigate("/main?tab=Playground");
-                                  }}
-                                  className="submenu-button"
-                                >
-                                  Playground
-                                </button> */}
-                              </li>
-                              <li
-                                className={
-                                  blueprintSubTab === "DeepSeekSearch"
-                                    ? "active"
-                                    : ""
-                                }
-                              >
-                                <button
-                                  onClick={() => {
-                                    setBlueprintSubTab("DeepSeekSearch");
-                                    setTab("DeepSeekSearch");
-                                    navigate("/main?tab=DeepSeekSearch");
-                                  }}
-                                  className="submenu-button"
-                                >
-                                  DeepSeek Search
-                                </button>
-                              </li>
-                            </>
-                          )}
-                        </ul>
-                      )}
                     </li>
 
                     <li
@@ -4054,7 +3773,7 @@ try {
                                 setContactsSubTab("List");
                                 setTab("DataCampaigns");
                                 setShowMailSubmenu(false);
-                                navigate("/main?tab=DataCampaigns&subtab=List");
+                                navigate(`/main?tab=DataCampaigns&subtab=List&t=${Date.now()}`);
                               }}
                               className="submenu-button"
                             >
@@ -4118,7 +3837,37 @@ try {
                       )}
                     </li>
 
-                    <li className={tab === "Campaigns" ? "active" : ""}>
+                    <li className={`mobile-menu-hidden ${tab === "TestTemplate" ? "active" : ""}`}>
+                      <button
+                        onClick={() => {
+                          setBlueprintSubTab("List");
+                          setTab("TestTemplate");
+                          setShowBlueprintSubmenu(false);
+                          setShowMailSubmenu(false);
+                          setShowContactsSubmenu(false);
+                          setShowSettingsSubmenu(false);
+
+                          // FIX: Delay writing to session to avoid breaking navigation
+                          setTimeout(() => {
+                            sessionStorage.setItem("campaign_activeTab", "build");
+                          }, 0);
+
+                          navigate("/main?tab=TestTemplate");
+                        }}
+                        className="side-menu-button"
+                        title="Create and manage email blueprints"
+                      >
+                        <span className="menu-icon">
+                          <FontAwesomeIcon
+                            icon={faFileAlt}
+                            className="text-[#333333] text-lg"
+                          />
+                        </span>
+                        <span className="menu-text">Blueprints</span>
+                      </button>
+                    </li>
+
+                    <li className={`mobile-menu-hidden ${tab === "Campaigns" ? "active" : ""}`}>
                       <button
                         onClick={() => {
                           setTab("Campaigns");
@@ -4139,14 +3888,13 @@ try {
                         <span className="menu-text">Campaigns</span>
                       </button>
                     </li>
-                    <li className={tab === "Output" ? "active" : ""}>
+                    <li className={`mobile-menu-hidden ${tab === "Output" ? "active" : ""}`}>
                       <button
                         onClick={() => {
                           setTab("Output");
                           setShowMailSubmenu(false);
                           setShowContactsSubmenu(false);
                           setShowSettingsSubmenu(false);
-                          navigate("/main?tab=Output");
                           navigate("/main?tab=Output");
                         }}
                         className="side-menu-button"
@@ -4197,19 +3945,33 @@ try {
                       </button>
                       {showMailSubmenu && (
                         <ul className="submenu">
-                          <li
-                            className={
-                              mailSubTab === "Inbox" ? "active" : ""
-                            }
-                          >
+                          <li className={tab === "Mail" && mailSubTab === "Inbox" ? "active" : ""}>
                             <button
                               onClick={() => {
                                 setMailSubTab("Inbox");
                                 setTab("Mail");
+                                navigate("/main?tab=Mail&mailSubTab=Inbox");
                               }}
                               className="submenu-button"
+                              style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}
                             >
-                              Inbox
+                              <span>Inbox</span>
+                              {inboxUnreadCount > 0 && (
+                                <span
+                                  style={{
+                                    backgroundColor: '#3f9f42',
+                                    color: 'white',
+                                    borderRadius: '10px',
+                                    padding: '2px 8px',
+                                    fontSize: '12px',
+                                    fontWeight: 'bold',
+                                    minWidth: '20px',
+                                    textAlign: 'center'
+                                  }}
+                                >
+                                  {inboxUnreadCount}
+                                </span>
+                              )}
                             </button>
                           </li>
                           <li
@@ -4262,7 +4024,7 @@ try {
                     </li>
 
                     <li
-                      className={`${tab === "Settings" ? "active" : ""} ${
+                      className={`${tab === "Settings" || tab === "Profile" ? "active" : ""} ${
                         showSettingsSubmenu
                           ? "has-submenu submenu-open"
                           : "has-submenu"
@@ -4270,7 +4032,7 @@ try {
                     >
                       <button
                         onClick={() => {
-                          if (tab !== "Settings") {
+                          if (tab !== "Settings" && tab !== "Profile") {
                             setTab("Settings");
                             setShowSettingsSubmenu(true);
                             setShowMailSubmenu(false);
@@ -4280,7 +4042,7 @@ try {
                           }
                         }}
                         className="side-menu-button"
-                        title="Application settings and tracking"
+                        title="Application settings"
                       >
                         <span className="menu-icon">
                           <FontAwesomeIcon
@@ -4298,71 +4060,128 @@ try {
                       </button>
                       {showSettingsSubmenu && (
                         <ul className="submenu">
+                          <li className={tab === "Profile" ? "active" : ""}>
+                            <button
+                              onClick={() => {
+                                setTab("Profile");
+                                setShowMailSubmenu(false);
+                                setShowContactsSubmenu(false);
+                              }}
+                              className="submenu-button"
+                            >
+                              Profile
+                            </button>
+                          </li>
                           <li
                             className={
-                              settingsSubTab === "Tracking" ? "active" : ""
+                              tab === "Settings" && settingsSubTab === "General"
+                                ? "active"
+                                : ""
                             }
                           >
                             <button
                               onClick={() => {
-                                setSettingsSubTab("Tracking");
+                                setSettingsSubTab("General");
                                 setTab("Settings");
                               }}
                               className="submenu-button"
                             >
-                              Tracking
+                              General
                             </button>
                           </li>
+                          {/* Instruction set, AI models and Security are tabs
+                              inside this one admin page. */}
+                          {userRole === "ADMIN" && (
+                            <li
+                              className={
+                                tab === "Settings" &&
+                                settingsSubTab === "Admin"
+                                  ? "active"
+                                  : ""
+                              }
+                            >
+                              <button
+                                onClick={() => {
+                                  setSettingsSubTab("Admin");
+                                  setTab("Settings");
+                                }}
+                                className="submenu-button"
+                              >
+                                Admin
+                              </button>
+                            </li>
+                          )}
                         </ul>
                       )}
                     </li>
+
+                    {/* Chat is the Serviceji hub inbox embedded in an iframe.
+                        It is a support console rather than a customer-facing
+                        screen, so only admins see the entry. */}
+                    {userRole === "ADMIN" && (
+                      <li className={tab === "Chat" ? "active" : ""}>
+                        <button
+                          onClick={() => {
+                            setTab("Chat");
+                            setShowMailSubmenu(false);
+                            setShowContactsSubmenu(false);
+                            setShowSettingsSubmenu(false);
+                          }}
+                          className="side-menu-button"
+                          title="Live chat support inbox"
+                        >
+                          <span className="menu-icon">
+                            <FontAwesomeIcon
+                              icon={faComments}
+                              className=" text-[#333333] text-lg"
+                            />
+                          </span>
+                          <span className="menu-text">Chat</span>
+                        </button>
+                      </li>
+                    )}
                   </ul>
                 </div>
               </div>
             </nav>
-            {/* Rest of Output component content */}
-              <div className="pb-2 d-flex align-center justify-end p-4 w-[100%] border-t-[3px] border-t-[#eeeeee]">
-                <div className="form-group w-[100%]">
-                 
-                  <span className="pos-relative full-width flex flex-col">
-
-
-                    <div
-                      ref={popupRef}
-                      className="absolute left-0 top-full mt-2 bg-white border border-gray-300 rounded-md shadow-lg p-3 w-50"
-                    >
-                      <h4 className="font-semibold mb-2 text-sm text-gray-800">
-                        Need support?
-                      </h4>
-                      <div className="text-sm text-gray-700 space-y-1">
-                        <p>
-                          <strong>London:</strong> +44 (0) 207 660 4243
-                        </p>
-                        <p>
-                          <strong>New York:</strong> +1 (0) 315 400 2402
-                        </p>
-                        <p>
-                          <a
-                            href="mailto:support@pitchkraft.co"
-                            className="text-blue-600 hover:underline"
-                          >
-                            support@pitchkraft.ai
-                          </a>
-                        </p>
-                      </div>
-                    </div>
-                  </span>
-                </div>
-              </div>
-            
           </div>
+
+          {/* Support details — pinned to the bottom-left of the menu.
+              Hidden while any submenu is expanded so the menu never needs to
+              scroll. Extra bottom padding keeps the email line clear of the
+              fixed Live Chat widget in the bottom-left corner. */}
+          {!showContactsSubmenu && !showMailSubmenu && !showSettingsSubmenu && (
+            <div className="mt-auto border-t border-gray-200 px-4 pt-4 pb-24">
+              <h4 className="text-[13px] font-semibold text-gray-800 mb-2">
+                Need support?
+              </h4>
+              <div className="text-[12px] text-gray-600 space-y-1">
+                <p>
+                  <span className="font-medium text-gray-700">London:</span>{" "}
+                  +44 (0) 207 660 4243
+                </p>
+                <p>
+                  <span className="font-medium text-gray-700">New York:</span>{" "}
+                  +1 (0) 315 400 2402
+                </p>
+                <p>
+                  <a
+                    href="mailto:support@pitchkraft.co"
+                    className="text-[#3f9f42] hover:underline break-all"
+                  >
+                    support@pitchkraft.co
+                  </a>
+                </p>
+              </div>
+            </div>
+          )}
         </aside>
       )}
 
       {/* Content Area */}
-      <div className="flex flex-col flex-1 h-full w-[calc(100%-270px)]">
+      <div className="flex flex-col flex-1 min-w-0 h-full w-[calc(100%-270px)] max-sm:w-full">
         {/* Header */}
-        <header className="bg-white shadow-sm border-b p-2 px-4 flex justify-between items-center min-h-[77px]">
+        <header className="main-page-header bg-white shadow-sm border-b p-2 px-4 flex justify-between items-center min-h-[77px]">
           {!isSidebarOpen && (
             <button
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
@@ -4380,16 +4199,22 @@ try {
             handleClientChange={handleClientChange}
             clientNames={clientNames}
             userRole={userRole}
-            onUpgradeClick={() => setTab("MyPlan")}
+            onUpgradeClick={goToMyPlan}
           />
         </header>
 
         {/* Inner Main Content */}
-        <main className="flex-1 overflow-y-auto h-[calc(100%-87px)] p-[20px] bg-[#eeeeee]">
+        <main className={`flex-1 overflow-y-auto h-[calc(100%-87px)] ${
+          tab === "Dashboard" || tab === "MyPlan"
+            ? "bg-white"
+            : tab === "TestTemplate" || tab === "DataCampaigns" || tab === "Campaigns" || tab === "Settings" || tab === "Profile" || tab === "Mail" || tab === "Chat"
+              ? "bg-[#fafbfc]"
+              : "bg-[#eeeeee]"
+        } ${tab === "Dashboard" || tab === "MyPlan" || tab === "TestTemplate" || tab === "DataCampaigns" || tab === "Campaigns" || tab === "Settings" || tab === "Profile" || tab === "Output" || tab === "Mail" || tab === "Chat" ? "p-0" : "p-[20px]"}`}>
           <div
             className={`
                rounded-md
-              ${!isContactDetailPage && tab !== "Dashboard" ? "bg-white p-4 shadow-md min-h-[100%]" : ""}
+              ${!isContactDetailPage && tab !== "Dashboard" && tab !== "MyPlan" && tab !== "TestTemplate" && tab !== "DataCampaigns" && tab !== "Campaigns" && tab !== "Settings" && tab !== "Profile" && tab !== "Output" && tab !== "Mail" && tab !== "Chat" ? "bg-white p-4 shadow-md min-h-[100%]" : ""}
             `}
           >
             {/* Main Content Area */}
@@ -4400,7 +4225,7 @@ try {
 
             {shouldRenderTab("Dashboard") && (
               <div className="tab-content preserved-tab-panel" style={getTabPanelStyle(tab === "Dashboard")}>
-                <Dashboard />
+                <Dashboard firstName={firstName ?? undefined} clientId={effectiveUserId ?? undefined} unreadEmailCount={inboxUnreadCount} />
               </div>
             )}
 
@@ -4423,6 +4248,10 @@ try {
                     initialTab={contactsSubTab}
                     onTabChange={setContactsSubTab}
                     onAddContactClick={() => setShowDataFileUpload(true)}
+                    // Reaches the validate panel, which offers the system-brief
+                    // and system-preset checkboxes to an admin only. Without it
+                    // userRole is undefined and every account looks like a user.
+                    userRole={userRole}
                   />
                 </div>
 
@@ -4435,7 +4264,6 @@ try {
                       selectedClient={selectedClient}
                       onDataProcessed={(data) => {
                         handleExcelDataProcessed(data);
-                        setShowDataFileUpload(false);
                       }}
                       isProcessing={isProcessing}
                       onBack={() => setShowDataFileUpload(false)}
@@ -4445,7 +4273,9 @@ try {
                 <div
                   className="preserved-tab-panel"
                   style={getTabPanelStyle(
-                    tab === "DataCampaigns" && contactsSubTab === "CustomFields"
+                    tab === "DataCampaigns" &&
+                    contactsSubTab === "CustomFields" &&
+                    !showDataFileUpload
                   )}
                 >
                   <CustomFieldSettings
@@ -4539,6 +4369,7 @@ try {
                   isSoundEnabled={isSoundEnabled}
                   setIsSoundEnabled={setIsSoundEnabled}
                   clearUsage={clearUsage}
+                  isFetchingContacts={isFetchingContacts}
                 />
               </div>
             )}
@@ -4580,6 +4411,9 @@ try {
                   zohoClient={zohoClient}
                   initialTab={mailSubTab}
                   onTabChange={setMailSubTab}
+                  inboxSubTab={inboxSubTab}
+                  onInboxSubTabChange={setInboxSubTab}
+                  onSelectedInboxUnreadCountsChange={handleSelectedInboxUnreadCountsChange}
                 />
               </div>
             )}
@@ -4624,12 +4458,27 @@ try {
             )}
             {shouldRenderTab("Settings") && (
               <div className="preserved-tab-panel" style={getTabPanelStyle(tab === "Settings")}>
-                <Tracking selectedClient={selectedClient} />
+                {settingsSubTab === "Admin" && userRole === "ADMIN" ? (
+                  <AdminSettings selectedClient={(effectiveUserId ?? "").toString()} />
+                ) : (
+                  <Settings selectedClient={(effectiveUserId ?? "").toString()} isAdmin={userRole === "ADMIN"} />
+                )}
+              </div>
+            )}
+            {shouldRenderTab("Chat") && userRole === "ADMIN" && (
+              <div className="preserved-tab-panel" style={getTabPanelStyle(tab === "Chat")}>
+                <ChatSupport />
+              </div>
+            )}
+
+            {shouldRenderTab("Profile") && (
+              <div className="preserved-tab-panel" style={getTabPanelStyle(tab === "Profile")}>
+                <Profile selectedClient={selectedClient} />
               </div>
             )}
             {shouldRenderTab("MyPlan") && (
               <div className="preserved-tab-panel" style={getTabPanelStyle(tab === "MyPlan")}>
-                <Myplan />
+                <Myplan selectedClient={effectiveUserId?.toString() || null} />
               </div>
             )}
               </>
@@ -4642,23 +4491,28 @@ try {
         onClose={appModal.hideModal}
         {...appModal.config}
       />
-      {(isFetchingContacts || isLoadingClientSettings) && (
-        <LoadingSpinner
-          message={
-            isFetchingContacts
-              ? "Loading contacts..."
-              : isLoadingClientSettings
-              ? "Loading blueprint..."
-              : "Loading client settings..."
-          }
-        />
+      {isLoadingClientSettings && (
+        <LoadingSpinner message="Loading blueprint..." />
       )}
       <CreditCheckModal
-        isOpen={showCreditModal}
-        onClose={closeCreditModal}
-        onSkip={handleSkipModal}
+        isOpen={showCreditModal || forceShowCreditModal}
+        onClose={() => {
+          setForceShowCreditModal(false);
+          closeCreditModal();
+        }}
+        onSkip={() => {
+          setForceShowCreditModal(false);
+          handleSkipModal();
+        }}
         credits={credits}
-        setTab={setTab}
+        setTab={(nextTab) => {
+          if (nextTab === "MyPlan") {
+            goToMyPlan();
+            return;
+          }
+
+          setTab(nextTab);
+        }}
       />
     </div>
   );

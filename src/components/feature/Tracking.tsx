@@ -1,351 +1,287 @@
 import React, { useState, useEffect } from 'react';
 import API_BASE_URL from '../../config';
-import './ContactList.css';
+import { Link2Off, Mail, RotateCcw } from 'lucide-react';
+import {
+  bannerClass,
+  cardClass,
+  hintClass,
+  sectionClass,
+} from '../common/settingsStyles';
 
 interface TrackingProps {
   selectedClient?: string;
 }
 
+type Banner = { type: 'success' | 'error'; text: string } | null;
+
+const badgeClass = (state: 'enabled' | 'disabled' | 'busy') => {
+  const base =
+    'rounded-full border px-2.5 py-0.5 text-[13px] font-semibold';
+  if (state === 'enabled')
+    return `${base} border-[#e2f1e3] bg-[#f1f8f2] text-[#2d7a30]`;
+  if (state === 'busy')
+    return `${base} border-[#e8eaee] bg-[#f4f5f7] text-[#6b7280]`;
+  return `${base} border-[#e8eaee] bg-[#f4f5f7] text-[#6b7280]`;
+};
+
+interface ToggleRowProps {
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  checked: boolean;
+  busy: boolean;
+  disabled: boolean;
+  statusText: string;
+  onToggle: () => void;
+}
+
+const ToggleRow: React.FC<ToggleRowProps> = ({
+  icon,
+  title,
+  description,
+  checked,
+  busy,
+  disabled,
+  statusText,
+  onToggle,
+}) => (
+  <div className="flex items-start justify-between gap-6">
+    <div className="flex min-w-0 items-start gap-3.5">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[#e2f1e3] bg-[#f1f8f2] text-[#3f9f42]">
+        {icon}
+      </span>
+      <div className="min-w-0">
+        <div className="text-sm font-semibold text-[#0b1220]">{title}</div>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-[#6b7280]">
+          {description}
+        </p>
+      </div>
+    </div>
+
+    <div className="flex shrink-0 items-center gap-3.5">
+      <span className={badgeClass(busy ? 'busy' : checked ? 'enabled' : 'disabled')}>
+        {statusText}
+      </span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={`Toggle ${title.toLowerCase()}`}
+        onClick={onToggle}
+        disabled={disabled}
+        className={`relative h-6 w-11 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+          checked
+            ? 'border-[#3f9f42] bg-[#3f9f42]'
+            : 'border-[#d1d5db] bg-[#e5e7eb]'
+        }`}
+      >
+        <span
+          className={`absolute top-[3px] h-4 w-4 rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.18)] transition-all ${
+            checked ? 'left-[22px]' : 'left-[3px]'
+          }`}
+        />
+      </button>
+    </div>
+  </div>
+);
+
 const Tracking: React.FC<TrackingProps> = ({ selectedClient }) => {
   const [isTracking, setIsTracking] = useState(false);
+  const [isRfcUnsubscribeAllowed, setIsRfcUnsubscribeAllowed] = useState(false);
+  const [isBounceBack, setIsBounceBack] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [showSuccessToast, setShowSuccessToast] = useState(false);
-  const [showErrorToast, setShowErrorToast] = useState(false);
-  const [toastMessage, setToastMessage] = useState('');
+  const [bounceBackLoading, setBounceBackLoading] = useState(false);
+  const [rfcLoading, setRfcLoading] = useState(false);
+  const [banner, setBanner] = useState<Banner>(null);
 
-  // Get effective client ID
   const getClientId = () => {
-    if (selectedClient && selectedClient !== '') {
-      return selectedClient;
-    }
-    return sessionStorage.getItem('clientId') || '6'; // fallback to 6
+    if (selectedClient && selectedClient !== '') return selectedClient;
+    return sessionStorage.getItem('clientId') || '6';
   };
 
-  // Toast animation CSS
-  const toastAnimation = `
-    @keyframes toastProgress {
-      from { width: 100%; }
-      to { width: 0%; }
-    }
-  `;
-
-  // Fetch current tracking status on component mount
   useEffect(() => {
     const fetchTrackingStatus = async () => {
-      const clientId = getClientId();
       setLoading(true);
-      
       try {
         const response = await fetch(
-          `${API_BASE_URL}/api/Crm/tracking-by-id?clientId=${clientId}`,
-          {
-            method: 'GET',
-            headers: {
-              'accept': '*/*',
-            }
-          }
+          `${API_BASE_URL}/api/Crm/tracking-by-id?clientId=${getClientId()}`,
+          { method: 'GET', headers: { accept: '*/*' } }
         );
-
         if (response.ok) {
           const data = await response.json();
           setIsTracking(data.isTracking || false);
+          const bounceBack = data.bounceBack;
+          setIsBounceBack(
+            bounceBack === true ||
+            bounceBack === 1 ||
+            (typeof bounceBack === 'string' && bounceBack.toLowerCase() === 'true')
+          );
         } else {
-          console.error('Failed to fetch tracking status:', response.status);
-          setToastMessage('Failed to load tracking status');
-          setShowErrorToast(true);
-          setTimeout(() => setShowErrorToast(false), 6000);
+          setBanner({ type: 'error', text: 'Failed to load tracking status.' });
         }
-      } catch (err) {
-        console.error('Error fetching tracking status:', err);
-        setToastMessage('Failed to load tracking status');
-        setShowErrorToast(true);
-        setTimeout(() => setShowErrorToast(false), 6000);
+      } catch {
+        setBanner({ type: 'error', text: 'Failed to load tracking status.' });
       } finally {
         setLoading(false);
       }
     };
+    const fetchRfcStatus = async () => {
+      setRfcLoading(true);
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/Crm/rfc-unsubscribe-by-id?clientId=${getClientId()}`,
+          { method: 'GET', headers: { accept: '*/*' } }
+        );
+        if (!response.ok) throw new Error('Failed to load RFC setting');
+        const data = await response.json();
+        setIsRfcUnsubscribeAllowed(data.isRfcUnsubscribeAllowed === true);
+      } catch {
+        setBanner({ type: 'error', text: 'Failed to load RFC unsubscribe setting.' });
+      } finally {
+        setRfcLoading(false);
+      }
+    };
 
     fetchTrackingStatus();
-  }, [selectedClient]);
+    fetchRfcStatus();
+  }, [selectedClient]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggleTracking = async () => {
     setLoading(true);
-
-    const clientId = getClientId();
-    const newTrackingState = !isTracking;
-
+    setBanner(null);
+    const newState = !isTracking;
     try {
       const response = await fetch(
-        `${API_BASE_URL}/api/Crm/updatetracking?clientId=${clientId}&IsTracking=${newTrackingState}`,
-        {
-          method: 'POST',
-          headers: {
-            'accept': '*/*',
-          },
-          body: ''
-        }
+        `${API_BASE_URL}/api/Crm/updatetracking?clientId=${getClientId()}&IsTracking=${newState}`,
+        { method: 'POST', headers: { accept: '*/*' } }
       );
-
       if (response.ok) {
-        setIsTracking(newTrackingState);
-        setToastMessage(`Email tracking ${newTrackingState ? 'enabled' : 'disabled'} successfully!`);
-        setShowSuccessToast(true);
-        setTimeout(() => setShowSuccessToast(false), 6000);
+        setIsTracking(newState);
+        setBanner({
+          type: 'success',
+          text: `Email tracking ${newState ? 'enabled' : 'disabled'} successfully.`,
+        });
       } else {
         throw new Error(`HTTP error! status: ${response.status}`);
       }
-    } catch (err) {
-      setToastMessage('Failed to update tracking settings. Please try again.');
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 6000);
-      console.error('Error updating tracking:', err);
+    } catch {
+      setBanner({
+        type: 'error',
+        text: 'Could not update tracking settings. Please try again.',
+      });
     } finally {
       setLoading(false);
     }
   };
 
+  const handleToggleRfcUnsubscribe = async () => {
+    setRfcLoading(true);
+    setBanner(null);
+    const nextValue = !isRfcUnsubscribeAllowed;
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/Crm/update-rfc-unsubscribe?clientId=${getClientId()}&isRfcUnsubscribeAllowed=${nextValue}`,
+        { method: 'POST', headers: { accept: '*/*' } }
+      );
+      if (!response.ok) throw new Error('Failed to save RFC setting');
+
+      setIsRfcUnsubscribeAllowed(nextValue);
+      setBanner({
+        type: 'success',
+        text: `RFC one-click unsubscribe ${nextValue ? 'enabled' : 'disabled'} successfully.`,
+      });
+    } catch {
+      setBanner({ type: 'error', text: 'Could not update the RFC unsubscribe setting.' });
+    } finally {
+      setRfcLoading(false);
+    }
+  };
+
+  const handleToggleBounceBack = async () => {
+    setBounceBackLoading(true);
+    setBanner(null);
+    const newState = !isBounceBack;
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/Crm/updatebounceback?clientId=${getClientId()}&bounceBack=${newState}`,
+        { method: 'POST', headers: { accept: '*/*' } }
+      );
+      if (response.ok) {
+        setIsBounceBack(newState);
+        setBanner({
+          type: 'success',
+          text: `Bounceback deletion ${newState ? 'enabled' : 'disabled'} successfully.`,
+        });
+      } else {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+    } catch {
+      setBanner({
+        type: 'error',
+        text: 'Could not update the bounceback setting. Please try again.',
+      });
+    } finally {
+      setBounceBackLoading(false);
+    }
+  };
+
   return (
-    <div className="data-campaigns-container">
-      <style>{toastAnimation}</style>
+    <div className="max-w-4xl">
+      {banner && <div className={bannerClass(banner.type)}>{banner.text}</div>}
 
-      <div className="section-wrapper" style={{ paddingTop: 0 }}>
-        <h2 className="section-title" style={{ marginTop: 0 }}>
-          Tracking settings
-        </h2>
-        <p style={{ marginBottom: 16, color: "#555" }}>
-          Enable or disable email tracking for client campaigns.
-        </p>
+      <div className={sectionClass}>
+        <div className={cardClass}>
+          <ToggleRow
+            icon={<Mail className="h-5 w-5" />}
+            title="Email tracking"
+            description="Track opens and clicks for emails sent to contacts."
+            checked={isTracking}
+            busy={loading}
+            disabled={loading}
+            statusText={loading ? 'Updating…' : isTracking ? 'Enabled' : 'Disabled'}
+            onToggle={handleToggleTracking}
+          />
 
-        <div
-          style={{
-            background: "#fff",
-            border: "1px solid #ddd",
-            borderRadius: 8,
-            padding: 16,
-            maxWidth: 620,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 16,
-              paddingBottom: 12,
-              borderBottom: "1px solid #eee",
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: 600, color: "#333" }}>Email tracking</div>
-              <div style={{ fontSize: 13, color: "#666" }}>
-                Track opens and clicks for campaign emails.
-              </div>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <span
-                style={{
-                  fontSize: 14,
-                  fontWeight: 600,
-                  color: loading ? "#666" : isTracking ? "#2f6f3e" : "#6b7280",
-                }}
-              >
-                {loading
-                  ? "Loading..."
-                  : isTracking
-                    ? "Enabled"
-                    : "Disabled"}
-              </span>
-              <button
-                onClick={handleToggleTracking}
-                disabled={loading}
-                style={{
-                  position: "relative",
-                  width: 44,
-                  height: 24,
-                  borderRadius: 999,
-                  border: "1px solid #d1d5db",
-                  background: isTracking ? "#3f9f42" : "#e5e7eb",
-                  cursor: loading ? "not-allowed" : "pointer",
-                  transition: "background 0.2s ease",
-                }}
-                aria-label="Toggle email tracking"
-              >
-                <span
-                  style={{
-                    position: "absolute",
-                    top: 3,
-                    left: isTracking ? 22 : 3,
-                    width: 16,
-                    height: 16,
-                    borderRadius: "50%",
-                    background: "#fff",
-                    boxShadow: "0 1px 2px rgba(0,0,0,0.2)",
-                    transition: "left 0.2s ease",
-                  }}
-                />
-              </button>
-            </div>
-          </div>
+          <div className="my-5 border-t border-[#e8eaee]" />
 
-          {loading && (
-            <div style={{ marginTop: 12, color: "#2563eb", fontSize: 13 }}>
-              Updating tracking settings...
-            </div>
-          )}
+          <ToggleRow
+            icon={<Link2Off className="h-5 w-5" />}
+            title="RFC one-click unsubscribe"
+            description="Include one-click unsubscribe headers in outgoing emails."
+            checked={isRfcUnsubscribeAllowed}
+            busy={rfcLoading}
+            disabled={rfcLoading}
+            statusText={rfcLoading ? 'Loading...' : isRfcUnsubscribeAllowed ? 'Enabled' : 'Disabled'}
+            onToggle={handleToggleRfcUnsubscribe}
+          />
+
+          <div className="my-5 border-t border-[#e8eaee]" />
+
+          <ToggleRow
+            icon={<RotateCcw className="h-5 w-5" />}
+            title="Delete bounceback emails"
+            description="Remove bounce-back replies from the inbox automatically for this client."
+            checked={isBounceBack}
+            busy={loading || bounceBackLoading}
+            disabled={loading || bounceBackLoading}
+            statusText={
+              loading
+                ? 'Loading…'
+                : bounceBackLoading
+                ? 'Updating…'
+                : isBounceBack
+                ? 'Enabled'
+                : 'Disabled'
+            }
+            onToggle={handleToggleBounceBack}
+          />
+
+          <p className={hintClass}>
+            Changes take effect immediately for all future emails in all campaigns.
+          </p>
         </div>
       </div>
-
-      {/* Success Toast */}
-      {showSuccessToast && (
-        <div
-          style={{
-            position: "fixed",
-            bottom: 24,
-            left: "50%",
-            transform: "translateX(-50%)",
-            background: "#E6F4EF",        // soft pastel green
-            color: "#2F3A34",              // dark grey text (not black)
-            padding: "14px 22px",
-            borderRadius: 12,
-            display: "flex",
-            alignItems: "center",
-            gap: 16,
-            boxShadow: "0 6px 18px rgba(0,0,0,0.06)",
-            zIndex: 99999,
-            minWidth: 420,
-            fontSize: 16,
-            fontWeight: 500,
-            overflow: "hidden",
-          }}
-        >
-          {/* Timer Bar */}
-          <div
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              height: 4,
-              width: "100%",
-              background: "#1F9D74",  // darker green line like image
-              animation: "toastProgress 6s linear forwards",
-            }}
-          />
-
-          {/* Check Circle */}
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: "50%",
-              background: "#1F9D74",   // same green as timer
-              color: "#ffffff",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: 16,
-              fontWeight: 700,
-              flexShrink: 0,
-            }}
-          >
-            ✓
-          </div>
-
-          {/* Message */}
-          <div style={{ flex: 1 }}>
-            {toastMessage}
-          </div>
-
-          {/* Close Button */}
-          <div
-            onClick={() => setShowSuccessToast(false)}
-            style={{
-              cursor: "pointer",
-              fontSize: 30,
-              fontWeight: 500,
-              color: "#6B7280",   // soft gray like screenshot
-              lineHeight: 1,
-            }}
-          >
-            ×
-          </div>
-        </div>
-      )}
-
-      {/* Error Toast */}
-      {showErrorToast && (
-        <div
-          style={{
-            position: "fixed",
-            bottom: 24,
-            left: "50%",
-            transform: "translateX(-50%)",
-            background: "#FDECEC",        // pastel red background
-            color: "#2F3A34",              // dark soft red text
-            padding: "14px 22px",
-            borderRadius: 12,
-            display: "flex",
-            alignItems: "center",
-            gap: 16,
-            boxShadow: "0 6px 18px rgba(0,0,0,0.06)",
-            zIndex: 99999,
-            minWidth: 420,
-            fontSize: 16,
-            fontWeight: 500,
-            overflow: "hidden",
-          }}
-        >
-          {/* Timer Bar */}
-          <div
-            style={{
-              position: "absolute",
-              top: 0,
-              left: 0,
-              height: 4,
-              width: "100%",
-              background: "#DC2626",   // strong red timer
-              animation: "toastProgress 6s linear forwards",
-            }}
-          />
-
-          {/* Error Circle */}
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: "50%",
-              background: "#DC2626",   // same red as timer
-              color: "#ffffff",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: 16,
-              fontWeight: 700,
-              flexShrink: 0,
-            }}
-          >
-            !
-          </div>
-
-          {/* Message */}
-          <div style={{ flex: 1 }}>
-            {toastMessage}
-          </div>
-
-          {/* Close Button */}
-          <div
-            onClick={() => setShowErrorToast(false)}
-            style={{
-              cursor: "pointer",
-              fontSize: 30,
-              fontWeight: 500,
-              color: "#9CA3AF",  // same gray as success close
-              lineHeight: 1,
-            }}
-          >
-            ×
-          </div>
-        </div>
-      )}
     </div>
   );
 };

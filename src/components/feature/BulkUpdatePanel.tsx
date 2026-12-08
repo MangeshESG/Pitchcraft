@@ -3,6 +3,15 @@ import CommonSidePanel from '../common/CommonSidePanel';
 import ToastMessage from '../common/ToastMessage';
 import { useToast } from '../../hooks/useToast';
 import API_BASE_URL from '../../config';
+import {
+  VALIDATION_BULK_UPDATE_FIELDS,
+  validationBulkCheckFor,
+} from './validation/validationColumns';
+import {
+  acceptAllSuggestionsBulk,
+  verifyCheckScores,
+  type ValidationCheckType,
+} from '../../api/contactValidation';
 
 interface BulkUpdatePanelProps {
   isOpen: boolean;
@@ -20,7 +29,17 @@ interface ContactColumn {
   fieldId?: number; // For custom fields
   fieldType?: string; // Field type for custom fields
   options?: string[]; // Options for dropdown fields
+  /**
+   * Set on the four Audience Assurance entries, which are not contact columns
+   * at all: picking one means "set this check to 100 for the selected
+   * contacts", so it posts to the validation API rather than to the CRM's
+   * field update.
+   */
+  checkType?: ValidationCheckType;
 }
+
+/** The only value a validation check can be bulk updated to. */
+const VERIFIED_SCORE = '100';
 
 const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   isOpen,
@@ -34,11 +53,30 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   const [updateValue, setUpdateValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
+  /**
+   * Whether to write the check's pending corrections to the contacts as well
+   * as raising the score.
+   *
+   * Off by default, and deliberately so: a correction is a write to a customer
+   * record, and the per-contact popover exists because each one is worth
+   * reading. Ticking this says the reading has already happened at the level
+   * of the run — which is the honest description of what a user does after
+   * sampling a few rows of an enhancement run and finding it good.
+   */
+  const [acceptSuggestions, setAcceptSuggestions] = useState(false);
   
   const { toast, showSuccess, showError, hideToast } = useToast();
 
   // Get selected column details
   const selectedColumnData = columns.find(col => col.key === selectedColumn);
+  const hasContacts = selectedContactIds.length > 0;
+  /**
+   * An empty selection is never something the user can fix from in here, so the
+   * form stays closed for business rather than letting them pick a field and a
+   * value and only then refusing the update.
+   */
+  const canUpdate =
+    hasContacts && !!selectedColumn && !!updateValue.trim() && !isUpdating;
   const formatLabel = (text: string) => {
     return text
       // snake_case → space
@@ -60,9 +98,15 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
       // sentence case
       .replace(/^./, (str) => str.toUpperCase());
   };
-    // Reset value when column changes
+  // Reset value when column changes. A validation check has only one value it
+  // can be set to, so choosing one fills it in rather than asking for it.
   useEffect(() => {
-    setUpdateValue('');
+    setUpdateValue(validationBulkCheckFor(selectedColumn) ? VERIFIED_SCORE : '');
+    // Never carried across a change of field. It reads as a tick against the
+    // check that is on screen, so leaving it set while the user moves from
+    // Data Enhancement to Email Validity would apply corrections they never
+    // looked at.
+    setAcceptSuggestions(false);
   }, [selectedColumn]);
 
   // Fetch contact columns when panel opens
@@ -122,11 +166,34 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
           })
           .sort((a: any, b: any) => a.label.localeCompare(b.label));
 
+        /**
+         * The four Audience Assurance checks, offered beside the contact's own
+         * fields.
+         *
+         * They sit in their own group at the end because they are a different
+         * kind of thing: the fields above take any value the user types, these
+         * take one action. Keeping them here rather than in a second panel is
+         * what the user already reaches for — the contacts are selected, the
+         * panel is open, and "these fifty are fine" is the same gesture as any
+         * other bulk edit.
+         */
+        const validationColumns: ContactColumn[] = VALIDATION_BULK_UPDATE_FIELDS.map(
+          (field) => ({
+            key: field.key,
+            label: field.label,
+            isCustomField: false,
+            fieldType: 'validation',
+            checkType: field.checkType,
+          })
+        );
+
         // Combine with separator
         const formattedColumns: ContactColumn[] = [
           ...systemColumns,
           ...(customColumns.length > 0 ? [{ key: 'separator', label: '--- Custom Fields ---', isCustomField: false, disabled: true }] : []),
-          ...customColumns
+          ...customColumns,
+          { key: 'validation-separator', label: '--- Validation checks ---', isCustomField: false, disabled: true },
+          ...validationColumns
         ];
         
         setColumns(formattedColumns);
@@ -140,13 +207,13 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   };
 
   const handleBulkUpdate = async () => {
-    if (!selectedColumn || !updateValue.trim()) {
-      showError('Please select a column and enter a value');
+    if (!hasContacts) {
+      showError('No contacts selected');
       return;
     }
 
-    if (selectedContactIds.length === 0) {
-      showError('No contacts selected');
+    if (!selectedColumn || !updateValue.trim()) {
+      showError('Please select a column and enter a value');
       return;
     }
 
@@ -159,6 +226,56 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
 
     setIsUpdating(true);
     try {
+      /**
+       * A validation check is not a contact column, so it does not go through
+       * the CRM's field update at all.
+       *
+       * It writes one score and a note saying a person put it there, which is
+       * a decision about a check rather than a value on a record — and the
+       * contact's three other checks keep whatever they found, because someone
+       * overruling an Employment Match verdict has not thereby confirmed the
+       * email address.
+       */
+      if (selectedColumnData.checkType) {
+        const contactIds = selectedContactIds.map((id) => parseInt(id));
+
+        /**
+         * The corrections go first, then the score.
+         *
+         * In that order the score is the last word on a contact whose data has
+         * already been fixed. The other way round, a failure halfway would
+         * leave rows reading 100 with the corrections they were scored for
+         * still sitting unapplied.
+         */
+        const acceptMessage = acceptSuggestions
+          ? (
+              await acceptAllSuggestionsBulk(
+                clientId,
+                contactIds,
+                selectedColumnData.checkType
+              )
+            ).message
+          : null;
+
+        const message = await verifyCheckScores(
+          clientId,
+          contactIds,
+          selectedColumnData.checkType
+        );
+
+        showSuccess(acceptMessage ? `${acceptMessage} ${message}` : message);
+
+        if (onUpdateComplete) {
+          onUpdateComplete();
+        }
+
+        setSelectedColumn('');
+        setUpdateValue('');
+        setAcceptSuggestions(false);
+        onClose();
+        return;
+      }
+
       // Prepare the API payload
       const payload: any = {
         contactIds: selectedContactIds.map(id => parseInt(id)),
@@ -195,9 +312,12 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
       setSelectedColumn('');
       setUpdateValue('');
       onClose();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error updating contacts:', error);
-      showError('Failed to update contacts');
+      // The validation API refuses in prose — no contacts selected, unknown
+      // check — and that message is written for the user, so it is shown
+      // rather than replaced with a generic failure.
+      showError(error?.message || 'Failed to update contacts');
     } finally {
       setIsUpdating(false);
     }
@@ -225,6 +345,40 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
     const fieldType = selectedColumnData.fieldType;
 
     switch (fieldType) {
+      /**
+       * A check has one value worth setting in bulk, so there is nothing to
+       * type — the box says what the Update button will do instead of asking
+       * for a number.
+       *
+       * Deliberately not a free number field. A score means "a check found
+       * this", and letting someone write 73 into the column would put a
+       * verdict in the grid that nothing ever reached.
+       */
+      case 'validation':
+        return (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid #d5f0da",
+              background: "#f1f8f2",
+              color: "#2d7a30",
+              fontSize: 13,
+              lineHeight: 1.55,
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              ✓ Verified — set this score to 100
+            </div>
+            <div style={{ color: "#3f6b40" }}>
+              {selectedColumnData.label} is set to 100 for the selected
+              contact{selectedContactIds.length === 1 ? '' : 's'} and marked as
+              updated by hand, which the score says when you hover it. The other
+              checks are left as they are.
+            </div>
+          </div>
+        );
+
       case 'longtext':
         return (
           <textarea
@@ -381,15 +535,15 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
             </button>
             <button
               onClick={handleBulkUpdate}
-              disabled={!selectedColumn || !updateValue.trim() || isUpdating}
+              disabled={!canUpdate}
               className="button primary"
               style={{
                 padding: "10px 32px",
-                background: selectedColumn && updateValue.trim() && !isUpdating ? "#3f9f42" : "#ccc",
+                background: canUpdate ? "#3f9f42" : "#ccc",
                 color: "#fff",
                 border: "none",
                 borderRadius: "24px",
-                cursor: selectedColumn && updateValue.trim() && !isUpdating ? "pointer" : "not-allowed",
+                cursor: canUpdate ? "pointer" : "not-allowed",
                 fontSize: "14px",
                 fontWeight: "500",
               }}
@@ -400,8 +554,10 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
         }
       >
         <div style={{ marginBottom: 16 }}>
-          <p style={{ marginBottom: 16, color: '#666' }}>
-            Update {selectedContactIds.length} selected contact{selectedContactIds.length > 1 ? 's' : ''}
+          <p style={{ marginBottom: 16, color: hasContacts ? '#666' : '#b42318' }}>
+            {hasContacts
+              ? `Update ${selectedContactIds.length} selected contact${selectedContactIds.length > 1 ? 's' : ''}`
+              : 'No contacts selected. Close this panel, tick the contacts to update and open it again.'}
           </p>
         </div>
 
@@ -444,10 +600,60 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
         {/* Value Input */}
         <div style={{ marginBottom: 16 }}>
           <label style={{ display: "block", marginBottom: 4, fontWeight: 500 }}>
-            New value <span style={{ color: "red" }}>*</span>
+            {selectedColumnData?.checkType ? (
+              'What this will do'
+            ) : (
+              <>
+                New value <span style={{ color: "red" }}>*</span>
+              </>
+            )}
           </label>
           {renderValueInput()}
         </div>
+
+        {/*
+          Accepting the check's corrections for the whole selection.
+
+          Kept as an opt-in beside the score rather than folded into it,
+          because the two are different claims: raising a score says "I have
+          looked at these and they are fine", while this one says "write what
+          the run proposed into the records". A user who means only the first
+          must not have their contacts rewritten on the way past.
+        */}
+        {selectedColumnData?.checkType && (
+          <label
+            style={{
+              display: "flex",
+              gap: 10,
+              alignItems: "flex-start",
+              marginBottom: 16,
+              padding: "12px",
+              borderRadius: 8,
+              border: `1px solid ${acceptSuggestions ? "#9ed0a3" : "#e3e8e3"}`,
+              background: acceptSuggestions ? "#f1f8f2" : "#fafbfa",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={acceptSuggestions}
+              onChange={(e) => setAcceptSuggestions(e.target.checked)}
+              style={{ marginTop: 2, width: 16, height: 16, cursor: "pointer", accentColor: "#3f9f42" }}
+            />
+            <span style={{ fontSize: 13, lineHeight: 1.55, color: "#333" }}>
+              <span style={{ fontWeight: 600, display: "block", marginBottom: 2 }}>
+                Also accept every AI suggestion from this check
+              </span>
+              <span style={{ color: "#5c6b5c" }}>
+                Each pending correction {selectedColumnData.label} found is
+                written to the contact — the same as opening every row and
+                clicking Accept all. Corrections already accepted or dismissed
+                are left alone, and anything that no longer names a column this
+                check can write stays pending and is reported back.
+              </span>
+            </span>
+          </label>
+        )}
       </CommonSidePanel>
       
       {/* Toast Message - Outside the panel for proper z-index */}

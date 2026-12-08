@@ -1,5 +1,10 @@
+import * as userDates from "../../common/dateTimePreferences";
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { faAngleRight, faAngleLeft, faCircleRight, faCircleLeft } from "@fortawesome/free-solid-svg-icons";
+import BlueprintBuilderPanel from "./BlueprintBuilderPanel";
+import type { SignatureOption } from "./ElementsTab";
+import InstructionSetManager from "./InstructionSetManager";
+import { categoryLabel } from "./categoryLabels";
 import {
   Send,
   Loader2,
@@ -11,9 +16,16 @@ import {
   ChevronDown,
   Volume2,
   VolumeX,
+  Edit3,
+  Image as ImageIcon,
+  Ban,
+  Plus,
+  Mic,
+  ArrowUp,
 } from "lucide-react";
 import axios from "axios";
 import API_BASE_URL from "../../../config";
+import { extractGenerationInsights } from "../../../utils/generationInsights";
 import "./EmailCampaignBuilder.css";
 import notificationSound from "../../../assets/sound/notification.mp3";
 import { AlertCircle } from "lucide-react";
@@ -24,17 +36,41 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faBars } from "@fortawesome/free-solid-svg-icons";
 import downArrow from "../../assets/images/down.png";
 import PopupModal from "../../common/PopupModal";
-import ElementsTab from "./ElementsTab";
 import toggleOn from "../../../assets/images/on-button.png";
 import toggleOff from "../../../assets/images/off-button.png";
+import witchLogo from "../../../assets/images/Witch_logo_AI.png";
+import startFromExistingEmail from "../../../assets/images/blueprint_start_existing_email.png";
+import startFromScratch from "../../../assets/images/blueprint_start_from_scratch.png";
 import RichTextEditor from "../../common/RTEEditor";
 import DOMPurify from "dompurify";
 import LoadingSpinner from "../../common/LoadingSpinner";
-import { AVAILABLE_AI_MODELS } from "../../../utils/aiModels";
+import { OPENAI_MODELS, isDeepSeekModel, isQwenModel } from "../../../utils/aiModels";
+import { defaultButtonStyle, lessPriorityButtonStyle } from "../../../styles/buttonStyles";
 
+// The blueprint builder / instruction set runs on OpenAI only - its picker
+// below lists OPENAI_MODELS and nothing else. Coerce any non-OpenAI (or empty)
+// value back to a safe OpenAI default so loading an older definition/template
+// that was saved with another provider doesn't bring it back. Qwen is held to
+// the same rule as DeepSeek: the builder was never exercised on it, and one
+// provider quietly slipping through a guard the other is held to is the kind
+// of asymmetry that reads as a bug later.
+const DEFAULT_BUILDER_MODEL = "gpt-5.1";
+
+// Minimum plain-text length (HTML stripped, ends trimmed) for a blueprint's
+// example_output_email to count as "a real example email" — one of the signals
+// that a loaded blueprint is already built (opens in edit mode) and that the
+// preview can be generated. It is not the only one: see loadTemplateForEdit.
+const MIN_EXAMPLE_EMAIL_LENGTH = 10;
+const toBuilderModel = (model?: string | null): string =>
+  !model || isDeepSeekModel(model) || isQwenModel(model)
+    ? DEFAULT_BUILDER_MODEL
+    : model;
+// Same-origin: the API serves this app, so pitch generation goes to the host
+// that loaded the page.
+const PITCH_GENERATION_API_BASE_URL = API_BASE_URL;
 
 // --- Type Definitions ---
-interface Message {
+export interface Message {
   type: "user" | "bot";
   content: string;
   timestamp: Date;
@@ -49,7 +85,7 @@ interface StoredChatMessage {
 type MainTab = "build" | "instructions" | "ct";
 type BuildSubTab = "chat" | "elements";
 
-type GPTModel = {
+export type GPTModel = {
   id: string;
   name: string;
   description?: string;
@@ -95,6 +131,7 @@ export interface PlaceholderDefinitionUI {
   _rawOptions?: string;
   helpLink?: string;
   defaultValue?: string;
+  description?: string;
 
 }
 
@@ -126,12 +163,27 @@ interface TemplateTabProps {
   setTemplateName: (value: string) => void;
 }
 
+// Minimal shape needed to render the blueprint switcher dropdown in the header.
+export interface BlueprintSwitcherOption {
+  id: number;
+  templateName: string;
+}
+
 interface EmailCampaignBuilderProps {
   selectedClient: string | null;
+  onBeforeAiChatOpen?: () => Promise<boolean>;
+  onExitBuilder?: () => void;
+  // Admin-only blueprint switcher. The parent passes these only when the user is
+  // an ADMIN; when omitted the dropdown is not rendered at all.
+  blueprintOptions?: BlueprintSwitcherOption[];
+  activeBlueprintId?: number | null;
+  onBlueprintChange?: (blueprintId: number) => void;
+  isSwitchingBlueprint?: boolean;
 }
 
 interface ConversationTabProps {
   // --- Core fields ---
+  isTemplateLoading?: boolean;
   conversationStarted: boolean;
   messages: Message[];
   isTyping: boolean;
@@ -139,9 +191,12 @@ interface ConversationTabProps {
 
   currentAnswer: string;
   setCurrentAnswer: (value: string) => void;
-  handleSendMessage: () => void;
+  handleSendMessage: (overrideText?: string) => void;
   handleKeyPress: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   resetAll: () => void;
+  onExitBuilder?: () => void;
+  onStartConversation?: (method: "reference" | "description", initialMessage: string) => void;
+  onApprove?: () => void;
 
   // --- Edit‑mode support ---
   isEditMode?: boolean;
@@ -181,8 +236,7 @@ interface ConversationTabProps {
   attachedImages: string[];
   setAttachedImages: React.Dispatch<React.SetStateAction<string[]>>;
   handleImageUpload: (file: File) => Promise<void>;
-
-
+  isPreviewLoading?: boolean;
 }
 
 // ✅ Add interface for EditInstructionsModal
@@ -216,28 +270,64 @@ const CONTACT_PLACEHOLDERS = [
 const ExampleEmailEditor: React.FC<{
   value: string;
   onChange: (val: string) => void;
-}> = ({ value, onChange }) => {
-  const editorRef = useRef<HTMLDivElement | null>(null);
-  const localDraft = useRef<string>("");
-
-  useEffect(() => {
-    if (!editorRef.current) return;
-    editorRef.current.innerHTML = value || "";
-    localDraft.current = value || "";
-  }, [value]);
-
+  height?: number;
+  showActionButtons?: boolean;
+  finalPrompt?: string;
+  webSearchData?: string;
+  insightEmails?: string;
+  insightNotes?: string;
+  insightProfessionalSummary?: string;
+  // Action-bar wiring — the same set the Inbox and Output editors pass, so the
+  // preview toolbar carries every control in all three places.
+  onRegenerate?: () => void;
+  isRegenerating?: boolean;
+  regenerateDisabled?: boolean;
+  showDeviceButton?: boolean;
+  outputEmailWidth?: string;
+  openDeviceDropdown?: boolean;
+  onDeviceDropdownToggle?: () => void;
+  onDeviceWidthChange?: (width: string) => void;
+  onExpandEditor?: () => void;
+}> = ({
+  value,
+  onChange,
+  height = 320,
+  showActionButtons,
+  finalPrompt,
+  webSearchData,
+  insightEmails,
+  insightNotes,
+  insightProfessionalSummary,
+  onRegenerate,
+  isRegenerating,
+  regenerateDisabled,
+  showDeviceButton,
+  outputEmailWidth,
+  openDeviceDropdown,
+  onDeviceDropdownToggle,
+  onDeviceWidthChange,
+  onExpandEditor,
+}) => {
   return (
-    <div
-      ref={editorRef}
-      contentEditable
-      suppressContentEditableWarning
-      className="example-content"
-      onInput={() => {
-        if (editorRef.current) {
-          localDraft.current = editorRef.current.innerHTML;
-        }
-      }}
-      onBlur={() => onChange(localDraft.current)}
+    <RichTextEditor
+      value={value}
+      onChange={onChange}
+      height={height}
+      showActionButtons={showActionButtons}
+      finalPrompt={finalPrompt}
+      webSearchData={webSearchData}
+      insightEmails={insightEmails}
+      insightNotes={insightNotes}
+      insightProfessionalSummary={insightProfessionalSummary}
+      onRegenerate={onRegenerate}
+      isRegenerating={isRegenerating}
+      regenerateDisabled={regenerateDisabled}
+      showDeviceButton={showDeviceButton}
+      outputEmailWidth={outputEmailWidth}
+      openDeviceDropdown={openDeviceDropdown}
+      onDeviceDropdownToggle={onDeviceDropdownToggle}
+      onDeviceWidthChange={onDeviceWidthChange}
+      onExpandEditor={onExpandEditor}
     />
   );
 };
@@ -398,7 +488,58 @@ const INITIAL_BLUEPRINT_WELCOME_MESSAGE = `
 </div>
 `.trim();
 
-const ConversationTab: React.FC<ConversationTabProps> = ({
+// Shared dark, ChatGPT-style instruction input used across the chat/refine steps.
+// Text on top; a "+" attach on the bottom-left; mic + circular send on the right.
+const BlueprintChatInput: React.FC<{
+  value: string;
+  onChange: (v: string) => void;
+  onKeyPress: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  onSend: () => void;
+  onAttach: (file: File) => void;
+  isTyping: boolean;
+  canSend: boolean;
+  placeholder: string;
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+}> = ({ value, onChange, onKeyPress, onSend, onAttach, isTyping, canSend, placeholder, inputRef }) => {
+  return (
+    <div style={{ maxWidth: 820, margin: "0 auto", width: "100%", background: "#2f2f2f", borderRadius: 26, padding: "12px 14px 10px", display: "flex", flexDirection: "column", gap: 8 }}>
+      <textarea
+        ref={inputRef}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          e.target.style.height = "auto";
+          e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+        }}
+        onKeyPress={onKeyPress}
+        placeholder={placeholder}
+        className="bp-dark-input"
+        disabled={isTyping}
+        rows={1}
+        style={{ width: "100%", border: "none", outline: "none", background: "transparent", color: "#fff", fontSize: 15, lineHeight: "22px", resize: "none", fontFamily: "inherit", maxHeight: 200, overflowY: "auto", padding: "2px 4px", display: "block" }}
+      />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        {/* + attach */}
+        <label style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", cursor: isTyping ? "not-allowed" : "pointer", color: "#e5e5e5", border: "1px solid #4b4b4b", flexShrink: 0 }} title="Attach file">
+          <input type="file" accept="image/*" hidden disabled={isTyping} onChange={(e) => { const f = e.target.files?.[0]; if (f) onAttach(f); e.currentTarget.value = ""; }} />
+          <Plus size={18} />
+        </label>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", color: "#e5e5e5" }} title="Voice">
+            <Mic size={18} />
+          </span>
+          <button onClick={onSend} disabled={isTyping || !canSend} title="Send"
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", background: isTyping || !canSend ? "#5a5a5a" : "#fff", color: isTyping || !canSend ? "#9ca3af" : "#111827", border: "none", cursor: isTyping || !canSend ? "not-allowed" : "pointer", flexShrink: 0 }}>
+            <ArrowUp size={18} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const ConversationTab: React.FC<ConversationTabProps> = ({
+  isTemplateLoading = false,
   conversationStarted,
   messages,
 
@@ -409,6 +550,7 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
   handleSendMessage,
   handleKeyPress,
   resetAll,
+  onExitBuilder,
   isEditMode = false,
   availablePlaceholders = [],
   placeholderValues = {},
@@ -439,19 +581,50 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
   attachedImages,
   setAttachedImages,
   handleImageUpload,
+  onStartConversation,
+  onApprove,
+  isPreviewLoading = false,
 }) => {
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [editableExampleOutput, setEditableExampleOutput] =
-    useState<string>("");
-
-  const [placeholderConfirmed, setPlaceholderConfirmed] = useState(false);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
-
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const hasExampleEmail = initialExampleEmail.trim().length > 0;
-  const [showSuccessToast, setShowSuccessToast] = useState(false);
-  const [toastMessage, setToastMessage] = useState("");
-   const [showErrorToast, setShowErrorToast] = useState(false);
+
+  // Wizard phase state
+  const [localSelectedMethod, setLocalSelectedMethod] = useState<"reference" | "description" | null>(null);
+  const [referenceEmailDraft, setReferenceEmailDraft] = useState("");
+  const [referenceEmailSubmitted, setReferenceEmailSubmitted] = useState(false);
+  const [blueprintApproved, setBlueprintApproved] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+  const [showFullExampleEmail, setShowFullExampleEmail] = useState(false);
+  // Phase 5: after the example email is approved we show a "blueprint ready"
+  // step; only choosing "Fine-tune elements" advances to the elements editor.
+  const [exampleApproved, setExampleApproved] = useState(false);
+
+  // Track the message index when Phase 4 starts, so we only show refinement messages
+  const phase4StartIndexRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (blueprintApproved && phase4StartIndexRef.current === null) {
+      phase4StartIndexRef.current = messages.length;
+    } else if (!blueprintApproved) {
+      phase4StartIndexRef.current = null;
+      setExampleApproved(false);
+    }
+  }, [blueprintApproved]);
+
+  // Auto-resize the input textarea as the user types
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? "auto" : "hidden";
+  }, [currentAnswer]);
+
+  // The chat area is deliberately unbounded in height: the thread grows with the
+  // conversation and the page is the only thing that scrolls. It used to be
+  // capped to the viewport with its own inner scroller, which meant two nested
+  // scrollbars down the right-hand side. The composer stays reachable because
+  // it is `position: sticky` at the bottom of this column.
   // ========================================
   // IMAGE ATTACHMENT STATE
 
@@ -462,40 +635,48 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
 
 
 
-  useEffect(() => {
-    if (exampleOutput) {
-      setEditableExampleOutput(exampleOutput);
-    }
-  }, [exampleOutput]);
-
   useLayoutEffect(() => {
     const container = messagesContainerRef.current;
     if (!container || !messages.length) return;
 
-    const messageElements = container.querySelectorAll(".message-wrapper");
+    // While the bot is composing a reply, keep the "Blueprint Builder is
+    // thinking…" indicator in view so the user sees the response is coming.
+    // The thread has no scroller of its own, so this scrolls the page; the
+    // indicator's `scroll-margin-bottom` keeps it clear of the sticky composer.
+    // It re-pins on the next frame and once after layout settles, because late
+    // layout (rendered HTML, images, the auto-growing composer) can otherwise
+    // leave the indicator below the fold.
+    if (isTyping) {
+      const typingIndicator = container.querySelector(".typing-indicator");
+      if (typingIndicator) {
+        const pinToIndicator = () => {
+          messagesContainerRef.current
+            ?.querySelector(".typing-indicator")
+            ?.scrollIntoView({ block: "end", behavior: "auto" });
+        };
+        pinToIndicator();
+        const frame = requestAnimationFrame(pinToIndicator);
+        const settleTimer = window.setTimeout(pinToIndicator, 200);
+        return () => {
+          cancelAnimationFrame(frame);
+          window.clearTimeout(settleTimer);
+        };
+      }
+    }
 
+    const messageElements = container.querySelectorAll(".message-wrapper");
     if (!messageElements.length) return;
 
-    const lastMessage = messageElements[
-      messageElements.length - 1
-    ] as HTMLElement;
-
+    const lastMessage = messageElements[messageElements.length - 1] as HTMLElement;
     const lastMessageType = messages[messages.length - 1]?.type;
 
     if (lastMessageType === "user") {
-      // user message → bottom
-      container.scrollTop = container.scrollHeight;
+      lastMessage.scrollIntoView({ block: "end", behavior: "auto" });
     } else {
-      // bot message → start of response
-      lastMessage.scrollIntoView({
-        block: "start",
-        behavior: "auto",
-      });
-
-      // subtle spacing (ChatGPT feel)
-      container.scrollTop -= 16;
+      lastMessage.scrollIntoView({ block: "start", behavior: "auto" });
+      window.scrollBy(0, -16);
     }
-  }, [messages]);
+  }, [messages, isTyping]);
 
   useEffect(() => {
     if (!isTyping && conversationStarted) {
@@ -516,9 +697,6 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
       last.includes("==PLACEHOLDER_VALUES_END==") &&
       last.includes('"complete"');
 
-    if (isComplete) {
-      setPlaceholderConfirmed(true); // Enable dropdown again
-    }
   }, [messages]);
 
   const renderMessageContent = (rawContent: string) => {
@@ -547,91 +725,14 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
     return <p className="message-content">{content}</p>;
   };
 
-  const [activeSubStageTab, setActiveSubStageTab] = useState<
-    "search" | "data" | "summary"
-  >("search");
-
   const [popupmodalInfo, setPopupModalInfo] = useState({
     open: false,
     title: "",
     message: "",
   });
-  const showModal = (title: string, message: string) => {
-    setPopupModalInfo({ open: true, title, message });
-  };
-
   const closeModal = () => {
     setPopupModalInfo((prev) => ({ ...prev, open: false }));
   };
-
-  const saveExampleEmail = async () => {
-    try {
-      const storedId = sessionStorage.getItem("newCampaignId");
-      const activeCampaignId =
-        editTemplateId ?? (storedId ? Number(storedId) : null);
-
-      if (!activeCampaignId) {
-       // showModal("Error", "No campaign instance found.");
-       setToastMessage("No campaign instance found.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
-        return;
-      }
-
-      if (!exampleOutput) {
-        //showModal("Warning", "No generated email to save.");
-        setToastMessage("No generated email to save.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
-        return;
-      }
-      if (!editableExampleOutput.trim()) {
-       // showModal("Warning", "Example email is empty.");
-       setToastMessage("Example email is empty.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
-        return;
-      }
-
-      // ✅ Send example_output as a placeholder
-      await axios.post(
-        `${API_BASE_URL}/api/CampaignPrompt/template/update-placeholders`,
-        {
-          templateId: activeCampaignId,
-          placeholderValues: {
-            example_output_email: editableExampleOutput,
-          },
-        },
-      );
-
-      // showModal("Success","✅ Example email saved successfully");
-      setToastMessage("Example email has been saved");
-      setShowSuccessToast(true);
-      setTimeout(() => setShowSuccessToast(false), 5000);
-    } catch (error) {
-      console.error("❌ Save example output failed:", error);
-     // showModal("Error", "Failed to save example email.");
-      setToastMessage("Failed to save example email.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
-    }
-  };
-  const showInitialEmail =
-    isEditMode &&
-    hasExampleEmail &&
-    !selectedPlaceholder &&
-    !conversationStarted;
-
-
-  const showChat =
-    !isEditMode || selectedPlaceholder || conversationStarted;
-
-
-
-
-  // ===============================
-  // TYPES
-  // ===============================
 
   // ===============================
   // SAFE TRUNCATE HELPER
@@ -640,235 +741,653 @@ const ConversationTab: React.FC<ConversationTabProps> = ({
     val.length > max ? val.slice(0, max) + "…" : val;
 
   // ===============================
+  // HTML → CLEAN TEXT (reference email box)
+  // Preserves paragraph/line breaks and list bullets, then tidies whitespace
+  // so a pasted email is sent to the AI as readable, well-spaced text.
+  // ===============================
+  const htmlToCleanText = (html: string): string => {
+    let s = html
+      .replace(/<\s*br\s*\/?>/gi, "\n")
+      .replace(/<\s*li[^>]*>/gi, "\n• ")
+      .replace(/<\/(p|div|li|h[1-6]|tr|ul|ol|blockquote)>/gi, "\n");
+    const decoded = new DOMParser().parseFromString(s, "text/html").body.textContent || "";
+    return decoded
+      .replace(/[ \t ]+/g, " ") // collapse runs of spaces/tabs/nbsp
+      .replace(/ *\n */g, "\n")      // trim spaces around line breaks
+      .replace(/\n{3,}/g, "\n\n")    // at most one blank line between blocks
+      .trim();
+  };
+
+  // ===============================
   // GROUP PLACEHOLDERS (CATEGORY WISE)
   // ===============================
 
+  // Derive current wizard phase (only applies to non-edit mode)
+  const wizardPhase: 1 | 2 | 3 | 4 = !conversationStarted ? 1 : !isComplete ? 2 : !blueprintApproved ? 3 : 4;
+
+  // Filtered conversation placeholders for review card
+  const reviewPlaceholders = Object.entries(placeholderValues || {})
+    .filter(([k, v]) => !CONTACT_PLACEHOLDERS.includes(k) && k !== "example_output_email" && v && v.trim())
+    .slice(0, 8);
+
   return (
-    <div className="conversation-container shadow-[3px_3px_10px_rgba(0,0,0,0.2)]">
-      <div className="chat-layout">
+    <div className="conversation-container" style={{ display: "flex", flexDirection: "row" }}>
 
-        {/* ===================== LEFT : CHAT ===================== */}
-        <div className="chat-section">
+      {/* ---- RIGHT PANEL: all phase + edit mode content ---- */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
 
-          {/* ===== CHAT HEADING ===== */}
+      {/* ===== PHASE 1: CHOOSE METHOD ===== */}
+      {!isEditMode && wizardPhase === 1 && (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", padding: "16px", background: "#fff" }}>
+          <div style={{ width: "100%", maxWidth: 1400, background: "#fff", borderRadius: 16, padding: "20px 28px" }}>
+            {/* Header */}
+            <div style={{ textAlign: "left", marginBottom: 18 }}>
+              <h2 style={{ fontSize: 25, fontWeight: 800, color: "#111827", marginBottom: 8, lineHeight: 1.15 }}>Let's build your blueprint</h2>
+              <p style={{ color: "#6b7280", fontSize: 13, maxWidth: 460, lineHeight: 1.55 }}>
+                Choose how you'd like to start. We'll derive the placeholders and let you fine-tune before sending.
+              </p>
+            </div>
 
-
-          {/* ===== PLACEHOLDER DROPDOWN (INSIDE CHAT) ===== */}
-          {(
-            <div className="chat-placeholder-panel px-[20px] pt-[20px]" style={{ color: '#3f9f42' }}>
-
-
-              <select
-                className="placeholder-dropdown"
-                value={selectedPlaceholder || ""}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  if (value) {
-                    setIsTyping?.(true);
-                  }
-                  onPlaceholderSelect?.(value);
-                }}
-                disabled={isTyping}
-              >
-                <option value="">Edit elements</option>
-
-                {Object.entries(groupedPlaceholders).map(
-                  ([category, placeholders]) => (
-                    <optgroup key={category} label={category}>
-                      {placeholders.map((p) => {
-                        const value =
-                          placeholderValues?.[p.placeholderKey] || "";
-
-                        return (
-                          <option
-                            key={p.placeholderKey}
-                            value={p.placeholderKey}
-                          >
-                            {p.friendlyName}
-                            {value ? ` — ${truncate(value)}` : " — Not set"}
-                          </option>
-                        );
-                      })}
-                    </optgroup>
-                  ),
-                )}
-              </select>
-              {!(
-                conversationStarted ||
-                (isEditMode && selectedElement)
-              ) && (
-                  <div
-                    style={{
-                      //marginBottom: "15px",
-                      padding: "10px",
-                      background: "#f3f4f6",
-                      //borderRadius: "6px",
-                      //fontSize: "14px",
-                      color: "#111827",
-                      // whiteSpace: "pre-wrap",
-                      // maxHeight: "370px",   // ✅ limit height
-                      //overflowY: "visible",    // ✅ enable vertical scroll
-                    }}
-                  >
-                    <div
-                      className="email-preview-content"
-                      dangerouslySetInnerHTML={{
-                        __html: hasExampleEmail
-                          ? initialExampleEmail
-                          : "<p style='color:#6b7280'>No example email loaded.</p>",
-                      }}
-
-                    />
+            {/* Method cards */}
+            <div style={{ display: "flex", gap: 14, width: "100%", alignItems: "stretch", flexWrap: "wrap" }}>
+              {[
+                {
+                  id: "reference" as const,
+                  image: startFromExistingEmail,
+                  accent: "#3f9f42",
+                  iconBg: "#e7f6e8",
+                  tagColor: "#2f7d32",
+                  recommended: true,
+                  title: "Start with an existing email",
+                  paras: [
+                    "Paste an email you already use. Not a template but one you actually have sent. Make sure it is personalized for the recipient and that the information that personalizes it is available from an internet search.",
+                    "PitchKraft will derive the theme, the hook and the way in which you currently personalize the email and create a blueprint so it can create emails to all your other contacts and personalize each of them in the same way.",
+                  ],
+                  tagSymbol: "✓",
+                  tags: ["Smarter setup", "More accurate", "Learns your style"],
+                },
+                {
+                  id: "description" as const,
+                  image: startFromScratch,
+                  accent: "#7c3aed",
+                  iconBg: "#f1ecfe",
+                  tagColor: "#6d28d9",
+                  recommended: false,
+                  title: "Start from scratch",
+                  paras: [
+                    "If you don't already have an existing email that you use then PitchKraft will work with you to create it.",
+                    "The Blueprint Builder will ask you to give information about your organization, what it is promoting and how you want to make each of the emails hyper-relevant to each of your contacts.",
+                    "This is the 'hook' and the internet search to create the hook for each prospect is the 'personalization search'.",
+                    "Just dive in. It's much easier than it sounds.",
+                  ],
+                  tagSymbol: "+",
+                  tags: ["Guided setup", "AI-powered", "Great for new users"],
+                },
+              ].map((opt) => {
+                const selected = localSelectedMethod === opt.id;
+                return (
+                  <div key={opt.id} onClick={() => setLocalSelectedMethod(opt.id)}
+                    style={{ flex: "1 1 290px", minWidth: 270, padding: 20, border: `2px solid ${selected ? opt.accent : "#e5e7eb"}`, borderRadius: 14, cursor: "pointer", background: "#fff", transition: "all 0.2s", display: "flex", flexDirection: "column" }}>
+                    {/* Top row: icon + (recommended) + radio */}
+                    <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 13 }}>
+                      {/* Illustration rather than a glyph in a tinted chip — the
+                          artwork carries the detail, so it gets room to breathe
+                          and no background tint behind it. */}
+                      <img
+                        src={opt.image}
+                        alt=""
+                        style={{ width: 96, height: 68, objectFit: "contain", objectPosition: "left center", flexShrink: 0 }}
+                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
+                      />
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {opt.recommended && (
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#e7f6e8", color: "#2f7d32", fontSize: 11, fontWeight: 600, padding: "3px 9px", borderRadius: 999 }}>
+                            ⭐ Recommended
+                          </span>
+                        )}
+                        <div style={{ width: 17, height: 17, borderRadius: "50%", border: `2px solid ${selected ? opt.accent : "#d1d5db"}`, background: selected ? opt.accent : "#fff", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                          {selected && <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#fff" }} />}
+                        </div>
+                      </div>
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 20, color: "#111827", marginBottom: 10 }}>{opt.title}</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 15 }}>
+                      {opt.paras.map((p, i) => (
+                        <p key={i} style={{ fontSize: 12, color: "#4b5563", lineHeight: 1.55 }}>{p}</p>
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginTop: "auto" }}>
+                      {opt.tags.map((t) => (
+                        <span key={t} style={{ display: "inline-flex", alignItems: "center", gap: 5, background: opt.iconBg, color: opt.tagColor, fontSize: 11, fontWeight: 600, padding: "5px 10px", borderRadius: 999 }}>
+                          <span style={{ fontWeight: 700 }}>{opt.tagSymbol}</span> {t}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                )}
+                );
+              })}
+            </div>
+
+            {/* Actions */}
+            {(() => {
+              const busy = isTemplateLoading || isStarting;
+              return (
+                <div style={{ display: "flex", gap: 10, alignItems: "center", justifyContent: "center", marginTop: 20 }}>
+                  <button
+                    onClick={() => {
+                      if (!localSelectedMethod || busy) return;
+                      setIsStarting(true);
+                      const msg = localSelectedMethod === "reference"
+                        ? "I'll start from a reference email."
+                        : "I'll start from a description.";
+                      onStartConversation?.(localSelectedMethod, msg);
+                    }}
+                    disabled={!localSelectedMethod || busy}
+                    style={{ ...defaultButtonStyle, display: "flex", alignItems: "center", gap: 8, minWidth: 120, justifyContent: "center", cursor: localSelectedMethod && !busy ? "pointer" : "not-allowed", opacity: localSelectedMethod && !busy ? 1 : 0.5 }}>
+                    {busy ? (
+                      <>
+                        <Loader2 size={16} style={{ animation: "campaign-builder-spin 1s linear infinite" }} />
+                        Setting up…
+                      </>
+                    ) : "Continue →"}
+                  </button>
+                </div>
+              );
+            })()}
+            <p style={{ fontSize: 11, color: "#9ca3af", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", gap: 5, marginTop: 13 }}>
+              🛡️ Don't worry — you can switch methods anytime before approving the blueprint.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ===== EDIT MODE: placeholder dropdown ===== */}
+      {isEditMode && (
+        <div className="chat-placeholder-panel px-[20px] pt-[20px]" style={{ color: "#3f9f42" }}>
+          <select
+            className="placeholder-dropdown"
+            value={selectedPlaceholder || ""}
+            onChange={(e) => {
+              const value = e.target.value;
+              if (value) setIsTyping?.(true);
+              onPlaceholderSelect?.(value);
+            }}
+            disabled={isTyping}
+          >
+            <option value="">Edit elements</option>
+            {Object.entries(groupedPlaceholders).map(([category, placeholders]) => (
+              <optgroup key={category} label={categoryLabel(category)}>
+                {placeholders.map((p) => {
+                  const value = placeholderValues?.[p.placeholderKey] || "";
+                  return (
+                    <option key={p.placeholderKey} value={p.placeholderKey}>
+                      {p.friendlyName}{value ? ` — ${truncate(value)}` : " — Not set"}
+                    </option>
+                  );
+                })}
+              </optgroup>
+            ))}
+          </select>
+          {!(conversationStarted || (isEditMode && selectedElement)) && (
+            <div style={{ padding: "10px", background: "#f3f4f6", color: "#111827" }}>
+              <div className="email-preview-content" dangerouslySetInnerHTML={{ __html: hasExampleEmail ? initialExampleEmail : "<p style='color:#6b7280'>No example email loaded.</p>" }} />
             </div>
           )}
+        </div>
+      )}
 
-          {/* ===== CHAT BODY ===== */}
-          <div className="messages-area" ref={messagesContainerRef} style={{
-            flex: showInitialEmail ? "0 0 auto" : "1 1 auto",
-            display: showInitialEmail || showChat ? "flex" : "none",
-          }}>
-
-
-            {/* EDIT MODE – no placeholder yet */}
-            {/* {isEditMode && !conversationStarted && !selectedPlaceholder && (
-            <div className="empty-conversation">
-              <p>Please select element to edit.</p>
-            </div>
-          )} */}
-
-            {/* EDIT MODE – preparing */}
+      {/* ===== PHASE 2: PROVIDE INPUT (CHAT) ===== */}
+      {(isEditMode || wizardPhase === 2) && (
+        <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 180px)" }}>
+          {/* Messages — no overflow of its own; the page scrolls instead */}
+          <div className="messages-area" ref={messagesContainerRef} style={{ flex: 1 }}>
             {isEditMode && !conversationStarted && selectedPlaceholder && (
-              <div className="empty-conversation">
-                <p>Preparing conversation…</p>
-              </div>
+              <div className="empty-conversation"><p>Preparing conversation…</p></div>
             )}
-
-            {/* NORMAL MODE – idle */}
-            {!conversationStarted && !isEditMode && (
-              <div className="empty-conversation" />
-            )}
-
-            {/* ACTIVE CHAT */}
-            {conversationStarted && (
+            {(conversationStarted || isEditMode) && (
               <div className="messages-list">
                 {messages.map((msg, idx) => (
                   <div key={idx} className={`message-wrapper ${msg.type}`}>
                     <div className={`message-bubble ${msg.type}`}>
                       {renderMessageContent(msg.content)}
                       <div className={`message-time ${msg.type}`}>
-                        {new Date(msg.timestamp).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
+                        {userDates.formatUserTime(new Date(msg.timestamp))}
                       </div>
                     </div>
                   </div>
                 ))}
-
                 {isTyping && (
-                  <div className="typing-indicator flex items-center gap-[5px]">
-                    <Loader2 className="typing-spinner" />
-                    <span>Blueprint builder is thinking…</span>
+                  <div className="typing-indicator">
+                    <div className="typing-dots-row">
+                      <div className="typing-dots-bubble">
+                        <div className="typing-dot" />
+                        <div className="typing-dot" />
+                        <div className="typing-dot" />
+                      </div>
+                      {/* Sits on the dots row, not under it: as the last thing in
+                          the thread the indicator hugs the bottom of the scroll
+                          area, and a label on its own line below the bubble was
+                          the part that got clipped. */}
+                      <span className="typing-label">Blueprint Builder is thinking…</span>
+                    </div>
                   </div>
                 )}
-
-
               </div>
             )}
           </div>
 
+          {/* Attached images */}
           {attachedImages.length > 0 && (
             <div className="flex gap-2 px-3 pb-2 flex-wrap">
               {attachedImages.map((url, idx) => (
                 <div key={idx} className="relative">
-                  <img
-                    src={url}
-                    className="w-16 h-16 object-cover rounded border"
-                  />
-                  <button
-                    className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full text-xs px-1"
-                    onClick={() =>
-                      setAttachedImages((prev) =>
-                        prev.filter((_, i) => i !== idx)
-                      )
-                    }
-                  >
-                    ✕
-                  </button>
+                  <img src={url} className="w-16 h-16 object-cover rounded border" />
+                  <button className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full text-xs px-1"
+                    onClick={() => setAttachedImages((prev) => prev.filter((_, i) => i !== idx))}>✕</button>
                 </div>
               ))}
             </div>
           )}
 
-          {/* ===== INPUT BAR ===== */}
-          {conversationStarted && (
-            <div className="input-area">
-              <div className="input-container flex items-end gap-2">
-
-                {/* 📎 ATTACH IMAGE */}
-                <label
-                  className="cursor-pointer p-2 rounded hover:bg-gray-100"
-                  title="Attach image"
-                >
-                  <input
-                    type="file"
-                    accept="image/*"
-                    hidden
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) handleImageUpload(file);
-                      e.currentTarget.value = ""; // allow re-upload same file
-                    }}
-                    disabled={isTyping}
-                  />
-                  <span style={{ fontSize: "18px" }}>
-                    <FontAwesomeIcon
-                      icon={faAngleRight}
-                      className="text-[#ffffff] text-md"
+          {/* Input area */}
+          {(() => {
+          // Only render the input bar (with its top border) when a composer will
+          // actually appear inside it — otherwise it shows as an empty line while
+          // the bot is "thinking" before the reference composer is revealed.
+          const showReferenceComposer =
+            !isEditMode && localSelectedMethod === "reference" && !referenceEmailSubmitted && messages.length > 0 && !isTyping;
+          const showNormalComposer = isEditMode || localSelectedMethod !== "reference" || referenceEmailSubmitted;
+          return conversationStarted && (showReferenceComposer || showNormalComposer) && (
+            <div className="input-area" style={{ position: "sticky", bottom: 0, zIndex: 10, background: "#fff" }}>
+              {/* Reference email big textarea (shown until submitted) */}
+              {showReferenceComposer && (
+                <div style={{ padding: "12px 16px", maxWidth: 820, margin: "0 auto" }}>
+                  {/* Composer — same look as the answer/instruction input */}
+                  <div style={{ background: "#2f2f2f", borderRadius: 26, padding: "12px 14px 10px", display: "flex", flexDirection: "column", gap: 8, transition: "box-shadow 0.15s" }}>
+                    <div
+                      contentEditable
+                      suppressContentEditableWarning
+                      role="textbox"
+                      aria-multiline="true"
+                      className="reference-email-editor"
+                      data-placeholder="Paste your reference email here…"
+                      onInput={(e) => setReferenceEmailDraft(htmlToCleanText((e.currentTarget as HTMLDivElement).innerHTML))}
+                      onPaste={(e) => {
+                        e.preventDefault();
+                        const html = e.clipboardData.getData("text/html");
+                        const text = e.clipboardData.getData("text/plain");
+                        if (html) {
+                          const clean = DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+                          document.execCommand("insertHTML", false, clean);
+                        } else {
+                          document.execCommand("insertText", false, text);
+                        }
+                        setReferenceEmailDraft(htmlToCleanText((e.currentTarget as HTMLDivElement).innerHTML));
+                      }}
+                      style={{ width: "100%", minHeight: 24, maxHeight: 320, padding: "2px 4px", border: "none", outline: "none", background: "transparent", color: "#f3f4f6", fontSize: 14, fontFamily: "inherit", lineHeight: 1.6, overflow: "auto" }}
                     />
-                  </span>
-                </label>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      {/* + attach */}
+                      <label style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", cursor: isTyping ? "not-allowed" : "pointer", color: "#e5e5e5", border: "1px solid #4b4b4b", flexShrink: 0 }} title="Attach file">
+                        <input type="file" accept="image/*" hidden disabled={isTyping} onChange={(e) => { const f = e.target.files?.[0]; if (f) handleImageUpload(f); e.currentTarget.value = ""; }} />
+                        <Plus size={18} />
+                      </label>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <span style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", color: "#e5e5e5" }} title="Voice">
+                          <Mic size={18} />
+                        </span>
+                        <button
+                          onClick={() => {
+                            if (!referenceEmailDraft.trim() && attachedImages.length === 0) return;
+                            setReferenceEmailSubmitted(true);
+                            handleSendMessage(referenceEmailDraft.trim() || undefined);
+                            setReferenceEmailDraft("");
+                          }}
+                          disabled={isTyping || (!referenceEmailDraft.trim() && attachedImages.length === 0)}
+                          title="Derive blueprint"
+                          style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 34, height: 34, borderRadius: "50%", background: isTyping || (!referenceEmailDraft.trim() && attachedImages.length === 0) ? "#5a5a5a" : "#fff", color: isTyping || (!referenceEmailDraft.trim() && attachedImages.length === 0) ? "#9ca3af" : "#111827", border: "none", cursor: isTyping || (!referenceEmailDraft.trim() && attachedImages.length === 0) ? "not-allowed" : "pointer", flexShrink: 0 }}>
+                          <ArrowUp size={18} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
-                {/* TEXT INPUT */}
-                <textarea
-                  ref={inputRef}
+              {/* Normal chat input — show unless waiting for reference email paste */}
+              {showNormalComposer && (
+                <BlueprintChatInput
                   value={currentAnswer}
-                  onChange={(e) => setCurrentAnswer(e.target.value)}
+                  onChange={setCurrentAnswer}
                   onKeyPress={handleKeyPress}
+                  onSend={() => handleSendMessage()}
+                  onAttach={handleImageUpload}
+                  isTyping={isTyping}
+                  canSend={!!currentAnswer.trim() || attachedImages.length > 0}
                   placeholder="Type your answer…"
-                  className="message-input"
-                  rows={2}
-                  disabled={isTyping}
+                  inputRef={inputRef}
                 />
+              )}
+            </div>
+          );
+          })()}
+        </div>
+      )}
 
-                {/* SEND BUTTON */}
-                <button
-                  onClick={handleSendMessage}
-                  disabled={
-                    isTyping ||
-                    (!currentAnswer.trim() && attachedImages.length === 0)
-                  }
-                  className="send-button"
-                  title="Send message"
-                >
-                  <Send size={18} />
-                </button>
+      {/* ===== PHASE 3: REVIEW BLUEPRINT ===== */}
+      {!isEditMode && wizardPhase === 3 && (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <div style={{ flex: 1, overflowY: "auto", padding: "20px 20px 0" }}>
+            {/* Bot intro */}
+            <div style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: 10, padding: "12px 16px", marginBottom: 16, fontSize: 14, color: "#374151", display: "flex", gap: 10, alignItems: "flex-start" }}>
+              <span>Here's what I derived. Have a quick read — you can approve, ask me to refine it, or rewrite from scratch.</span>
+            </div>
+
+            {/* Blueprint review card */}
+            <div style={{ border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff", padding: "20px", marginBottom: 16 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+                <span style={{ background: "#dcfce7", color: "#16a34a", fontSize: 11, fontWeight: 700, padding: "3px 8px", borderRadius: 4, letterSpacing: "0.04em" }}>DERIVED BLUEPRINT</span>
+                <span style={{ fontSize: 12, color: "#9ca3af" }}>Generated just now</span>
+              </div>
+
+              {reviewPlaceholders.length > 0 ? (
+                reviewPlaceholders.map(([key, value], idx) => (
+                  <div key={key} style={{ marginBottom: 14, paddingBottom: 14, borderBottom: idx < reviewPlaceholders.length - 1 ? "1px solid #f3f4f6" : "none" }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: "#9ca3af", letterSpacing: "0.06em", marginBottom: 4, textTransform: "uppercase" }}>
+                      {key.replace(/_/g, " ")}
+                    </div>
+                    <div style={{ fontSize: 14, color: "#111827", lineHeight: 1.55 }}>{value}</div>
+                  </div>
+                ))
+              ) : (
+                <p style={{ color: "#9ca3af", fontSize: 14 }}>Blueprint elements are being finalised…</p>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 16, paddingTop: 14, borderTop: "1px solid #f3f4f6" }}>
+                <span style={{ fontSize: 13, color: "#6b7280" }}>Next: we'll generate an example email for you to approve.</span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button onClick={() => handleSendMessage("Rewrite the blueprint from scratch — regenerate all the elements again.")}
+                    disabled={isTyping}
+                    style={{ padding: "8px 16px", border: "1px solid #d1d5db", borderRadius: 8, background: "#fff", fontSize: 14, cursor: isTyping ? "not-allowed" : "pointer", color: "#374151", opacity: isTyping ? 0.6 : 1 }}>
+                    Rewrite
+                  </button>
+                  <button
+                    onClick={() => setBlueprintApproved(true)}
+                    style={{ ...defaultButtonStyle, display: "flex", alignItems: "center", gap: 6 }}>
+                    Approve →
+                  </button>
+                </div>
               </div>
             </div>
-          )}
 
+            {/* Typing indicator for Phase 3 */}
+            {isTyping && (
+              <div className="typing-indicator" style={{ padding: "0 16px 8px" }}>
+                <div className="typing-dots-row">
+                  <div className="typing-avatar"><img src={witchLogo} alt="" style={{ width: 22, height: 22, objectFit: "contain" }} /></div>
+                  <div className="typing-dots-bubble">
+                    <div className="typing-dot" />
+                    <div className="typing-dot" />
+                    <div className="typing-dot" />
+                  </div>
+                </div>
+                <span className="typing-label">Updating blueprint…</span>
+              </div>
+            )}
+
+          </div>
+
+          {/* Refinement chat input */}
+          <div style={{ borderTop: "1px solid #e5e7eb", padding: "12px 16px", background: "#fff" }}>
+            <BlueprintChatInput
+              value={currentAnswer}
+              onChange={setCurrentAnswer}
+              onKeyPress={handleKeyPress}
+              onSend={() => handleSendMessage()}
+              onAttach={handleImageUpload}
+              isTyping={isTyping}
+              canSend={!!currentAnswer.trim()}
+              placeholder="Type your instruction here…"
+              inputRef={inputRef}
+            />
+            <p style={{ fontSize: 11, color: "#9ca3af", marginTop: 8, display: "flex", alignItems: "center", gap: 5 }}>
+              ⓘ You can type any instruction — change a field, remove something, revert, or paste a new reference email.
+            </p>
+          </div>
         </div>
+      )}
 
-        {/* ===== MODAL ===== */}
-        <PopupModal
-          open={popupmodalInfo.open}
-          title={popupmodalInfo.title}
-          message={popupmodalInfo.message}
-          onClose={closeModal}
-        />
-      </div>
+      {/* ===== PHASE 4: EXAMPLE EMAIL REVIEW ===== */}
+      {!isEditMode && wizardPhase === 4 && !exampleApproved && (() => {
+        const exampleEmailHtml = placeholderValues?.["example_output_email"] || "";
+        const hasEmail = exampleEmailHtml.trim().length > 0;
+        // Hide the "blueprint complete" boilerplate from the refinement chat —
+        // it's informational and not relevant while refining the example email.
+        const COMPLETION_MARKER = "The fundamental elements of your campaign blueprint have been saved";
+        const phase4Messages = (phase4StartIndexRef.current !== null
+          ? messages.slice(phase4StartIndexRef.current)
+          : []
+        ).filter((m) => !(m.type === "bot" && m.content.includes(COMPLETION_MARKER)));
+        return (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            {/* Scrollable content */}
+            <div style={{ flex: 1, overflowY: "auto", padding: "20px 20px 0" }}>
+              {/* Bot intro */}
+              <div style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: 10, padding: "12px 16px", marginBottom: 16, fontSize: 14, color: "#374151", display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <span>Here's the example email I derived from your blueprint. Approve it to open the editor, or refine it below.</span>
+              </div>
+
+              {/* Email card */}
+              {hasEmail ? (
+                <div style={{ border: "1px solid #e5e7eb", borderRadius: 12, background: "#fff", overflow: "hidden", marginBottom: 16 }}>
+                  <div style={{ padding: "12px 20px 0", display: "flex", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, background: "#dcfce7", color: "#16a34a", padding: "2px 8px", borderRadius: 20, letterSpacing: "0.04em" }}>EXAMPLE OUTPUT</span>
+                    <span style={{ fontSize: 12, color: "#9ca3af" }}>AI-generated from your blueprint</span>
+                  </div>
+                  <div style={{ position: "relative" }}>
+                    <div
+                      style={{ padding: "14px 20px 8px", fontSize: 14, lineHeight: 1.7, color: "#111827", maxHeight: showFullExampleEmail ? "none" : 180, overflow: "hidden" }}
+                      dangerouslySetInnerHTML={{ __html: exampleEmailHtml }}
+                    />
+                    {!showFullExampleEmail && (
+                      <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 48, background: "linear-gradient(transparent, #fff)", pointerEvents: "none" }} />
+                    )}
+                  </div>
+                  {/* Card footer: show more toggle + Rewrite / Approve */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "12px 20px", flexWrap: "wrap" }}>
+                    <button
+                      onClick={() => setShowFullExampleEmail((v) => !v)}
+                      style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", border: "1px solid #d1d5db", borderRadius: 8, background: "#fff", fontSize: 13, cursor: "pointer", color: "#374151", fontWeight: 500 }}
+                    >
+                      {showFullExampleEmail ? "Show less" : "Show full email"}
+                      <ChevronDown size={15} style={{ transform: showFullExampleEmail ? "rotate(180deg)" : "none", transition: "transform 0.15s" }} />
+                    </button>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <button
+                        onClick={() => handleSendMessage("Rewrite the example email from scratch.")}
+                        disabled={isTyping}
+                        style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 16px", border: "1px solid #d1d5db", borderRadius: 8, background: "#fff", fontSize: 13, fontWeight: 500, cursor: isTyping ? "not-allowed" : "pointer", color: "#374151", opacity: isTyping ? 0.6 : 1 }}
+                      >
+                        <Edit3 size={15} /> Rewrite
+                      </button>
+                      <button
+                        onClick={() => setExampleApproved(true)}
+                        style={{ ...defaultButtonStyle, display: "flex", alignItems: "center", gap: 6 }}
+                      >
+                        Approve →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ border: "1px dashed #d1d5db", borderRadius: 10, padding: "40px 24px", background: "#f9fafb", textAlign: "center", marginBottom: 16 }}>
+                  <div style={{ fontSize: 24, marginBottom: 10 }}>📭</div>
+                  <p style={{ fontSize: 14, fontWeight: 600, color: "#374151", marginBottom: 4 }}>No example email found</p>
+                  <p style={{ fontSize: 13, color: "#9ca3af" }}>The AI didn't generate an example output yet. Go back and ask it to include one.</p>
+                </div>
+              )}
+
+              {/* Refinement messages (only messages sent/received during Phase 4) */}
+              {phase4Messages.length > 0 && (
+                <div style={{ marginBottom: 12 }}>
+                  {phase4Messages.map((msg, idx) => (
+                    <div key={idx} style={{
+                      display: "flex",
+                      justifyContent: msg.type === "user" ? "flex-end" : "flex-start",
+                      marginBottom: 10,
+                    }}>
+                      {msg.type === "bot" && (
+                        <img src={witchLogo} alt="" style={{ width: 28, height: 28, background: "#f0fdf4", border: "1px solid #86efac", borderRadius: "50%", objectFit: "contain", padding: 2, flexShrink: 0, marginRight: 8, marginTop: 2 }} />
+                      )}
+                      <div style={{
+                        maxWidth: "80%",
+                        padding: "10px 14px",
+                        borderRadius: msg.type === "user" ? "16px 16px 4px 16px" : "16px 16px 16px 4px",
+                        background: msg.type === "user" ? "#3f9f42" : "#f9fafb",
+                        border: msg.type === "user" ? "none" : "1px solid #e5e7eb",
+                        color: msg.type === "user" ? "#fff" : "#111827",
+                        fontSize: 14,
+                        lineHeight: 1.55,
+                      }}>
+                        {renderMessageContent(msg.content)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Typing indicator */}
+              {isTyping && (
+                <div className="typing-indicator" style={{ marginBottom: 12 }}>
+                  <div className="typing-dots-row">
+                    <div className="typing-avatar"><img src={witchLogo} alt="" style={{ width: 22, height: 22, objectFit: "contain" }} /></div>
+                    <div className="typing-dots-bubble">
+                      <div className="typing-dot" />
+                      <div className="typing-dot" />
+                      <div className="typing-dot" />
+                    </div>
+                  </div>
+                  <span className="typing-label">Refining example email…</span>
+                </div>
+              )}
+
+            </div>
+
+            {/* Chat input for refinements */}
+            <div style={{ borderTop: "1px solid #e5e7eb", padding: "12px 16px", background: "#fff", flexShrink: 0 }}>
+              <p style={{ fontSize: 14, color: "#6b7280", marginBottom: 8, display: "flex", alignItems: "center", gap: 5 }}>
+                ⓘ You can type any instruction here.
+              </p>
+              <div style={{ marginBottom: 10 }}>
+                <BlueprintChatInput
+                  value={currentAnswer}
+                  onChange={setCurrentAnswer}
+                  onKeyPress={handleKeyPress}
+                  onSend={() => handleSendMessage()}
+                  onAttach={handleImageUpload}
+                  isTyping={isTyping}
+                  canSend={!!currentAnswer.trim()}
+                  placeholder="Ask AI to rewrite anything — e.g. 'make it shorter', 'change the CTA', 'remove this paragraph'…"
+                  inputRef={inputRef}
+                />
+              </div>
+
+              {/* Footer: AI chat mode note + exit/back */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 12, color: "#9ca3af", display: "flex", alignItems: "center", gap: 5 }}>
+                  🛡️ You're still in AI chat mode. Ask for any email change before approving.
+                </span>
+                <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                  <button
+                    onClick={() => setBlueprintApproved(false)}
+                    style={{ fontSize: 12, color: "#6b7280", background: "none", border: "none", cursor: "pointer" }}
+                  >
+                    ← Back to blueprint
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ===== PHASE 5: BLUEPRINT READY (between example approval and elements) ===== */}
+      {!isEditMode && wizardPhase === 4 && exampleApproved && (
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "flex-start", padding: "16px", background: "#fafafa", overflowY: "auto" }}>
+          <div style={{ width: "100%", maxWidth: 1280, background: "#fff", border: "1px solid #e5e7eb", borderRadius: 16, padding: "28px 32px", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+            {/* Header */}
+            <div style={{ display: "flex", alignItems: "center", gap: 20, marginBottom: 22 }}>
+              <div style={{ width: 72, height: 72, borderRadius: "50%", background: "#3f9f42", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                <CheckCircle size={40} color="#fff" />
+              </div>
+              <div>
+                <h2 style={{ fontSize: 28, fontWeight: 800, color: "#111827", marginBottom: 8, lineHeight: 1.2 }}>
+                  Your <span style={{ color: "#3f9f42" }}>blueprint</span> is ready to use.
+                </h2>
+                <p style={{ fontSize: 15, color: "#6b7280", lineHeight: 1.6 }}>
+                  Theme, hook, and your example email are set.<br />You can start creating campaigns with this right now.
+                </p>
+              </div>
+            </div>
+
+            <div style={{ borderTop: "1px solid #f3f4f6", marginBottom: 20 }} />
+
+            <p style={{ fontSize: 14, color: "#374151", marginBottom: 16 }}>
+              Want to make every email even more consistent and on-brand? A few optional elements can help:
+            </p>
+
+            {/* Optional element cards */}
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 24 }}>
+              {[
+                { icon: Edit3, color: "#16a34a", bg: "#eafaf0", title: "Signature", desc: "Keep a consistent sign-off across your whole campaign" },
+                { icon: ImageIcon, color: "#7c3aed", bg: "#f1ecfe", title: "Banner & Footer Image", desc: "Add constant visuals to every email" },
+                { icon: Ban, color: "#dc2626", bg: "#fdecec", title: "Avoid Words", desc: "List words you never want used in outreach" },
+                { icon: FileText, color: "#2563eb", bg: "#e8f0fe", title: "Special Instructions", desc: "Add any other rules in your own words" },
+                { icon: Plus, color: "#6b7280", bg: "#f3f4f6", title: "More elements available", desc: "Explore additional elements to refine your blueprint" },
+              ].map((c) => {
+                const Icon = c.icon;
+                return (
+                  <div key={c.title} onClick={() => onApprove?.()}
+                    onMouseEnter={(e) => { e.currentTarget.style.borderColor = c.color; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.borderColor = "#e5e7eb"; }}
+                    style={{ flex: "1 1 200px", minWidth: 180, padding: 18, border: "1px solid #e5e7eb", borderRadius: 14, background: "#fff", cursor: "pointer", transition: "border-color 0.15s" }}>
+                    <div style={{ width: 44, height: 44, borderRadius: 12, background: c.bg, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 14 }}>
+                      <Icon size={22} color={c.color} />
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: 15, color: "#111827", marginBottom: 6 }}>{c.title}</div>
+                    <div style={{ fontSize: 13, color: "#6b7280", lineHeight: 1.5 }}>{c.desc}</div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Actions */}
+            <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+              <button onClick={() => onApprove?.()}
+                style={{ display: "flex", alignItems: "center", gap: 8, padding: "11px 20px", border: "1px solid #d1d5db", borderRadius: 10, background: "#fff", fontSize: 14, fontWeight: 600, cursor: "pointer", color: "#374151" }}>
+                <FileText size={16} /> Fine-tune elements →
+              </button>
+              <button
+                onClick={() => {
+                  onExitBuilder?.();
+                  const base = window.location.href.split("#")[0];
+                  window.location.href = `${base}#/main?tab=Campaigns`;
+                }}
+                style={{ ...defaultButtonStyle, display: "flex", alignItems: "center", gap: 8 }}>
+                <Send size={16} /> Skip &amp; go to Campaigns →
+              </button>
+              <span style={{ fontSize: 13, color: "#9ca3af", display: "flex", alignItems: "center", gap: 6 }}>
+                🛡️ Skipping is fine — you can return to this blueprint anytime to add, edit, preview, or remove elements.
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===== MODAL ===== */}
+      <PopupModal open={popupmodalInfo.open} title={popupmodalInfo.title} message={popupmodalInfo.message} onClose={closeModal} />
+
+      </div>{/* end right panel */}
     </div>
   );
 };
@@ -886,6 +1405,14 @@ interface ExampleOutputPanelProps {
   editableExampleOutput: string;
   setEditableExampleOutput: (v: string) => void;
   saveExampleEmail: () => Promise<void>;
+  exampleSaveStatus?: "idle" | "saving" | "saved";
+
+  // generation transparency (shown via the editor action bar)
+  previewFinalPrompt?: string;
+  previewWebSearchData?: string;
+  previewEmails?: string;
+  previewNotes?: string;
+  previewProfessionalSummary?: string;
 
   // contact + data file
   dataFiles: any[];
@@ -918,10 +1445,11 @@ interface ExampleOutputPanelProps {
   allSourcedData: string;
   sourcedSummary: string;
 
-  isPreviewAllowed: boolean; // ✅ ADD
+  isPreviewAllowed: boolean;
+  onCollapse?: () => void;
 }
 
-const ExampleOutputPanel: React.FC<ExampleOutputPanelProps> = ({
+export const ExampleOutputPanel: React.FC<ExampleOutputPanelProps> = ({
   dataFiles,
   contacts,
   selectedDataFileId,
@@ -937,285 +1465,281 @@ const ExampleOutputPanel: React.FC<ExampleOutputPanelProps> = ({
   editableExampleOutput,
   setEditableExampleOutput,
   saveExampleEmail,
+  exampleSaveStatus = "idle",
   isGenerating,
   regenerateExampleOutput,
   activeMainTab,
   setActiveMainTab,
-  activeSubStageTab,
-  setActiveSubStageTab,
   filledTemplate,
-  searchResults,
-  allSourcedData,
-  sourcedSummary,
   exampleOutput,
   isPreviewAllowed,
+  onCollapse,
+  previewFinalPrompt,
+  previewWebSearchData,
+  previewEmails,
+  previewNotes,
+  previewProfessionalSummary,
 }) => {
-  const safe = (v: any) => (v?.trim ? v.trim() : v) || "NA";
   const selectedContact = contacts.find((c) => c.id === selectedContactId);
-  const [userRole, setUserRole] = useState<string>(""); // Store user role
+  const [userRole, setUserRole] = useState<string>("");
+
+  // Device-preview + expand state for the editor action bar (same controls the
+  // Inbox and Output editors offer).
+  const [previewDeviceWidth, setPreviewDeviceWidth] = useState<string>("");
+  const [openDeviceDropdown, setOpenDeviceDropdown] = useState(false);
+  const [isEditorExpanded, setIsEditorExpanded] = useState(false);
 
   useEffect(() => {
-    const isAdminString = sessionStorage.getItem("isAdmin");
-    const isAdmin = isAdminString === "true"; // Correct comparison
-    setUserRole(isAdmin ? "ADMIN" : "USER");
+    setUserRole(sessionStorage.getItem("isAdmin") === "true" ? "ADMIN" : "USER");
   }, []);
 
+  const getInitials = (contact: any) => {
+    const parts = (contact?.full_name || "").trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+    return parts[0]?.[0]?.toUpperCase() ?? "?";
+  };
+
+  const handlePreview = async () => {
+    if (!selectedContact) return;
+    await applyContactPlaceholders(selectedContact);
+    if (regenerateExampleOutput) await regenerateExampleOutput();
+  };
+
   return (
-    <div className="example-section !h-[calc(100%-60px)] shadow-[3px_3px_10px_rgba(0,0,0,0.2)] border-t-0">
-      {/* ===================== HEADER ===================== */}
-      <div className="example-header mb-[0]">
-        <div className="example-datafile-section">
-          <label className="text-[14px] font-[600]">Contact list</label>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", background: "#fff" }}>
 
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: "10px",
-              marginTop: "-20px",
-            }}
-          >
-            <select
-              className="datafile-dropdown"
-              value={selectedDataFileId || ""}
-              onChange={(e) => handleSelectDataFile(Number(e.target.value))}
-              style={{
-                width: "180px",
-                height: "35px",
-                fontSize: "14px",
-                padding: "6px 10px",
-                borderRadius: "6px",
-                border: "1px solid #ccc",
-                appearance: "none",
-              }}
-            >
-              <option value="">-- Select contact file --</option>
-              {[...dataFiles].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())).map((df) => (
-                <option key={df.id} value={df.id}>
-                  {df.name}
-                </option>
-              ))}
-            </select>
-
-            <div
-              className="pagination-wrapper example-pagination"
-              style={{ marginTop: "-20px" }}
-            >
-              <PaginationControls
-                currentPage={currentPage}
-                totalPages={totalPages}
-                pageSize={rowsPerPage}
-                totalRecords={contacts.length}
-                setCurrentPage={setCurrentPage}
-                setPageSize={setPageSize}
-                pageLabel="Contact:"
-              />
-            </div>
-          </div>
+      {/* ── HEADER ── */}
+      <div style={{ padding: "10px 14px", borderBottom: "1px solid #e5e7eb", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <span style={{ fontWeight: 700, fontSize: 14, color: "#111827" }}>Live preview</span>
+        </div>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          {onCollapse && (
+            <button onClick={onCollapse} title="Collapse preview"
+              style={{ padding: "4px 7px", borderRadius: 6, border: "1px solid #e5e7eb", background: "#fff", cursor: "pointer", color: "#9ca3af", fontSize: 14, lineHeight: 1, display: "flex", alignItems: "center" }}>
+              ✕
+            </button>
+          )}
         </div>
       </div>
 
-      {/* ===================== CONTACT DETAILS ROW ===================== */}
-      {selectedContact && (
-        <div
-          className="contact-row-wrapper"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "12px",
-            marginTop: "-15px",
-            backgroundColor: " #f5f6fa",
-          }}
-        >
-          <div
-            className="contact-details"
+      {/* ── CONTACT LIST SELECTOR ── */}
+      <div style={{ padding: "8px 14px", borderBottom: "1px solid #f3f4f6", flexShrink: 0, background: "#fafafa" }}>
+        <div style={{ position: "relative" }}>
+          <select
+            value={selectedDataFileId || ""}
+            onChange={(e) => handleSelectDataFile(Number(e.target.value))}
             style={{
-              display: "flex",
-              gap: "8px",
-              flexWrap: "wrap",
-              border: "1px solid #d1d5db",
-              padding: "10px 10px",
-              borderRadius: "8px",
-              backgroundColor: "#f9fafb",
+              width: "100%", height: 30, fontSize: 12, padding: "0 26px 0 10px",
+              borderRadius: 6, border: "1px solid #d1d5db", background: "#fff",
+              appearance: "none", color: selectedDataFileId ? "#111827" : "#9ca3af", cursor: "pointer",
             }}
           >
-            <span>{safe(selectedContact.full_name)}</span> •
-            <span>{safe(selectedContact.job_title)}</span> •
-            <span>{safe(selectedContact.company_name)}</span> •
-            <span>{safe(selectedContact.country_or_address)}</span>
-          </div>
+            <option value="">— Select contact list —</option>
+            {[...dataFiles]
+              .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
+              .map((df) => <option key={df.id} value={df.id}>{df.name}</option>)}
+          </select>
+          <span style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", pointerEvents: "none", color: "#9ca3af", fontSize: 9 }}>▼</span>
+        </div>
+      </div>
 
-          {/* GENERATE BUTTON */}
+      {/* ── CONTACT CARD + COMPACT PAGINATION ── */}
+      {contacts.length > 0 && (
+        <div style={{ padding: "8px 14px", borderBottom: "1px solid #f3f4f6", display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
+          {selectedContact ? (
+            <>
+              <div style={{
+                width: 34, height: 34, borderRadius: "50%",
+                background: "linear-gradient(135deg, #3f9f42 0%, #16a34a 100%)",
+                color: "#fff", display: "flex", alignItems: "center", justifyContent: "center",
+                fontSize: 12, fontWeight: 700, flexShrink: 0, boxShadow: "0 1px 4px rgba(63,159,66,0.25)",
+              }}>
+                {getInitials(selectedContact)}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: "#111827", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {selectedContact.full_name || "—"}
+                </div>
+                <div style={{ fontSize: 11, color: "#9ca3af", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {[selectedContact.job_title, selectedContact.company_name].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div style={{ flex: 1, fontSize: 12, color: "#9ca3af" }}>No contact selected</div>
+          )}
+          <PaginationControls
+            variant="compact"
+            currentPage={currentPage}
+            totalPages={totalPages}
+            pageSize={rowsPerPage}
+            totalRecords={contacts.length}
+            setCurrentPage={setCurrentPage}
+            setPageSize={setPageSize}
+            showPageSizeDropdown={false}
+            showInfo={false}
+          />
+          {/* Generate sits beside the contact navigation: it acts on whichever
+              contact those arrows land on. */}
           <button
-            className="regenerate-btn"
-            disabled={isGenerating || !isPreviewAllowed}
-            onClick={async () => {
-              await applyContactPlaceholders(selectedContact);
-              if (regenerateExampleOutput) {
-                await regenerateExampleOutput();
-              }
-            }}
+            onClick={handlePreview}
+            disabled={isGenerating || !selectedContactId || !isPreviewAllowed}
+            title="Generate the preview for this contact"
             style={{
-              borderRadius: "12px",
+              padding: "4px 10px", borderRadius: 6, border: "1px solid #d1d5db",
+              background: "#fff", fontSize: 12, cursor: (!selectedContactId || !isPreviewAllowed) ? "not-allowed" : "pointer",
+              color: "#374151", display: "flex", alignItems: "center", gap: 4, flexShrink: 0,
+              opacity: (!selectedContactId || !isPreviewAllowed) ? 0.45 : 1,
             }}
           >
-            {isGenerating ? (
-              <>
-                <Loader2 size={18} className="spinning" />
-                &nbsp; Preview email
-              </>
-            ) : (
-              "Preview email"
-            )}
+            {isGenerating
+              ? <Loader2 size={11} style={{ animation: "spin 1s linear infinite" }} />
+              : <RefreshCw size={11} />}
+            Generate
           </button>
         </div>
       )}
 
-      {/* ===================== TABS HEADER ===================== */}
-      <div
-        className="example-tabs"
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginTop: "0px",
-        }}
-      >
-        <div style={{ display: "flex", gap: "12px" }}>
-          {["output", "pt"].map((t) => {
-            if (t === "pt" && userRole !== "ADMIN") return null;
-
-            return (
-              <button
-                key={t}
-                className={`stage-tab-btn ${activeMainTab === t ? "active" : ""}`}
-                onClick={() => setActiveMainTab(t as any)}
-              >
-                {t.toUpperCase()}
-              </button>
-            );
-          })}
+      {/* ── TABS ── */}
+      <div style={{ padding: "0 14px", borderBottom: "1px solid #e5e7eb", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
+        <div style={{ display: "flex" }}>
+          {(["output", ...(userRole === "ADMIN" ? ["pt"] : [])] as Array<"output" | "pt">).map((t) => (
+            <button key={t} onClick={() => setActiveMainTab(t)}
+              style={{
+                padding: "9px 14px", fontSize: 12, fontWeight: 600, background: "none", border: "none",
+                borderBottom: activeMainTab === t ? "2px solid #3f9f42" : "2px solid transparent",
+                color: activeMainTab === t ? "#3f9f42" : "#9ca3af", cursor: "pointer",
+                letterSpacing: "0.04em", transition: "color 0.15s, border-color 0.15s",
+              }}>
+              {t.toUpperCase()}
+            </button>
+          ))}
         </div>
-
         {activeMainTab === "output" && editableExampleOutput && (
-          <button
-            onClick={saveExampleEmail}
-            title='If this preview looks good then save it as the new "Example output email"'
+          <button onClick={saveExampleEmail}
+            disabled={exampleSaveStatus === "saving"}
             style={{
-              padding: "6px 14px",
-              background: "#3f9f42",
-              color: "white",
-              borderRadius: "6px",
-              fontSize: "14px",
-              fontWeight: 600,
-            }}
-          >
-            Save email
+              fontSize: 12, padding: "3px 12px",
+              background: exampleSaveStatus === "saved" ? "#16a34a" : "#3f9f42",
+              color: "#fff", border: "none", borderRadius: 6,
+              cursor: exampleSaveStatus === "saving" ? "not-allowed" : "pointer",
+              fontWeight: 600, display: "flex", alignItems: "center", gap: 5,
+              minWidth: 92, justifyContent: "center",
+            }}>
+            {exampleSaveStatus === "saving" ? (
+              <>
+                <Loader2 size={12} style={{ animation: "campaign-builder-spin 1s linear infinite" }} />
+                Saving…
+              </>
+            ) : exampleSaveStatus === "saved" ? (
+              <>
+                <CheckCircle size={12} />
+                Saved
+              </>
+            ) : (
+              "Save email"
+            )}
           </button>
         )}
       </div>
 
-      {/* ===================== OUTPUT TAB ===================== */}
-      {activeMainTab === "output" && (
-        <div className="example-body">
-          {editableExampleOutput || exampleOutput ? (
+      {/* ── CONTENT ── */}
+      <div style={{ flex: 1, overflow: "auto" }}>
+        {activeMainTab === "output" && (
+          editableExampleOutput || exampleOutput ? (
+            <div
+              style={{
+                maxWidth:
+                  previewDeviceWidth === "Mobile"
+                    ? "480px"
+                    : previewDeviceWidth === "Tab"
+                      ? "768px"
+                      : "100%",
+                margin: "0 auto",
+              }}
+            >
+              <ExampleEmailEditor
+                value={editableExampleOutput || exampleOutput || ""}
+                onChange={setEditableExampleOutput}
+                showActionButtons
+                finalPrompt={previewFinalPrompt}
+                webSearchData={previewWebSearchData}
+                insightEmails={previewEmails}
+                insightNotes={previewNotes}
+                insightProfessionalSummary={previewProfessionalSummary}
+                onRegenerate={handlePreview}
+                isRegenerating={isGenerating}
+                regenerateDisabled={!selectedContactId || !isPreviewAllowed}
+                showDeviceButton
+                outputEmailWidth={previewDeviceWidth}
+                openDeviceDropdown={openDeviceDropdown}
+                onDeviceDropdownToggle={() => setOpenDeviceDropdown((open) => !open)}
+                onDeviceWidthChange={(width) => {
+                  setPreviewDeviceWidth(width);
+                  setOpenDeviceDropdown(false);
+                }}
+                onExpandEditor={() => setIsEditorExpanded(true)}
+              />
+            </div>
+          ) : (
+            <div style={{ padding: "40px 20px", textAlign: "center" }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "#374151", marginBottom: 6 }}>No preview yet</div>
+              <div style={{ fontSize: 12, color: "#9ca3af", lineHeight: 1.6, maxWidth: 200, margin: "0 auto" }}>
+                Select a contact list and a contact, then click <strong>Generate</strong> to generate a preview.
+              </div>
+              {!isPreviewAllowed && (
+                <div style={{ marginTop: 14, fontSize: 11, color: "#d97706", background: "#fef3c7", borderRadius: 6, padding: "6px 12px", display: "inline-block" }}>
+                  Complete the blueprint first
+                </div>
+              )}
+            </div>
+          )
+        )}
+        {activeMainTab === "pt" && (
+          filledTemplate
+            ? <pre style={{ padding: 16, fontSize: 12, whiteSpace: "pre-wrap", fontFamily: "monospace", color: "#374151", margin: 0 }}>{filledTemplate}</pre>
+            : <p style={{ padding: 20, color: "#9ca3af", fontSize: 13 }}>Filled template will appear here</p>
+        )}
+      </div>
+
+      {/* Expanded editor — the preview panel is narrow, so the expand action
+          opens the same editor over the full window. */}
+      {isEditorExpanded && (
+        <div
+          onClick={() => setIsEditorExpanded(false)}
+          style={{
+            position: "fixed", inset: 0, zIndex: 1000,
+            background: "rgba(0,0,0,0.5)",
+            display: "flex", alignItems: "center", justifyContent: "center", padding: 24,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#fff", borderRadius: 10, padding: 20,
+              width: "90%", maxWidth: 1100, maxHeight: "90vh", overflow: "auto",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+              <span style={{ fontWeight: 600, fontSize: 15, color: "#111827" }}>Example email</span>
+              <button
+                type="button"
+                onClick={() => setIsEditorExpanded(false)}
+                title="Close"
+                style={{ border: "1px solid #e5e7eb", background: "#fff", borderRadius: 6, cursor: "pointer", color: "#6b7280", fontSize: 15, lineHeight: 1, padding: "4px 9px" }}
+              >
+                ✕
+              </button>
+            </div>
             <ExampleEmailEditor
               value={editableExampleOutput || exampleOutput || ""}
               onChange={setEditableExampleOutput}
+              height={520}
             />
-          ) : (
-            <div className="example-placeholder">
-              <div className="how-it-works-box">
-                <div className="how-it-works-title">
-                  <span className="icon">💡</span>
-                  <span>How this works</span>
-                </div>
-
-                <p>
-                  Once enough questions have been answered in the left conversation area, you can preview how your personalized email will look with real contact details.
-                  <br /><br />
-                  First, select from the <b>'Contact list'</b> above and then choose a contact. If you haven't added any contacts yet, then go over to the Contacts section and import or quickly add one or two.
-                  <br /><br />
-                  Now click the <b>'Preview email'</b> button, above right, to see how your email will look.
-                </p>
-
-
-                <br />
-
-                <div className="tip-text">
-                  <span className="icon">⭐</span>
-                  <span>
-                    Tip: You can change the blueprint elements and click <b>'Preview email'</b> again, and the email will update.
-                  </span>
-                </div>
-              </div>
-            </div>
-
-          )}
-        </div>
-      )}
-
-      {/* ===================== PT TAB ===================== */}
-      {activeMainTab === "pt" && (
-        <div className="example-body">
-          {filledTemplate ? (
-            <pre className="filled-template-box">{filledTemplate}</pre>
-          ) : (
-            <p className="example-placeholder">
-              Filled Template will appear here
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* ===================== STAGES TAB ===================== */}
-      {/* {activeMainTab === "stages" && (
-        <div className="stages-container">
-          <div className="stage-tabs">
-            {["search", "data", "summary"].map((t) => (
-              <button
-                key={t}
-                className={`stage-tab ${activeSubStageTab === t ? "active" : ""}`}
-                onClick={() => setActiveSubStageTab(t as any)}
-              >
-                {t === "search"
-                  ? "Search Results"
-                  : t === "data"
-                  ? "All Sourced Data"
-                  : "Sourced Data Summary"}
-              </button>
-            ))}
-          </div>
-
-          <div className="stage-content">
-            {activeSubStageTab === "search" && (
-              <ul className="search-results-list">
-                {searchResults.length > 0 ? (
-                  searchResults.map((url, idx) => (
-                    <li key={idx}>
-                      <a href={url} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
-                        {url}
-                      </a>
-                    </li>
-                  ))
-                ) : (
-                  <p>No search results available.</p>
-                )}
-              </ul>
-            )}
-
-            {activeSubStageTab === "data" && (
-              <pre className="all-sourced-data">{allSourcedData}</pre>
-            )}
-
-            {activeSubStageTab === "summary" && (
-              <div className="sourced-summary">
-                {sourcedSummary || "No summary available."}
-              </div>
-            )}
           </div>
         </div>
-      )} */}
+      )}
     </div>
   );
 };
@@ -1250,13 +1774,94 @@ const RichTextInput: React.FC<{
 
 
 // ====================================================================
+// BLUEPRINT SWITCHER
+// ====================================================================
+// Compact picklist shown next to "Back to blueprints" that lets the user jump
+// straight from one blueprint to another without going back to the list.
+const BlueprintSwitcher: React.FC<{
+  options: BlueprintSwitcherOption[];
+  activeBlueprintId: number | null;
+  isSwitching?: boolean;
+  onChange: (blueprintId: number) => void;
+}> = ({ options, activeBlueprintId, isSwitching = false, onChange }) => {
+  const [isFocused, setIsFocused] = useState(false);
+
+  const hasActive =
+    activeBlueprintId !== null &&
+    options.some((option) => option.id === activeBlueprintId);
+
+  return (
+    <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+      <select
+        value={hasActive ? String(activeBlueprintId) : ""}
+        disabled={isSwitching}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setIsFocused(false)}
+        onChange={(e) => {
+          const nextId = Number(e.target.value);
+          if (!Number.isFinite(nextId) || nextId <= 0) return;
+          if (nextId === activeBlueprintId) return;
+          onChange(nextId);
+        }}
+        title="Switch blueprint"
+        aria-label="Switch blueprint"
+        style={{
+          appearance: "none",
+          WebkitAppearance: "none",
+          MozAppearance: "none",
+          minWidth: 220,
+          maxWidth: 340,
+          padding: "10px 34px 10px 14px",
+          borderRadius: 8,
+          border: `1.5px solid ${isFocused ? "#3f9f42" : "#d1d5db"}`,
+          background: isSwitching ? "#f3f4f6" : "#ffffff",
+          color: hasActive ? "#111827" : "#6b7280",
+          fontSize: 13,
+          fontWeight: 500,
+          lineHeight: "16px",
+          cursor: isSwitching ? "wait" : "pointer",
+          outline: "none",
+          boxShadow: isFocused ? "0 0 0 3px rgba(63, 159, 66, 0.15)" : "none",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {!hasActive && (
+          <option value="" disabled>
+            Select a blueprint
+          </option>
+        )}
+        {options.map((option) => (
+          <option key={option.id} value={String(option.id)}>
+            {option.templateName || `Blueprint #${option.id}`}
+          </option>
+        ))}
+      </select>
+      <ChevronDown
+        size={15}
+        style={{
+          position: "absolute",
+          right: 11,
+          pointerEvents: "none",
+          color: "#6b7280",
+        }}
+      />
+    </div>
+  );
+};
+
+// ====================================================================
 // MAIN COMPONENT
 // ====================================================================
 const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   selectedClient,
+  onBeforeAiChatOpen,
+  onExitBuilder,
+  blueprintOptions,
+  activeBlueprintId = null,
+  onBlueprintChange,
+  isSwitchingBlueprint = false,
 }) => {
   // --- State Management ---
-  const [activeBuildTab, setActiveBuildTab] = useState<BuildSubTab>("chat");
   const [currentAnswer, setCurrentAnswer] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1297,6 +1902,11 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     "",
   );
   const [exampleOutput, setExampleOutput] = useState<string>("");
+  const [previewFinalPrompt, setPreviewFinalPrompt] = useState<string>("");
+  const [previewWebSearchData, setPreviewWebSearchData] = useState<string>("");
+  const [previewEmails, setPreviewEmails] = useState<string>("");
+  const [previewNotes, setPreviewNotes] = useState<string>("");
+  const [previewProfessionalSummary, setPreviewProfessionalSummary] = useState<string>("");
   const [filledTemplate, setFilledTemplate] = useState<string>("");
 
   const [placeholderValues, setPlaceholderValues] = useSessionState<
@@ -1328,11 +1938,18 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     "campaign_selected_model",
     "gpt-5.1",
   );
+  // Self-heal: if a non-OpenAI model was persisted in this session before the
+  // builder was restricted to OpenAI, reset it to the default on mount.
+  useEffect(() => {
+    if (isDeepSeekModel(selectedModel) || isQwenModel(selectedModel)) {
+      setSelectedModel(DEFAULT_BUILDER_MODEL);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [masterPromptExtensive, setMasterPromptExtensive] =
     useSessionState<string>("campaign_master_prompt_extensive", "");
 
   const baseUserId = sessionStorage.getItem("clientId");
-  const [isSectionOpen, setIsSectionOpen] = useState(true);
   const effectiveUserId = selectedClient || baseUserId;
 
   const [templateDefinitions, setTemplateDefinitions] = useState<
@@ -1347,6 +1964,12 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     "",
   );
   const [isLoadingDefinitions, setIsLoadingDefinitions] = useState(false);
+
+  // ---- Saved email signatures (Settings -> Email signature) ---
+  // The signature element is chosen from this list rather than typed into the
+  // blueprint, so every blueprint for a client offers the same sign-offs.
+  const [signatureOptions, setSignatureOptions] = useState<SignatureOption[]>([]);
+  const [signaturesLoading, setSignaturesLoading] = useState(false);
 
   // ---- Datafiles & contacts ---
   const [dataFiles, setDataFiles] = useState<any[]>([]);
@@ -1364,21 +1987,24 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   const [subjectInstructions, setSubjectInstructions] = useState<string>("");
   const [webSearchInstructions, setWebSearchInstructions] = useState<string>("");
   const [formValues, setFormValues] = useState<Record<string, string>>({});
-
-  const [currentPage, setCurrentPage] = useState(1);
-  const rowsPerPage = 1;
-  const setPageSize = () => { };
   const [openedFromTemplateEdit, setOpenedFromTemplateEdit] = useState(false);
+  // true once the user has completed the full wizard or an existing blueprint is loaded
+  const [wizardCompleted, setWizardCompleted] = useState(false);
 
+  // A real example email unlocks the preview mid-wizard; once the blueprint is
+  // built, the preview stays available even for blueprints that never carry an
+  // example email.
   const isPreviewAllowed = React.useMemo(() => {
+    if (wizardCompleted) return true;
     const emailHtml = placeholderValues?.example_output_email;
-    return getPlainTextLength(emailHtml) >= 20;
-  }, [placeholderValues?.example_output_email]);
+    return getPlainTextLength(emailHtml) >= MIN_EXAMPLE_EMAIL_LENGTH;
+  }, [placeholderValues?.example_output_email, wizardCompleted]);
 
-  const isEditMode = React.useMemo(() => {
-    const html = placeholderValues?.example_output_email;
-    return typeof html === "string" && getPlainTextLength(html) >= 20;
-  }, [placeholderValues?.example_output_email]);
+  // isEditMode is driven by explicit completion, NOT by example_output_email content.
+  // This prevents the wizard from jumping to edit mode mid-conversation when the AI
+  // generates example_output_email in the same message as status:complete.
+  const isEditMode = wizardCompleted;
+
 
   // ========================================
   // IMAGE UPLOAD STATE
@@ -1445,25 +2071,14 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     PlaceholderDefinitionUI[]
   >([]);
 
-  const [previewTab, setPreviewTab] = useState<"output" | "pt" | "stages">(
-    "output",
-  );
-
-  const [previewSubTab, setPreviewSubTab] = useState<
-    "search" | "data" | "summary"
-  >("summary");
-  const totalPages = Math.max(
-    1,
-    Math.ceil((contacts.length || 1) / rowsPerPage),
-  );
   const [editableExampleOutput, setEditableExampleOutput] = useState("");
-  const [isGenerating, setIsGenerating] = useState(false);
   const [isSavingElements, setIsSavingElements] = useState(false);
+  // Tracks the example-email save so its button can show Saving… / Saved
+  // inline instead of relying solely on the toast.
+  const [exampleSaveStatus, setExampleSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [activeMainTab, setActiveMainTab] = useState<MainTab>("build");
+  const [activeBuildTab, setActiveBuildTab] = useState<BuildSubTab>("chat");
 
-  const [activeSubStageTab, setActiveSubStageTab] = useState<
-    "search" | "data" | "summary"
-  >("summary");
   const [popupmodalInfo, setPopupModalInfo] = useState({
     open: false,
     title: "",
@@ -1483,11 +2098,6 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
 
   const normalizeCategory = (category: string) =>
     category.trim().toLowerCase();
-
-  const formatCategoryLabel = (category: string) =>
-    category
-      .toLowerCase()
-      .replace(/\b\w/g, (c) => c.toUpperCase());
 
 
 
@@ -1518,6 +2128,8 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
         return;
       }
 
+      setExampleSaveStatus("saving");
+
       await axios.post(
         `${API_BASE_URL}/api/CampaignPrompt/template/update-placeholders`,
         {
@@ -1535,11 +2147,14 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       }));
 
       // showModal("Success", "✅ Example email saved successfully!");
+      setExampleSaveStatus("saved");
+      setTimeout(() => setExampleSaveStatus("idle"), 2500);
       setToastMessage("Example email has been saved");
       setShowSuccessToast(true);
       setTimeout(() => setShowSuccessToast(false), 5000);
     } catch (error) {
       console.error("❌ Save example output failed:", error);
+      setExampleSaveStatus("idle");
       //showModal("Error", "Failed to save example email.");
       setToastMessage("Failed to save example email.");
       setShowErrorToast(true);
@@ -1573,15 +2188,10 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   };
 
   useEffect(() => {
-    if (
-      activeMainTab === "build" &&
-      activeBuildTab === "elements" &&
-      exampleOutput &&
-      !editableExampleOutput
-    ) {
+    if (activeMainTab === "build" && exampleOutput && !editableExampleOutput) {
       setEditableExampleOutput(exampleOutput);
     }
-  }, [activeMainTab, activeBuildTab, exampleOutput]);
+  }, [activeMainTab, exampleOutput]);
 
   // Load selectedTemplateDefinitionId from sessionStorage on mount
   useEffect(() => {
@@ -1626,12 +2236,6 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   }, [selectedTemplateDefinitionId]);
 
   useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [totalPages]);
-
-  useEffect(() => {
     setEditableExampleOutput(exampleOutput || "");
   }, [exampleOutput]);
 
@@ -1673,39 +2277,21 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     }
   }, [placeholderValues]);
 
-  // 1️⃣ Reset page ONLY when contacts list changes
+  // Restore/persist activeMainTab in sessionStorage
   useEffect(() => {
-    if (!selectedDataFileId) return;
-    setCurrentPage(1);
-  }, [selectedDataFileId]);
-
-  // 2️⃣ Apply contact when page changes
-  useEffect(() => {
-    if (!contacts.length) return;
-
-    const contact = contacts[(currentPage - 1) * rowsPerPage];
-    if (!contact || contact.id === selectedContactId) return;
-
-    setSelectedContactId(contact.id);
-    applyContactPlaceholders(contact);
-  }, [currentPage, contacts]);
-
-  useEffect(() => {
-    const main = sessionStorage.getItem(
-      "campaign_activeMainTab",
-    ) as MainTab | null;
-    const build = sessionStorage.getItem(
-      "campaign_activeBuildTab",
-    ) as BuildSubTab | null;
-
+    const main = sessionStorage.getItem("campaign_activeMainTab") as MainTab | null;
     if (main) setActiveMainTab(main);
+    const build = sessionStorage.getItem("campaign_activeBuildTab") as BuildSubTab | null;
     if (build) setActiveBuildTab(build);
   }, []);
 
   useEffect(() => {
     sessionStorage.setItem("campaign_activeMainTab", activeMainTab);
+  }, [activeMainTab]);
+
+  useEffect(() => {
     sessionStorage.setItem("campaign_activeBuildTab", activeBuildTab);
-  }, [activeMainTab, activeBuildTab]);
+  }, [activeBuildTab]);
 
   // ====================================================================
   // LOAD DATA FILES
@@ -1718,6 +2304,72 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       )
       .then((res) => setDataFiles(res.data || []))
       .catch((err) => console.error("Failed to load datafiles", err));
+  }, [effectiveUserId]);
+
+  // ====================================================================
+  // LOAD SAVED EMAIL SIGNATURES
+  // ====================================================================
+  // Mailbox addresses are loaded alongside so the dropdown can name the
+  // account a signature belongs to, exactly as the Settings list does. A
+  // failure there only costs the label, so the signatures still load.
+  useEffect(() => {
+    if (!effectiveUserId) {
+      setSignatureOptions([]);
+      return;
+    }
+
+    let cancelled = false;
+    const normalizeProvider = (provider?: string) => {
+      const value = String(provider || "").trim().toLowerCase();
+      return value === "imap" ? "smtp" : value;
+    };
+
+    const loadSignatures = async () => {
+      setSignaturesLoading(true);
+      try {
+        const [signatureRes, accountRes] = await Promise.all([
+          axios.get(`${API_BASE_URL}/api/Crm/signatures/${effectiveUserId}`),
+          axios
+            .get(`${API_BASE_URL}/api/Crm/email-accounts/${effectiveUserId}`)
+            .catch(() => ({ data: [] as any[] })),
+        ]);
+
+        if (cancelled) return;
+
+        const accounts: any[] = accountRes?.data || [];
+        const options: SignatureOption[] = (signatureRes?.data || []).map(
+          (sig: any) => {
+            const account = accounts.find(
+              (acc) =>
+                Number(acc.id) === Number(sig.outboxId) &&
+                normalizeProvider(acc.provider) === normalizeProvider(sig.provider),
+            );
+            return {
+              id: Number(sig.id),
+              name: sig.signatureName || `Signature ${sig.id}`,
+              html: sig.signatureHtml || "",
+              provider: sig.provider,
+              email: account?.email,
+              isDefault: !!sig.isDefault,
+            };
+          },
+        );
+
+        setSignatureOptions(options);
+      } catch (err) {
+        if (!cancelled) {
+          console.error("Failed to load email signatures", err);
+          setSignatureOptions([]);
+        }
+      } finally {
+        if (!cancelled) setSignaturesLoading(false);
+      }
+    };
+
+    loadSignatures();
+    return () => {
+      cancelled = true;
+    };
   }, [effectiveUserId]);
 
   // ====================================================================
@@ -1743,10 +2395,10 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
         // Set states (async)
         setSelectedTemplateDefinitionId(definitionId);
         setTemplateName(campaignName || "");
-        setIsTyping(true);
 
-        // Load template
+        // Load template — do not set isTyping here; Phase 1 shows after load
         await loadTemplateDefinitionById(definitionId);
+        setIsPreparingAutoStart(false);
 
         // ⛔ DO NOT remove autoStartConversation here
         // Let watcher handle it
@@ -1777,15 +2429,13 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       masterPrompt.trim() !== "" &&
       selectedTemplateDefinitionId !== null
     ) {
-      console.log("⚡ All template data ready — starting conversation now!");
-
-      // Remove flags AFTER readiness is confirmed
+      // Template is ready — navigate to Build > Chat so Phase 1 (choose method) shows.
+      // Do NOT call startConversation() here; the user must pick a method first.
       sessionStorage.removeItem("autoStartConversation");
       sessionStorage.removeItem("openConversationTab");
 
       setActiveMainTab("build");
       setActiveBuildTab("chat");
-      startConversation();
     }
   }, [systemPrompt, masterPrompt, selectedTemplateDefinitionId]);
 
@@ -1796,6 +2446,45 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     div.innerHTML = html;
     return (div.textContent || "").replace(/\s+/g, " ").trim();
   };
+
+  // A signature is not an instruction. Every other rich-text element tells the
+  // model what to write, so cleanRichHtml below keeps only the emphasis that
+  // changes the meaning of a sentence. The signature is the one element that
+  // is reproduced in the mail as it stands, so its colours, sizes, alignment,
+  // logo and link styling are the content - sanitising them away is what left
+  // saved signatures as a flat run of text.
+  //
+  // Everything an attacker could use still goes: DOMPurify drops any tag or
+  // attribute not listed, so there is no script, iframe, form, object or
+  // on* handler, and javascript: URLs are refused by its own URI check.
+  const SIGNATURE_ALLOWED_TAGS = [
+    "b", "strong", "i", "em", "u", "s", "strike", "br", "hr",
+    "p", "div", "span", "font", "small", "sub", "sup",
+    "ul", "ol", "li", "blockquote",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "a", "img",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+  ];
+
+  const SIGNATURE_ALLOWED_ATTR = [
+    "href", "target", "rel", "src", "alt", "title",
+    "style", "align", "valign", "width", "height",
+    "color", "face", "size", "border", "cellpadding", "cellspacing", "colspan", "rowspan",
+  ];
+
+  const cleanSignatureHtml = (html: string) =>
+    DOMPurify.sanitize(html, {
+      ALLOWED_TAGS: SIGNATURE_ALLOWED_TAGS,
+      ALLOWED_ATTR: SIGNATURE_ALLOWED_ATTR,
+      ALLOW_DATA_ATTR: false,
+      KEEP_CONTENT: true,
+    });
+
+  // True for the signature element whatever the blueprint's author named its
+  // key - "signature", "email_signature" and "signature_block" are all in use.
+  // Must match PlaceholderEngine.IsSignatureKey on the API, which decides the
+  // same thing again when it builds the generation prompt.
+  const isSignatureKey = (key: string) => /signature/i.test(key);
 
   const cleanRichHtml = (html: string) => {
     return DOMPurify.sanitize(html, {
@@ -1847,9 +2536,11 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
         meta?.inputType === "richtext" ||
         /signature|body|testimony|html/i.test(key);
 
-      cleaned[key] = isRich
-        ? cleanRichHtml(raw)
-        : stripToText(raw);
+      cleaned[key] = isSignatureKey(key)
+        ? cleanSignatureHtml(raw)
+        : isRich
+          ? cleanRichHtml(raw)
+          : stripToText(raw);
     });
 
     return cleaned;
@@ -1864,10 +2555,12 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     definitions.forEach((placeholder) => {
       const currentValue = withDefaults[placeholder.placeholderKey];
       const defaultValue = placeholder.defaultValue;
+      // Only backfill a default when the field was never set (missing/null).
+      // An explicit empty string means the user intentionally cleared the
+      // field, so we must NOT restore the default — otherwise clearing a
+      // placeholder (e.g. AVOID WORDS) can never be saved as empty.
       const shouldUseDefault =
-        (currentValue === null ||
-          currentValue === undefined ||
-          currentValue === "") &&
+        (currentValue === null || currentValue === undefined) &&
         defaultValue != null &&
         defaultValue !== "";
 
@@ -2079,6 +2772,7 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     setSearchResults([]);
     setAllSourcedData("");
     setSourcedSummary("");
+    setWizardCompleted(false);
 
     if (options?.clearUiPlaceholders) {
       setUiPlaceholders([]);
@@ -2121,8 +2815,13 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   // ====================================================================
   const regenerateExampleOutput = async () => {
     // if (isGenerating) return;
+    const canGeneratePreview = await onBeforeAiChatOpen?.();
+    if (canGeneratePreview === false) {
+      return;
+    }
+
     try {
-      setIsGenerating(true);
+      setIsPreviewLoading(true);
       console.log("🚀 Manual regenerate button clicked");
 
       if (!editTemplateId && !selectedTemplateDefinitionId) {
@@ -2142,199 +2841,105 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       const conversationValues = getConversationPlaceholders(placeholderValues);
       const contactValues = getContactPlaceholders(placeholderValues);
 
-      // Used for SEARCH + replacement checks
-      const mergedForSearch = getMergedPlaceholdersForDisplay(
-        conversationValues,
-        contactValues,
-      );
-
       console.log("📦 Conversation elements:", Object.keys(conversationValues));
       console.log("📇 Contact elements:", Object.keys(contactValues));
 
       // --------------------------------------------------
-      // 2️⃣ SEARCH FLOW (optional)
-      // --------------------------------------------------
-      const hasSearchTermsPlaceholder = masterPrompt.includes(
-        "{hook_search_terms}",
-      );
-      let searchResultSummary = "";
-
-      if (
-        hasSearchTermsPlaceholder &&
-        conversationValues["hook_search_terms"]
-      ) {
-        console.log("🔍 Search terms detected, preparing search API call...");
-
-        if (!conversationValues["vendor_company_email_main_theme"]) {
-          showModal(
-            "Error",
-            '❌ Missing "vendor_company_email_main_theme" value. Please complete the conversation first.',
-          );
-          return;
-        }
-
-        const processedSearchTerm = replacePlaceholdersInString(
-          conversationValues["hook_search_terms"],
-          mergedForSearch,
-        );
-
-        const unreplaced = processedSearchTerm.match(/\{[^}]+\}/g);
-        if (unreplaced) {
-          const missing = unreplaced.map((p) => p.replace(/[{}]/g, ""));
-          showModal("Error", `⚠️ Missing values: ${missing.join(", ")}`);
-          return;
-        }
-
-        const searchInstructionTemplate =
-          webSearchInstructions.trim() || conversationValues["search_objective"] || "";
-
-        if (!searchInstructionTemplate.trim()) {
-          showModal("Error", "❌ Missing search_objective value.");
-          return;
-        }
-
-        const processedInstructions = replacePlaceholdersInString(
-          searchInstructionTemplate,
-          mergedForSearch,
-        );
-
-        try {
-          console.log("📤 Calling Search API...");
-          const searchResponse = await axios.post(
-            `${API_BASE_URL}/api/auth/process`,
-            {
-              searchTerm: processedSearchTerm,
-              instructions: processedInstructions,
-              modelName: selectedModel,
-              searchCount: 5,
-            },
-          );
-
-          const pitch =
-            searchResponse.data?.pitchResponse ||
-            searchResponse.data?.PitchResponse;
-
-          searchResultSummary = pitch?.content || pitch?.Content || "";
-
-          if (searchResultSummary) {
-            conversationValues["search_output_summary"] = searchResultSummary;
-
-            // Update UI (merged, runtime-safe)
-            const updatedMerged = getMergedPlaceholdersForDisplay(
-              conversationValues,
-              contactValues,
-            );
-            setPlaceholderValues(updatedMerged);
-
-            // Save ONLY conversation placeholders
-            const storedId = sessionStorage.getItem("newCampaignId");
-            const activeCampaignId =
-              editTemplateId ?? (storedId ? Number(storedId) : null);
-
-            if (activeCampaignId) {
-              await axios.post(
-                `${API_BASE_URL}/api/CampaignPrompt/template/update`,
-                {
-                  id: activeCampaignId,
-                  placeholderValues: conversationValues,
-                },
-              );
-              await reloadCampaignBlueprint();
-            }
-          }
-        } catch (err: any) {
-          console.error("❌ Search API failed:", err);
-         // showModal("Error", "Search failed. Continuing without search data.");
-         setToastMessage("Search failed. Continuing without search data.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
-        }
-      }
-
-      // --------------------------------------------------
-      // 3️⃣ GENERATE EXAMPLE OUTPUT (IMPORTANT PART)
+      // 2️⃣ + 3️⃣ GENERATE PREVIEW via the real generation endpoint
+      //    Uses the SAME path as actual sending (notes, web search,
+      //    email history, subject) but preview:true → no DB write,
+      //    no credit deduction, no kraft history.
       // --------------------------------------------------
       const storedId = sessionStorage.getItem("newCampaignId");
       const activeCampaignId =
         editTemplateId ?? (storedId ? Number(storedId) : null);
 
       if (!activeCampaignId) {
-       // showModal("Error", "❌ No campaign instance found.");
-       setToastMessage("No campaign instance found.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
+        setToastMessage("No campaign instance found.");
+        setShowErrorToast(true);
+        setTimeout(() => setShowErrorToast(false), 5000);
         return;
       }
 
-      // Merge placeholders (conversation + contact)
+      if (!selectedContactId) {
+        setToastMessage("Select a contact to preview.");
+        setShowErrorToast(true);
+        setTimeout(() => setShowErrorToast(false), 5000);
+        return;
+      }
+
+      // Persist the current campaign placeholder edits so the backend reads
+      // fresh values (runtime-only placeholders are filtered out server-side).
       const mergedAll = getMergedPlaceholdersForDisplay(
         conversationValues,
         contactValues,
       );
-
-      // 🔥 SPLIT PLACEHOLDERS
-      const { persisted } = splitPlaceholders(mergedAll);
-
-      console.log("📧 Generating example output...");
-      console.log("📦 Persisted elements only:", Object.keys(persisted));
-      setIsPreviewLoading(true);
-      const response = await axios.post(
-        `${API_BASE_URL}/api/CampaignPrompt/example/generate`,
+      await axios.post(
+        `${API_BASE_URL}/api/CampaignPrompt/template/update-placeholders`,
         {
-          userId: effectiveUserId,
-          campaignTemplateId: activeCampaignId,
-          model: selectedModel,
-          placeholderValues: mergedAll, // ✅ SEND EVERYTHING
+          templateId: activeCampaignId,
+          placeholderValues: mergedAll,
+        },
+      );
+
+      console.log("📧 Generating preview via generate-single-contact...");
+      setIsPreviewLoading(true);
+
+      const response = await axios.post(
+        `${PITCH_GENERATION_API_BASE_URL}/api/email-generation/generate`,
+        {
+          blueprintId: activeCampaignId,
+          contactId: selectedContactId,
+          clientId: String(effectiveUserId),
+          overwriteExisting: true,
+          preview: true, // ⬅️ no save, no credit, no history
         },
       );
 
       if (response.data?.usage) {
         const u = response.data.usage;
-
-        const inTokens =
-          u.promptTokens ?? u.prompt_tokens ?? u.inputTokens ?? 0;
-        const outTokens =
-          u.completionTokens ?? u.completion_tokens ?? u.outputTokens ?? 0;
-        const cost = u.cost ?? u.totalCost ?? 0;
+        const inTokens = u.totalTokens ?? u.TotalTokens ?? 0;
+        const cost = u.totalCost ?? u.TotalCost ?? 0;
 
         setUsageInfo({
           promptTokens: inTokens,
-          completionTokens: outTokens,
+          completionTokens: 0,
           cost,
         });
 
         setTotalUsage((prev) => ({
           totalInput: prev.totalInput + inTokens,
-          totalOutput: prev.totalOutput + outTokens,
+          totalOutput: prev.totalOutput,
           totalCalls: prev.totalCalls + 1,
           totalCost: prev.totalCost + cost,
         }));
       }
 
-      // Dispatch credit update event after successful API call
-      window.dispatchEvent(
-        new CustomEvent("creditUpdated", {
-          detail: { clientId: effectiveUserId },
-        }),
-      );
-
       if (response.data?.success || response.data?.Success) {
-        const html =
-          response.data.exampleOutput || response.data.ExampleOutput || "";
+        const body =
+          response.data.emailBody || response.data.EmailBody || "";
+        const subject =
+          response.data.emailSubject || response.data.EmailSubject || "";
 
-        const filled =
-          response.data.filledTemplate || response.data.FilledTemplate || "";
-
-        setExampleOutput(html);
-        setFilledTemplate(filled);
-
-        console.log("✅ Example output generated");
+        setExampleOutput(body);
+        const previewInsights = extractGenerationInsights(response.data);
+        setPreviewFinalPrompt(previewInsights.finalPrompt);
+        setPreviewWebSearchData(previewInsights.webSearchData);
+        setPreviewEmails(previewInsights.emails);
+        setPreviewNotes(previewInsights.notes);
+        setPreviewProfessionalSummary(previewInsights.professionalSummary);
+        window.dispatchEvent(
+          new CustomEvent("creditUpdated", {
+            detail: { clientId: String(effectiveUserId) },
+          }),
+        );
+        // subject is available in `subject` if the preview UI wants to show it
+        console.log("✅ Preview generated. Subject:", subject);
         playNotificationSound();
       } else {
-       // showModal("Warning", "⚠️ Example generation returned no output.");
-        setToastMessage("Example generation returned no output.");
-      setShowErrorToast(true);
-      setTimeout(() => setShowErrorToast(false), 5000);
+        setToastMessage("Preview generation returned no output.");
+        setShowErrorToast(true);
+        setTimeout(() => setShowErrorToast(false), 5000);
       }
     } catch (error: any) {
       console.error("❌ regenerateExampleOutput failed:", error);
@@ -2552,7 +3157,7 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       setSearchURLCount(def.searchURLCount || 1);
       setSubjectInstructions(def.subjectInstructions || "");
       setWebSearchInstructions(def.webSearchInstructions || "");
-      setSelectedModel(def.selectedModel);
+      setSelectedModel(toBuilderModel(def.selectedModel));
 
       // ✅ REQUIRED!!!
       setSelectedTemplateDefinitionId(def.id);
@@ -2694,7 +3299,7 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       setMasterPrompt(template.placeholderList || "");
       setMasterPromptExtensive(template.placeholderListExtensive || "");
       setPreviewText(template.masterBlueprintUnpopulated || "");
-      setSelectedModel(template.selectedModel || "gpt-5");
+      setSelectedModel(toBuilderModel(template.selectedModel));
       setSelectedTemplateDefinitionId(template.templateDefinitionId || null);
       setTemplateName(template.templateName || "");
       setSubjectInstructions(template.subjectInstructions || "");
@@ -2741,8 +3346,50 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
         setExampleOutput(template.exampleOutput);
       }
 
+      const loadedExampleEmail = template.placeholderValues?.example_output_email;
+      const hasExistingEmail =
+        typeof loadedExampleEmail === "string" &&
+        getPlainTextLength(loadedExampleEmail) >= MIN_EXAMPLE_EMAIL_LENGTH;
+
+      // An example email is only ONE sign that a saved blueprint is already
+      // built. Blueprints whose type never produces one (or that predate the
+      // example step) are just as finished, so gating edit mode on the email
+      // alone stranded them in the wizard with no way to reach the elements
+      // editor. Saved elements or a conversation that reached the completion
+      // marker count just as well.
+      const savedElementValues = getConversationPlaceholders(
+        template.placeholderValues || {},
+      );
+      const hasSavedElements = Object.entries(savedElementValues).some(
+        ([key, value]) =>
+          key !== "example_output_email" &&
+          typeof value === "string" &&
+          value.trim().length > 0,
+      );
+      const conversationReachedCompletion = (
+        storedConversationMessages || []
+      ).some((message) => {
+        const content = message?.content || "";
+        return (
+          content.includes("==PLACEHOLDER_VALUES_START==") &&
+          content.includes("==PLACEHOLDER_VALUES_END==") &&
+          content.includes('"complete"')
+        );
+      });
+      // A conversation that was started but never completed still owes the user
+      // the wizard — dropping them into the elements editor would abandon a
+      // half-built blueprint mid-question.
+      const hasUnfinishedConversation =
+        loadedMessages.length > 0 && !conversationReachedCompletion;
+
+      const isBuiltBlueprint =
+        hasExistingEmail ||
+        conversationReachedCompletion ||
+        (hasSavedElements && !hasUnfinishedConversation);
+
+      setWizardCompleted(isBuiltBlueprint);
       setActiveMainTab("build");
-      setActiveBuildTab("chat");
+      setActiveBuildTab(isBuiltBlueprint ? "elements" : "chat");
       setConversationStarted(loadedMessages.length > 0);
       setIsTyping(false);
       // setIsEditMode(true);
@@ -2766,6 +3413,11 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   const startEditConversation = async (placeholder: string) => {
     if (!effectiveUserId || !placeholder) {
       console.warn("startEditConversation: missing effectiveUserId or element");
+      return;
+    }
+
+    const canUseAiChat = await onBeforeAiChatOpen?.();
+    if (canUseAiChat === false) {
       return;
     }
 
@@ -2810,8 +3462,9 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
     setMessages([]);
     setConversationStarted(true);
     setIsComplete(false);
+    // Only drive the in-panel "thinking…" indicator (isTyping). Do NOT trigger the
+    // full-screen LoadingSpinner overlay here — the side-panel chat shows its own.
     setIsTyping(true);
-    setIsLoadingTemplate(true);
 
     const currentValue = placeholderValues[placeholder] || "not set";
 
@@ -2902,7 +3555,6 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
       ]);
     } finally {
       setIsTyping(false);
-      setIsLoadingTemplate(false);
     }
   };
 
@@ -3028,7 +3680,8 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
   // ====================================================================
   // AVAILABLE MODELS
   // ====================================================================
-  const availableModels: GPTModel[] = AVAILABLE_AI_MODELS;
+  // The blueprint-generation model is no longer picked here — an admin sets it
+  // once in Settings > AI models and the API resolves it server-side.
 
   // ====================================================================
   // EXTRACT PLACEHOLDERS
@@ -3135,45 +3788,43 @@ const MasterPromptCampaignBuilder: React.FC<EmailCampaignBuilderProps> = ({
 
   }, [masterPrompt]);
 
-  useEffect(() => {
-    const main = sessionStorage.getItem("campaign_activeMainTab") as MainTab;
-    const sub = sessionStorage.getItem(
-      "campaign_activeBuildTab",
-    ) as BuildSubTab;
-
-    if (main) setActiveMainTab(main);
-    if (sub) setActiveBuildTab(sub);
-  }, []);
-
-  useEffect(() => {
-    sessionStorage.setItem("campaign_activeMainTab", activeMainTab);
-    sessionStorage.setItem("campaign_activeBuildTab", activeBuildTab);
-  }, [activeMainTab, activeBuildTab]);
-
   // 🔒 ESSENTIAL placeholders ONLY (from masterPrompt)
   const essentialPlaceholderKeys = React.useMemo(
     () => extractPlaceholders(masterPrompt),
     [masterPrompt],
   );
 
-  const groupedPlaceholders = uiPlaceholders
-    .sort((a, b) => {
-      if (a.categorySequence !== b.categorySequence)
-        return a.categorySequence - b.categorySequence;
-      return a.placeholderSequence - b.placeholderSequence;
-    })
-    .filter(
+  // Group by category first, then order placeholders WITHIN each category by
+  // placeholderSequence only. This mirrors the placeholder manager
+  // (InstructionSetManager) exactly. A global (categorySequence,
+  // placeholderSequence) sort followed by reduce would scramble the order
+  // whenever a category holds placeholders with mixed categorySequence values
+  // — which happens after a placeholder's category is changed via the dropdown
+  // (that updates `category` but not `categorySequence`).
+  const groupedPlaceholders = (() => {
+    const visible = uiPlaceholders.filter(
       (p) =>
         !p.isRuntimeOnly &&
-        (essentialPlaceholderKeys.length === 0 || essentialPlaceholderKeys.includes(p.placeholderKey))
-    )
-    .reduce<Record<string, PlaceholderDefinitionUI[]>>((acc, p) => {
-      if (!acc[p.category]) {
-        acc[p.category] = [];
-      }
-      acc[p.category].push(p);
-      return acc;
-    }, {});
+        (essentialPlaceholderKeys.length === 0 ||
+          essentialPlaceholderKeys.includes(p.placeholderKey))
+    );
+
+    // Category display order: keyed to each category's categorySequence
+    // (last one wins, matching the manager's categoryList).
+    const categorySeq = new Map<string, number>();
+    visible.forEach((p) => categorySeq.set(p.category, p.categorySequence ?? 999));
+    const orderedCategories = Array.from(categorySeq.entries())
+      .sort((a, b) => a[1] - b[1])
+      .map(([name]) => name);
+
+    const grouped: Record<string, PlaceholderDefinitionUI[]> = {};
+    orderedCategories.forEach((category) => {
+      grouped[category] = visible
+        .filter((p) => p.category === category)
+        .sort((a, b) => a.placeholderSequence - b.placeholderSequence);
+    });
+    return grouped;
+  })();
 
   const visibleMessages: Message[] = isPreparingAutoStart ? [] : messages;
   const visiblePlaceholderValues: Record<string, string> = isPreparingAutoStart
@@ -3311,9 +3962,14 @@ const renderPlaceholderInput = (p: PlaceholderDefinitionUI) => {
   // ====================================================================
   // START CONVERSATION
   // ====================================================================
-  const startConversation = async () => {
+  const startConversation = async (initialUserMessage?: string) => {
     if (!effectiveUserId) {
       console.warn("⚠️ No client ID available — cannot start conversation.");
+      return;
+    }
+
+    const canUseAiChat = await onBeforeAiChatOpen?.();
+    if (canUseAiChat === false) {
       return;
     }
 
@@ -3331,13 +3987,11 @@ const renderPlaceholderInput = (p: PlaceholderDefinitionUI) => {
     setAttachedImages([]); // 🔥 clear images after start
 
 
-    setMessages([
-      {
-        type: "bot",
-        content: INITIAL_BLUEPRINT_WELCOME_MESSAGE,
-        timestamp: new Date(),
-      },
-    ]);
+    setMessages(
+      initialUserMessage
+        ? [{ type: "user", content: initialUserMessage, timestamp: new Date() }]
+        : [{ type: "bot", content: INITIAL_BLUEPRINT_WELCOME_MESSAGE, timestamp: new Date() }]
+    );
 
     const cleanAssistantMessage = (text: string): string => {
       if (!text) return "";
@@ -3353,19 +4007,14 @@ const renderPlaceholderInput = (p: PlaceholderDefinitionUI) => {
     try {
       const campaignTemplateId = getStoredCampaignId();
 
-      const response = await axios.post(
-        `${API_BASE_URL}/api/CampaignPrompt/chat`,
-        {
-          userId: effectiveUserId,
-          campaignTemplateId,
-          message: masterPrompt,
-          images: attachedImages, // 🔥 ADD THIS
-
-          systemPrompt: systemPrompt,
-          model: selectedModel, // ✅ Use selected model
-        },
-      );
-
+      const response = await axios.post(`${API_BASE_URL}/api/CampaignPrompt/chat`, {
+    userId: effectiveUserId,
+    campaignTemplateId,
+    message: initialUserMessage ?? masterPrompt,
+    images: attachedImages,
+    systemPrompt,
+    model: selectedModel,
+      });
       // Dispatch credit update event after successful API call
       window.dispatchEvent(
         new CustomEvent("creditUpdated", {
@@ -3473,18 +4122,20 @@ const parsePlaceholdersSafe = (block: string) => {
   return dict;
 };
 
-  const handleSendMessage = async () => {
+  const handleSendMessage = async (overrideText?: string) => {
+    const answerText = (overrideText ?? currentAnswer).trim();
     if (
       isTyping ||
       !effectiveUserId ||
-      (currentAnswer.trim() === "" && attachedImages.length === 0)
+      (answerText === "" && attachedImages.length === 0)
     ) {
       return;
     }
 
-
-    // capture the user's text before we clear it
-    const answerText = currentAnswer.trim();
+    const canUseAiChat = await onBeforeAiChatOpen?.();
+    if (canUseAiChat === false) {
+      return;
+    }
 
     const imagesToSend = [...attachedImages];
 
@@ -3764,8 +4415,6 @@ const parsePlaceholdersSafe = (block: string) => {
   // RESET ALL
   // ====================================================================
   const resetAll = () => {
-    if (isEditMode) return;
-
     if (effectiveUserId) {
       axios
         .post(
@@ -3809,18 +4458,6 @@ const parsePlaceholdersSafe = (block: string) => {
     const isAdmin = isAdminString === "true"; // Correct comparison
     setUserRole(isAdmin ? "ADMIN" : "USER");
   }, []);
-
-  const [instructionSubTab, setInstructionSubTab] = useState<
-    | "ai_new"
-    | "ai_edit"
-    | "placeholder_short"
-    | "placeholders"
-    | "ct"
-    | "web_search_instructions"
-    | "subject_instructions" // ⭐ NEW
-  >("ai_new");
-
-  const isEditingDefinition = selectedTemplateDefinitionId !== null;
 
   const createNewInstruction = () => {
     setSelectedTemplateDefinitionId(null); // remove dropdown selection
@@ -3925,24 +4562,6 @@ const parsePlaceholdersSafe = (block: string) => {
     }
   };
 
-  const [expandedPlaceholder, setExpandedPlaceholder] = useState<{
-    key: string;
-    friendlyName: string;
-  } | null>(null);
-
-  const [expandedDraft, setExpandedDraft] = useState("");
-
-  const editorRef = useRef<HTMLDivElement | null>(null);
-
-  const saveExpandedContent = () => {
-    if (!expandedPlaceholder || !editorRef.current) return;
-
-    setFormValues((prev) => ({
-      ...prev,
-      [expandedPlaceholder.key]: editorRef.current?.innerHTML ?? "",
-    }));
-  };
-
   function SimpleTextarea({
     value,
     onChange,
@@ -3971,110 +4590,6 @@ const parsePlaceholdersSafe = (block: string) => {
     );
   }
 
-  const movePlaceholder = (key: string, direction: "up" | "down") => {
-    setUiPlaceholders((prev) => {
-      const current = prev.find((p) => p.placeholderKey === key);
-      if (!current) return prev;
-
-      const category = current.category;
-
-      // 1️⃣ Get placeholders only inside this category
-      const sameCategory = prev
-        .filter((p) => p.category === category)
-        .sort((a, b) => a.placeholderSequence - b.placeholderSequence);
-
-      // 2️⃣ Find index inside category block
-      const idx = sameCategory.findIndex((p) => p.placeholderKey === key);
-
-      if (idx === -1) return prev;
-
-      // 3️⃣ Move inside category
-      if (direction === "up" && idx > 0) {
-        [sameCategory[idx - 1], sameCategory[idx]] = [
-          sameCategory[idx],
-          sameCategory[idx - 1],
-        ];
-      }
-
-      if (direction === "down" && idx < sameCategory.length - 1) {
-        [sameCategory[idx], sameCategory[idx + 1]] = [
-          sameCategory[idx + 1],
-          sameCategory[idx],
-        ];
-      }
-
-      // 4️⃣ Reassign NEW placeholderSequence inside this category only
-      sameCategory.forEach((p, i) => {
-        p.placeholderSequence = i + 1;
-      });
-
-      // 5️⃣ Merge back into full UI list
-      return prev.map((p) =>
-        p.category === category
-          ? sameCategory.find((x) => x.placeholderKey === p.placeholderKey)!
-          : p,
-      );
-    });
-  };
-
-  const categoryList = React.useMemo(() => {
-    const map = new Map<string, number>();
-
-    uiPlaceholders.forEach((p) => {
-      map.set(p.category, p.categorySequence ?? 999);
-    });
-
-    return Array.from(map.entries())
-      .map(([name, seq]) => ({ name, seq }))
-      .sort((a, b) => a.seq - b.seq);
-  }, [uiPlaceholders]);
-
-  const moveCategory = (category: string, direction: "up" | "down") => {
-    setUiPlaceholders((prev) => {
-      // 1️⃣ Build clean category list with FIXED default sequences
-      let categories = Array.from(new Set(prev.map((p) => p.category)));
-
-      // Assign proper sequential numbers (1,2,3...)
-      let categorySeqList = categories.map((cat, idx) => ({
-        name: cat,
-        seq: prev.find((p) => p.category === cat)?.categorySequence ?? idx + 1,
-      }));
-
-      // 2️⃣ Sort by sequence
-      categorySeqList.sort((a, b) => a.seq - b.seq);
-
-      // 3️⃣ Find target category index
-      const index = categorySeqList.findIndex((c) => c.name === category);
-      if (index === -1) return prev;
-
-      // 4️⃣ Swap UP
-      if (direction === "up" && index > 0) {
-        const tmp = categorySeqList[index - 1].seq;
-        categorySeqList[index - 1].seq = categorySeqList[index].seq;
-        categorySeqList[index].seq = tmp;
-      }
-
-      // 5️⃣ Swap DOWN
-      if (direction === "down" && index < categorySeqList.length - 1) {
-        const tmp = categorySeqList[index + 1].seq;
-        categorySeqList[index + 1].seq = categorySeqList[index].seq;
-        categorySeqList[index].seq = tmp;
-      }
-
-      // 6️⃣ Normalize sequences again (1,2,3…)
-      categorySeqList = categorySeqList
-        .sort((a, b) => a.seq - b.seq)
-        .map((c, idx) => ({ ...c, seq: idx + 1 }));
-
-      // 7️⃣ Apply NEW sequence numbers to each placeholder
-      return prev.map((p) => ({
-        ...p,
-        categorySequence:
-          categorySeqList.find((c) => c.name === p.category)?.seq ??
-          p.categorySequence,
-      }));
-    });
-  };
 
 
   const deletePlaceholderDefinition = async (placeholderKey: string) => {
@@ -4148,107 +4663,52 @@ const parsePlaceholdersSafe = (block: string) => {
   // ====================================================================
   return (
     <div className="email-campaign-builder !p-[0]">
-      {/* ================= TOP TABS ================= */}
+      {/* ================= BACK-TO-BLUEPRINTS BUTTON ================= */}
+      {/* Single, always-visible exit control shown at the top of every step/UI
+          of the builder (replaces the per-step "Cancel" buttons). Rendered in
+          normal flow above the main container so it sits above each step's
+          content instead of floating over it. */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+          padding: "12px 16px 0",
+        }}
+      >
+        <button
+          onClick={() => (onExitBuilder ? onExitBuilder() : resetAll())}
+          title="Back to blueprints"
+          style={{
+            ...lessPriorityButtonStyle,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          <FontAwesomeIcon icon={faAngleLeft} /> Back to blueprints
+        </button>
 
-      <div className="sticky-tabs">
-        <ul className="flex items-center gap-6">
-          {/* LEFT TABS */}
-
-          {/* ================= ADMIN USAGE PANEL ================= */}
-          {userRole === "ADMIN" && usageInfo && (
-            <div
-              style={{
-                marginTop: "4px",
-                padding: "6px 10px",
-                background: "#f1f5f9",
-                border: "1px solid #e2e8f0",
-                borderRadius: "6px",
-                fontSize: "11px",
-                lineHeight: "1.3",
-                display: "inline-block",
-              }}
-            >
-              {/* Last Call */}
-              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                <strong>Last:</strong>
-                <span>In {usageInfo.promptTokens ?? 0}</span>
-                <span>Out {usageInfo.completionTokens ?? 0}</span>
-                <span>💲{(usageInfo.cost ?? 0).toFixed(6)}</span>
-              </div>
-
-              {/* Total */}
-              {totalUsage.totalCost > 0 && (
-                <div
-                  style={{
-                    marginTop: "2px",
-                    display: "flex",
-                    gap: "10px",
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <strong>Total:</strong>
-                  <span>In {totalUsage.totalInput}</span>
-                  <span>Out {totalUsage.totalOutput}</span>
-                  <span>💲{totalUsage.totalCost.toFixed(6)}</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {userRole === "ADMIN" && (
-            <div className="flex items-center gap-2">
-              {["build", "instructions"].map((t) => (
-                <li key={t}>
-                  <button
-                    className={activeMainTab === t ? "active" : ""}
-                    onClick={() => setActiveMainTab(t as any)}
-                  >
-                    {t === "build" ? "Build" : "Instructions set"}
-                  </button>
-                </li>
-              ))}
-
-              {/* VT TAB */}
-              <li>
-                <button
-                  className={activeMainTab === "ct" ? "active" : ""}
-                  onClick={() => setActiveMainTab("ct")}
-                >
-                  VT
-                </button>
-              </li>
-            </div>
-          )}
-          {/* RIGHT SIDE — Notifications */}
-          <li className="flex items-center gap-0 cursor-pointer ml-[12px]">
-            <span
-              style={{ color: "#3f9f42", fontWeight: 500 }}
-              className="text-[20px]"
-              title={soundEnabled ? "Notifications ON" : "Notifications OFF"}
-              onClick={toggleNotifications}
-            >
-              🔔
-            </span>
-
-            <img
-              src={soundEnabled ? toggleOn : toggleOff}
-              alt="Notifications Toggle"
-              className="ml-[5px] mt-[4px]"
-              style={{
-                height: "30px",
-                objectFit: "contain",
-                borderRadius: "12px",
-              }}
-              onClick={toggleNotifications}
-            />
-          </li>
-        </ul>
+        {/* ---- BLUEPRINT SWITCHER ----
+            Rendered whenever the parent supplies options (Template.tsx passes the
+            blueprints in scope for the current user). Changing the selection
+            reloads the whole builder against the chosen blueprint; a completed
+            blueprint (one that already has an example output email) opens
+            straight in edit mode. */}
+        {blueprintOptions && blueprintOptions.length > 0 && (
+          <BlueprintSwitcher
+            options={blueprintOptions}
+            activeBlueprintId={activeBlueprintId}
+            isSwitching={isSwitchingBlueprint}
+            onChange={(id) => onBlueprintChange?.(id)}
+          />
+        )}
       </div>
 
       {/* ================= LOADING OVERLAYS ================= */}
       {isLoadingTemplate && <LoadingSpinner message="Loading template for editing..." />}
       {isLoadingDefinitions && <LoadingSpinner message="Loading blueprint definitions..." />}
-      {isSavingElements && <LoadingSpinner message="Saving elements..." />}
 
       {/* ================= MAIN CONTAINER ================= */}
       <div className="campaign-builder-container !p-[0]">
@@ -4262,937 +4722,134 @@ const parsePlaceholdersSafe = (block: string) => {
 
           {/* ================= BUILD TAB ================= */}
           {activeMainTab === "build" && (
-            <>
-              {/* ================= SPLIT LAYOUT ================= */}
-              <div className="flex gap-4 h-[calc(100vh-200px)] mt-[10px]">
-                {/* RIGHT: Show Preview Button (only when closed) */}
-                {/* <div className="absolute right-[0] top-[8] z-[100]">
-                  <button
-                    className="show-preview-btn !rounded-[4px]"
-                    onClick={() => setIsSectionOpen(!isSectionOpen)}
-                  >
-                    <span className="flex items-center gap-[5px]">
-                      <FontAwesomeIcon
-                        icon={isSectionOpen ? faAngleRight : faAngleLeft}
-                        className="text-[#ffffff] text-md"
-                      />
-                      <span>
-                        {isSectionOpen ? "Hide" : "Show"} email preview
-                      </span>
-                    </span>
-                  </button>
-                </div> */}
-                {/* ================= LEFT PANEL ================= */}
-                <div
-                  style={{
-                    flex: 1,
-                    width: isSectionOpen ? "50%" : "100%",
-                    transition: "all 0.25s ease",
-                  }}
-                >
-                  {/* ================= BUILD SUBTAB HEADER ROW ================= */}
-                  <div className="build-subtabs-row !pb-[0]">
-                    {/* LEFT: Chat / Elements tabs */}
-                    <div className="build-subtabs !gap-[0]">
-                      {["chat", "elements"].map((t) => (
-                        <button
-                          key={t}
-                          className={activeBuildTab === t ? "active" : ""}
-                          onClick={() => setActiveBuildTab(t as any)}
-                        >
-                          {t === "chat" ? "Chat" : "Elements"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  {activeBuildTab === "chat" && (
-                    <ConversationTab
-                      conversationStarted={conversationStarted}
-                      messages={visibleMessages}
-                      isTyping={isTyping}
-                      isComplete={isComplete}
-                      currentAnswer={currentAnswer}
-                      setCurrentAnswer={setCurrentAnswer}
-                      handleSendMessage={handleSendMessage}
-                      handleKeyPress={handleKeyPress}
-                      resetAll={resetAll}
-                      isEditMode={isEditMode}
-                      availablePlaceholders={extractPlaceholders(masterPrompt)}
-                      placeholderValues={visiblePlaceholderValues}
-                      onPlaceholderSelect={startEditConversation}
-                      selectedPlaceholder={selectedPlaceholder}
-                      setIsTyping={setIsTyping}
-                      exampleOutput={exampleOutput}
-                      regenerateExampleOutput={regenerateExampleOutput}
-                      dataFiles={dataFiles}
-                      contacts={contacts}
-                      selectedDataFileId={selectedDataFileId}
-                      selectedContactId={selectedContactId}
-                      handleSelectDataFile={handleSelectDataFile}
-                      setSelectedContactId={setSelectedContactId}
-                      applyContactPlaceholders={applyContactPlaceholders}
-                      searchResults={searchResults}
-                      allSourcedData={allSourcedData}
-                      sourcedSummary={sourcedSummary}
-                      filledTemplate={filledTemplate}
-                      groupedPlaceholders={visibleGroupedPlaceholders}
-                      initialExampleEmail={initialExampleEmail}
-                      selectedElement={selectedElement}
-                      attachedImages={attachedImages}
-                      setAttachedImages={setAttachedImages}
-                      handleImageUpload={uploadImage}
-                    />
-                  )}
-
-                  {activeBuildTab === "elements" && (
-                    <ElementsTab
-                      groupedPlaceholders={visibleGroupedPlaceholders}
-                      formValues={visibleFormValues}
-                      setFormValues={setFormValues}
-                      setExpandedKey={(key, friendlyName) => {
-                        setExpandedPlaceholder({ key, friendlyName });
-
-                        // ⭐ CRITICAL FIX
-                        setExpandedDraft(formValues[key] || "");
-                      }}
-                      saveAllPlaceholders={saveAllPlaceholders}
-                      dataFiles={dataFiles}
-                      contacts={contacts}
-                      selectedDataFileId={selectedDataFileId}
-                      selectedContactId={selectedContactId}
-                      handleSelectDataFile={handleSelectDataFile}
-                      setSelectedContactId={setSelectedContactId}
-                      applyContactPlaceholders={applyContactPlaceholders}
-                      renderPlaceholderInput={renderPlaceholderInput}
-                    />
-                  )}
-                </div>
-
-                {/* ================= RIGHT PANEL (EMAIL PREVIEW) ================= */}
-                {isSectionOpen && (
-                  <div
-                    style={{
-                      flex: 1,
-                      width: "50%",
-                      paddingLeft: "12px",
-                      position: "relative",
-                    }}
-                  >
-                    <div className="flex justify-between min-h-[44px] items-center">
-                      <div className="bg-white px-5 py-2 border border-gray-300 border-b-0 rounded-t-md">
-                        <h3 className="font-[600] flex items-center" style={{ color: '#3f9f42' }}>
-                          Email preview
-                        </h3>
-                      </div>
-                      <button
-                        className="!rounded-[4px] bg-[#e4ffe5] text-[#3f9f42] font-[600] text-[14px] px-[12px] py-[6px] border-2 border-dashed border-[#b3c7b4] shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]"
-                        onClick={() => setIsSectionOpen(false)}
-                        title="Hide preview"
-                      >
-                        <span className="flex items-center gap-[5px]">
-                          <FontAwesomeIcon
-                            icon={faAngleRight}
-                            className="text-[#3f9f42] text-md"
-                          />
-                          <span>Hide email preview</span>
-                        </span>
-                      </button>
-                    </div>
-
-                    {/* Collapse Button */}
-                    {/* <button
-                      onClick={() => setIsSectionOpen(false)}
-                      title="Collapse preview"
-                      style={{
-                        position: "absolute",
-                        top: "12px",
-                        left: "-14px",
-                        zIndex: 20,
-                        width: "40px",
-                        height: "40px",
-                        borderRadius: "50%",
-                        border: "1px solid #d1d5db",
-                        background: "#fff",
-                        cursor: "pointer",
-                        fontWeight: 700,
-                      }}
-                    >
-                      <FontAwesomeIcon
-                          icon={faAngleRight}
-                          className="text-[#333333] text-[30px]"
-                        />
-                    </button> */}
-
-                    <ExampleOutputPanel
-                      dataFiles={dataFiles}
-                      contacts={contacts}
-                      selectedDataFileId={selectedDataFileId}
-                      selectedContactId={selectedContactId}
-                      handleSelectDataFile={handleSelectDataFile}
-                      setSelectedContactId={setSelectedContactId}
-                      applyContactPlaceholders={applyContactPlaceholders}
-                      exampleOutput={exampleOutput}
-                      editableExampleOutput={editableExampleOutput}
-                      setEditableExampleOutput={setEditableExampleOutput}
-                      saveExampleEmail={saveExampleEmail}
-                      isGenerating={isPreviewLoading}
-                      regenerateExampleOutput={regenerateExampleOutput}
-                      currentPage={currentPage}
-                      totalPages={totalPages}
-                      rowsPerPage={rowsPerPage}
-                      setCurrentPage={setCurrentPage}
-                      setPageSize={setPageSize}
-                      activeMainTab={previewTab}
-                      setActiveMainTab={setPreviewTab}
-                      activeSubStageTab={previewSubTab}
-                      setActiveSubStageTab={setPreviewSubTab}
-                      filledTemplate={filledTemplate}
-                      searchResults={searchResults}
-                      allSourcedData={allSourcedData}
-                      sourcedSummary={sourcedSummary}
-                      isPreviewAllowed={isPreviewAllowed}
-                    />
-                  </div>
-                )}
-                {isSectionOpen === false &&
-                  <div className="flex">
-                    <button
-                      className="!rounded-[4px] bg-[#e4ffe5] text-[#3f9f42] font-[600] text-[20px] w-[50px] border-2 border-dashed border-[#b3c7b4] shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]"
-                      onClick={() => setIsSectionOpen(!isSectionOpen)}
-                    >
-                      <span className="flex items-center gap-[5px] rotate-90 pb-[3px] -mt-[46px]">
-                        <span className="nowrap">
-                          {isSectionOpen === false && "Show email preview"}
-                        </span>
-                        <FontAwesomeIcon
-                          icon={isSectionOpen ? faAngleLeft : faCircleLeft}
-                          className="text-[#3f9f42] text-md -rotate-90 pr-[2px]"
-                        />
-                      </span>
-                    </button>
-                  </div>
-                }
-              </div>
-            </>
+            <BlueprintBuilderPanel
+              conversationStarted={conversationStarted}
+              messages={visibleMessages}
+              isTyping={isTyping}
+              isComplete={isComplete}
+              currentAnswer={currentAnswer}
+              setCurrentAnswer={setCurrentAnswer}
+              handleSendMessage={handleSendMessage}
+              handleKeyPress={handleKeyPress}
+              resetAll={resetAll}
+              onExitBuilder={onExitBuilder}
+              isEditMode={isEditMode}
+              selectedPlaceholder={selectedPlaceholder}
+              onPlaceholderSelect={startEditConversation}
+              setIsTyping={setIsTyping}
+              placeholderValues={visiblePlaceholderValues}
+              groupedPlaceholders={visibleGroupedPlaceholders}
+              formValues={visibleFormValues}
+              setFormValues={setFormValues}
+              renderPlaceholderInput={renderPlaceholderInput}
+              saveAllPlaceholders={saveAllPlaceholders}
+              isSavingElements={isSavingElements}
+              signatureOptions={signatureOptions}
+              signaturesLoading={signaturesLoading}
+              exampleOutput={exampleOutput}
+              editableExampleOutput={editableExampleOutput}
+              setEditableExampleOutput={setEditableExampleOutput}
+              previewFinalPrompt={previewFinalPrompt}
+              previewWebSearchData={previewWebSearchData}
+              previewEmails={previewEmails}
+              previewNotes={previewNotes}
+              previewProfessionalSummary={previewProfessionalSummary}
+              filledTemplate={filledTemplate}
+              isPreviewLoading={isPreviewLoading}
+              regenerateExampleOutput={regenerateExampleOutput}
+              saveExampleEmail={saveExampleEmail}
+              exampleSaveStatus={exampleSaveStatus}
+              isPreviewAllowed={isPreviewAllowed}
+              dataFiles={dataFiles}
+              contacts={contacts}
+              selectedDataFileId={selectedDataFileId}
+              selectedContactId={selectedContactId}
+              handleSelectDataFile={handleSelectDataFile}
+              setSelectedContactId={setSelectedContactId}
+              applyContactPlaceholders={applyContactPlaceholders}
+              searchResults={searchResults}
+              allSourcedData={allSourcedData}
+              sourcedSummary={sourcedSummary}
+              editTemplateId={editTemplateId}
+              initialExampleEmail={initialExampleEmail}
+              selectedElement={selectedElement}
+              attachedImages={attachedImages}
+              setAttachedImages={setAttachedImages}
+              handleImageUpload={uploadImage}
+              activeBuildTab={activeBuildTab}
+              setActiveBuildTab={setActiveBuildTab}
+              onBeforeAiChatOpen={onBeforeAiChatOpen}
+              onApprove={() => { setWizardCompleted(true); setActiveBuildTab("elements"); }}
+              onStartConversation={(method, msg) => startConversation(msg)}
+              isTemplateLoading={isPreparingAutoStart}
+              ConversationTabComponent={ConversationTab}
+              ExampleOutputPanelComponent={ExampleOutputPanel}
+              userRole={userRole}
+              usageInfo={usageInfo}
+              totalUsage={totalUsage}
+              onShowInstructions={() => setActiveMainTab("instructions")}
+              onShowVT={() => setActiveMainTab("ct")}
+            />
           )}
 
           {/* ================= INSTRUCTIONS TAB ================= */}
-          {activeMainTab === "instructions" && (
-            <div className="instructions-wrapper ">
-              {/* =======================================================
-                    TOP HEADER SECTION (Picklist + Inputs + Buttons)
-                 ======================================================== */}
-              <div className="instructions-header !px-[0]">
-                {/* Load Template Definition */}
-                <div className="load-template-box">
-                  <label className="section-label">
-                    Load existing template definition
-                  </label>
-                  <select
-                    className="definition-select"
-                    value={selectedTemplateDefinitionId || ""}
-                    onChange={(e) => {
-                      const id = Number(e.target.value);
-                      if (id) loadTemplateDefinitionById(id);
-                    }}
-                  >
-                    <option value="">-- Select a template definition --</option>
-                    {templateDefinitions.map((def) => (
-                      <option key={def.id} value={def.id}>
-                        {def.templateName} (Used {def.usageCount} times)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="input-row">
-                  {/* Template Name */}
-                  <div className="template-name-box">
-                    <label className="section-label">Template name</label>
-                    <input
-                      type="text"
-                      value={templateName}
-                      onChange={(e) => setTemplateName(e.target.value)}
-                      placeholder="Enter template name"
-                      className="text-input"
-                    />
-                  </div>
-
-                  {/* Model Picker */}
-                  <div className="model-select-box">
-                    <label className="section-label">Select AI model</label>
-                    <select
-                      className="definition-select"
-                      value={selectedModel}
-                      onChange={(e) => setSelectedModel(e.target.value)}
-                    >
-                      {availableModels.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="search-count-box">
-                    <label className="section-label">Search URL count</label>
-                    <select
-                      className="definition-select"
-                      value={searchURLCount}
-                      onChange={(e) =>
-                        setSearchURLCount(Number(e.target.value))
-                      }
-                    >
-                      {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Save + Start Buttons */}
-                  <div className="button-row">
-                    {/* Save new definition */}
-                    {/* Save new template definition */}
-                    {selectedTemplateDefinitionId === null && (
-                      <button
-                        className="save-btn"
-                        onClick={saveTemplateDefinition}
-                        disabled={isSavingDefinition}
-                        style={{
-                          borderRadius: "12px",
-                        }}
-                      >
-                        {isSavingDefinition
-                          ? "Saving..."
-                          : "Save template definition"}
-                      </button>
-                    )}
-
-                    {/* Update existing template */}
-                    {selectedTemplateDefinitionId !== null && (
-                      <button
-                        className="save-btn"
-                        style={{ background: "#2563eb", borderRadius: "12px" }}
-                        onClick={updateTemplateDefinition}
-                        disabled={isSavingDefinition}
-                      >
-                        {isSavingDefinition
-                          ? "Updating..."
-                          : "Update template definition"}
-                      </button>
-                    )}
-
-                    <button
-                      className="start-btn"
-                      onClick={startConversation}
-                      disabled={!selectedTemplateDefinitionId}
-                      style={{
-                        borderRadius: "12px",
-                      }}
-                    >
-                      Start filling placeholders →
-                    </button>
-                    <button className="new-btn" onClick={createNewInstruction} style={{
-                      borderRadius: "12px",
-                    }}>
-                      + New instruction
-                    </button>
-                  </div>
-                  {selectedTemplateDefinitionId !== null && (
-                    <button
-                      className="delete-btn"
-                      style={{ background: "#dc2626", color: "white", borderRadius: "12px" }}
-                      onClick={deleteTemplateDefinition}
-                    >
-                      Delete
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* =======================================================
-       INTERNAL SUB-TABS
-    ======================================================== */}
-              <div className="instruction-subtabs">
-                {[
-                  ["ai_new", "AI instructions (new blueprint)"],
-                  ["ai_edit", "AI instructions (edit blueprint)"],
-                  ["placeholder_short", "Placeholders list (essential)"],
-                  ["placeholders", "Placeholder manager"],
-                  ["ct", "UT "],
-                  ["subject_instructions", "Email subject instructions"],
-                  ["web_search_instructions", "Web search instructions"],
-                ].map(([key, label]) => (
-                  <button
-                    key={key}
-                    className={`subtab-btn ${instructionSubTab === key ? "active" : ""}`}
-                    onClick={() => setInstructionSubTab(key as any)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              {/* =======================================================
-    INTERNAL TAB CONTENT
-======================================================= */}
-              <div className="instruction-subtab-content">
-                {instructionSubTab === "ai_new" && (
-                  <SimpleTextarea
-                    value={systemPrompt}
-                    onChange={(e: any) => setSystemPrompt(e.target.value)}
-                    placeholder="AI instructions (new blueprint)..."
-                  />
-                )}
-
-                {instructionSubTab === "ai_edit" && (
-                  <SimpleTextarea
-                    value={systemPromptForEdit}
-                    onChange={(e: any) =>
-                      setSystemPromptForEdit(e.target.value)
-                    }
-                    placeholder="AI instructions (edit blueprint)..."
-                  />
-                )}
-
-                {instructionSubTab === "placeholder_short" && (
-                  <SimpleTextarea
-                    value={masterPrompt}
-                    onChange={(e: any) => setMasterPrompt(e.target.value)}
-                    placeholder="Short placeholder list..."
-                  />
-                )}
-
-                {instructionSubTab === "placeholders" && (
-                  <div
-                    style={{
-                      background: "#fff",
-                      border: "1px solid #e5e7eb",
-                      borderRadius: "8px",
-                      padding: "20px",
-                    }}
-                  >
-                    <h3
-                      style={{
-                        fontSize: "18px",
-                        fontWeight: 600,
-                        marginBottom: "16px",
-                      }}
-                    >
-                      Placeholder manager
-                    </h3>
-
-                    {/* HEADER */}
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "2fr 2fr 2fr 2fr 2fr 2fr 1fr 1fr 60px 60px",
-                        gap: "10px",
-                        fontWeight: 600,
-                        fontSize: "13px",
-                        color: "#374151",
-                        marginBottom: "10px",
-                      }}
-                    >
-                      <div>Placeholder</div>
-                      <div>Friendly name</div>
-                      <div>Category</div>
-                      <div>Input / Options</div>
-                      <div>Default value</div>
-                      <div>Help link</div>
-                      <div>Size</div>
-                      <div>Expand</div>
-                      <div>Move</div>
-                      <div>Delete</div>
-
-                    </div>
-
-                    {/* ======================================================
-                      CATEGORY GROUPS (replaces the old uiPlaceholders.map)
-                    ====================================================== */}
-                    {categoryList.map((cat) => (
-                      <div key={cat.name} style={{ marginBottom: "20px" }}>
-                        {/* CATEGORY HEADER */}
-                        <div
-                          style={{
-                            fontWeight: 700,
-                            fontSize: "16px",
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            margin: "12px 0 8px 0",
-                            borderBottom: "1px solid #e5e7eb",
-                            paddingBottom: "6px",
-                          }}
-                        >
-                          <span>{formatCategoryLabel(cat.name)}</span>
-
-                          <div style={{ display: "flex", gap: "6px" }}>
-                            <button
-                              style={{
-                                padding: "4px 8px",
-                                borderRadius: "6px",
-                                background: "#e5e7eb",
-                                cursor: "pointer",
-                              }}
-                              onClick={() => moveCategory(cat.name, "up")}
-                            >
-                              ↑
-                            </button>
-
-                            <button
-                              style={{
-                                padding: "4px 8px",
-                                borderRadius: "6px",
-                                background: "#e5e7eb",
-                                cursor: "pointer",
-                              }}
-                              onClick={() => moveCategory(cat.name, "down")}
-                            >
-                              ↓
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* ===== PLACEHOLDERS UNDER THIS CATEGORY ===== */}
-                        {uiPlaceholders
-                          .filter((p) => p.category === cat.name)
-                          .sort(
-                            (a, b) =>
-                              a.placeholderSequence - b.placeholderSequence,
-                          )
-                          .map((p) => (
-                            <div
-                              key={p.placeholderKey}
-                              style={{
-                                display: "grid",
-                                gridTemplateColumns: "2fr 2fr 2fr 2fr 2fr 2fr 1fr 1fr 60px 60px",
-
-                                gap: "10px",
-                                alignItems: "center",
-                                marginBottom: "10px",
-                              }}
-                            >
-                              {/* Placeholder Key */}
-                              <strong>{`{${p.placeholderKey}}`}</strong>
-
-                              {/* Friendly Name */}
-                              <input
-                                value={p.friendlyName}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  setUiPlaceholders((prev) =>
-                                    prev.map((x) =>
-                                      x.placeholderKey === p.placeholderKey
-                                        ? { ...x, friendlyName: v }
-                                        : x,
-                                    ),
-                                  );
-                                }}
-                                className="text-input"
-                              />
-
-                              {/* Category */}
-                              <select
-                                value={p.category}
-                                onChange={(e) => {
-                                  const v = e.target.value.toLowerCase().trim();
-                                  setUiPlaceholders((prev) =>
-                                    prev.map((x) =>
-                                      x.placeholderKey === p.placeholderKey
-                                        ? { ...x, category: v }
-                                        : x,
-                                    ),
-                                  );
-                                }}
-
-                                className="definition-select"
-                              >
-                                <option value="call-to-action">CALL-TO-ACTION</option>
-                                <option value="core message focus">CORE MESSAGE FOCUS</option>
-                                <option value="dos and don'ts">DOS AND DON'TS</option>
-                                <option value="extra assets">EXTRA ASSETS</option>
-                                <option value="extra visuals">EXTRA VISUALS</option>
-                                <option value="greetings & farewells">GREETINGS & FAREWELLS</option>
-                                <option value="message writing style">MESSAGE WRITING STYLE</option>
-                                <option value="subject line">SUBJECT LINE</option>
-                                <option value="your company">YOUR COMPANY</option>
-                                <option value="smart conditions">SMART CONDITIONS</option>
-
-
-
-                              </select>
-
-                              {/* INPUT TYPE + OPTIONS */}
-                              <div
-                                style={{
-                                  display: "flex",
-                                  flexDirection: "column",
-                                  gap: "6px",
-                                }}
-                              >
-                                <select
-                                  value={p.inputType}
-                                  onChange={(e) => {
-                                    const v = e.target.value as any;
-                                    setUiPlaceholders((prev) =>
-                                      prev.map((x) =>
-                                        x.placeholderKey === p.placeholderKey
-                                          ? {
-                                            ...x,
-                                            inputType: v,
-                                            isRichText: v === "richtext",
-                                            isExpandable:
-                                              v === "richtext"
-                                                ? x.isExpandable
-                                                : false,
-                                            options:
-                                              v === "select"
-                                                ? x.options || []
-                                                : [],
-                                          }
-                                          : x,
-                                      ),
-                                    );
-                                  }}
-                                  className="definition-select"
-                                >
-                                  <option value="text">Text</option>
-                                  <option value="textarea">Textarea</option>
-                                  <option value="richtext">Rich text</option>
-                                  <option value="select">Dropdown</option>
-                                </select>
-
-                                {/* Option editor */}
-                                {p.inputType === "select" && (
-                                  <div
-                                    style={{
-                                      display: "flex",
-                                      flexDirection: "column",
-                                      gap: "6px",
-                                    }}
-                                  >
-                                    {(p.options || []).map((opt, idx) => (
-                                      <div
-                                        key={idx}
-                                        style={{
-                                          display: "flex",
-                                          gap: "6px",
-                                          alignItems: "center",
-                                        }}
-                                      >
-                                        <input
-                                          type="text"
-                                          value={opt}
-                                          onChange={(e) => {
-                                            const newVal = e.target.value;
-                                            setUiPlaceholders((prev) =>
-                                              prev.map((x) =>
-                                                x.placeholderKey ===
-                                                  p.placeholderKey
-                                                  ? {
-                                                    ...x,
-                                                    options: x.options?.map(
-                                                      (o, i) =>
-                                                        i === idx
-                                                          ? newVal
-                                                          : o,
-                                                    ),
-                                                  }
-                                                  : x,
-                                              ),
-                                            );
-                                          }}
-                                          className="text-input"
-                                          style={{ fontSize: "12px" }}
-                                        />
-
-                                        <button
-                                          onClick={() => {
-                                            setUiPlaceholders((prev) =>
-                                              prev.map((x) =>
-                                                x.placeholderKey ===
-                                                  p.placeholderKey
-                                                  ? {
-                                                    ...x,
-                                                    options:
-                                                      x.options?.filter(
-                                                        (_, i) => i !== idx,
-                                                      ),
-                                                  }
-                                                  : x,
-                                              ),
-                                            );
-                                          }}
-                                          style={{
-                                            background: "#ef4444",
-                                            color: "#fff",
-                                            padding: "4px 8px",
-                                            borderRadius: "4px",
-                                            fontSize: "12px",
-                                            border: "none",
-                                            cursor: "pointer",
-                                          }}
-                                        >
-                                          ✕
-                                        </button>
-                                      </div>
-                                    ))}
-
-                                    <button
-                                      onClick={() => {
-                                        setUiPlaceholders((prev) =>
-                                          prev.map((x) =>
-                                            x.placeholderKey ===
-                                              p.placeholderKey
-                                              ? {
-                                                ...x,
-                                                options: [
-                                                  ...(x.options || []),
-                                                  "",
-                                                ],
-                                              }
-                                              : x,
-                                          ),
-                                        );
-                                      }}
-                                      style={{
-                                        marginTop: "4px",
-                                        border: "1px dashed #9ca3af",
-                                        padding: "6px",
-                                        borderRadius: "6px",
-                                        cursor: "pointer",
-                                        background: "#e5e7eb",
-                                      }}
-                                    >
-                                      ➕ Add option
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                              {/* DEFAULT VALUE */}
-                              <div>
-                                {p.inputType === "select" ? (
-                                  <select
-                                    value={p.defaultValue ?? ""}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      setUiPlaceholders((prev) =>
-                                        prev.map((x) =>
-                                          x.placeholderKey === p.placeholderKey
-                                            ? { ...x, defaultValue: v }
-                                            : x
-                                        )
-                                      );
-                                    }}
-                                    className="definition-select"
-                                  >
-                                    <option value="">-- Default --</option>
-                                    {(p.options || []).map((opt) => (
-                                      <option key={opt} value={opt}>
-                                        {opt}
-                                      </option>
-                                    ))}
-                                  </select>
-                                ) : (
-                                  <input
-                                    type="text"
-                                    value={p.defaultValue ?? ""}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      setUiPlaceholders((prev) =>
-                                        prev.map((x) =>
-                                          x.placeholderKey === p.placeholderKey
-                                            ? { ...x, defaultValue: v }
-                                            : x
-                                        )
-                                      );
-                                    }}
-                                    className="text-input"
-                                    placeholder="Default value"
-                                  />
-                                )}
-                              </div>
-                              {/* HELP LINK */}
-                              <div>
-                                <input
-                                  type="url"
-                                  value={p.helpLink ?? ""}
-                                  placeholder="https://docs.example.com/placeholder"
-                                  onChange={(e) => {
-                                    const v = e.target.value;
-                                    setUiPlaceholders((prev) =>
-                                      prev.map((x) =>
-                                        x.placeholderKey === p.placeholderKey
-                                          ? { ...x, helpLink: v }
-                                          : x
-                                      )
-                                    );
-                                  }}
-                                  className="text-input"
-                                />
-                              </div>
-
-
-                              {/* UI Size */}
-                              <select
-                                value={p.uiSize}
-                                onChange={(e) => {
-                                  const v = e.target.value as
-                                    | "sm"
-                                    | "md"
-                                    | "lg"
-                                    | "xl"; // FIXED
-                                  setUiPlaceholders((prev) =>
-                                    prev.map((x) =>
-                                      x.placeholderKey === p.placeholderKey
-                                        ? { ...x, uiSize: v }
-                                        : x,
-                                    ),
-                                  );
-                                }}
-                                className="definition-select"
-                              >
-                                <option value="sm">SM</option>
-                                <option value="md">MD</option>
-                                <option value="lg">LG</option>
-                                <option value="xl">XL</option>
-                              </select>
-
-                              {/* Expand toggle */}
-                              <label
-                                style={{
-                                  display: "flex",
-                                  justifyContent: "center",
-                                }}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={!!p.isExpandable}
-                                  disabled={p.inputType !== "richtext"}
-                                  onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    setUiPlaceholders((prev) =>
-                                      prev.map((x) =>
-                                        x.placeholderKey === p.placeholderKey
-                                          ? {
-                                            ...x,
-                                            isExpandable: checked,
-                                            isRichText:
-                                              checked || x.isRichText,
-                                          }
-                                          : x,
-                                      ),
-                                    );
-                                  }}
-                                />
-                              </label>
-
-                              {/* Placeholder move buttons */}
-                              {/* Move buttons */}
-                              <div style={{ display: "flex", gap: "6px" }}>
-                                <button
-                                  style={{
-                                    padding: "4px 8px",
-                                    borderRadius: "12px",
-                                    background: "#e5e7eb",
-                                    cursor: "pointer",
-                                  }}
-                                  onClick={() => movePlaceholder(p.placeholderKey, "up")}
-                                >
-                                  ↑
-                                </button>
-
-                                <button
-                                  style={{
-                                    padding: "4px 8px",
-                                    borderRadius: "12px",
-                                    background: "#e5e7eb",
-                                    cursor: "pointer",
-                                  }}
-                                  onClick={() => movePlaceholder(p.placeholderKey, "down")}
-                                >
-                                  ↓
-                                </button>
-                              </div>
-
-                              {/* DELETE BUTTON */}
-                              <button
-                                disabled={p.isRuntimeOnly}
-                                onClick={() => deletePlaceholderDefinition(p.placeholderKey)}
-                                title={
-                                  p.isRuntimeOnly
-                                    ? "Runtime placeholders cannot be deleted"
-                                    : "Delete placeholder"
-                                }
-                                style={{
-                                  background: p.isRuntimeOnly ? "#9ca3af" : "#dc2626",
-                                  cursor: p.isRuntimeOnly ? "not-allowed" : "pointer",
-                                  color: "#fff",
-                                  borderRadius: "12px",
-                                  padding: "6px 10px",
-                                }}
-                              >
-                                🗑️
-                              </button>
-
-                            </div>
-                          ))}
-                      </div>
-                    ))}
-
-                    {/* Save button */}
-                    <div style={{ marginTop: "20px", textAlign: "right" }}>
-                      <button
-                        onClick={savePlaceholderDefinitions}
-                        style={{
-                          padding: "10px 18px",
-                          background: "#3f9f42",
-                          color: "#fff",
-                          borderRadius: "12px",
-                          fontWeight: 600,
-                        }}
-                      >
-                        Save placeholder settings
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {instructionSubTab === "ct" && (
-                  <SimpleTextarea
-                    value={previewText}
-                    onChange={(e: any) => setPreviewText(e.target.value)}
-                    placeholder="Unpopulated master template..."
-                  />
-                )}
-
-                {instructionSubTab === "subject_instructions" && (
-                  <SimpleTextarea
-                    value={subjectInstructions}
-                    onChange={(e: any) =>
-                      setSubjectInstructions(e.target.value)
-                    }
-                    placeholder="Enter instructions for generating email subject..."
-                  />
-                )}
-
-                {instructionSubTab === "web_search_instructions" && (
-                  <SimpleTextarea
-                    value={webSearchInstructions}
-                    onChange={(e: any) =>
-                      setWebSearchInstructions(e.target.value)
-                    }
-                    placeholder="Enter instructions for web search. You can use placeholders like {company_name}, {job_title}, or {hook_search_terms}..."
-                  />
-                )}
-              </div>
+          {activeMainTab === "instructions" && userRole === "ADMIN" && (
+            <div style={{ padding: "10px 0 0" }}>
+              <button
+                onClick={() => setActiveMainTab("build")}
+                style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", border: "1px solid #d1d5db", borderRadius: 8, background: "#fff", fontSize: 13, cursor: "pointer", color: "#374151", marginBottom: 12 }}
+              >
+                ← Back to Build
+              </button>
             </div>
+          )}
+          {activeMainTab === "instructions" && (
+            <InstructionSetManager
+              templateDefinitions={templateDefinitions}
+              selectedTemplateDefinitionId={selectedTemplateDefinitionId}
+              isSavingDefinition={isSavingDefinition}
+              templateName={templateName}
+              setTemplateName={setTemplateName}
+              systemPrompt={systemPrompt}
+              setSystemPrompt={setSystemPrompt}
+              systemPromptForEdit={systemPromptForEdit}
+              setSystemPromptForEdit={setSystemPromptForEdit}
+              masterPrompt={masterPrompt}
+              setMasterPrompt={setMasterPrompt}
+              masterPromptExtensive={masterPromptExtensive}
+              setMasterPromptExtensive={setMasterPromptExtensive}
+              previewText={previewText}
+              setPreviewText={setPreviewText}
+              searchURLCount={searchURLCount}
+              setSearchURLCount={setSearchURLCount}
+              subjectInstructions={subjectInstructions}
+              setSubjectInstructions={setSubjectInstructions}
+              webSearchInstructions={webSearchInstructions}
+              setWebSearchInstructions={setWebSearchInstructions}
+              uiPlaceholders={uiPlaceholders}
+              setUiPlaceholders={setUiPlaceholders}
+              onLoadTemplateDefinition={loadTemplateDefinitionById}
+              onSaveTemplateDefinition={saveTemplateDefinition}
+              onUpdateTemplateDefinition={updateTemplateDefinition}
+              onDeleteTemplateDefinition={deleteTemplateDefinition}
+              onCreateNewInstruction={createNewInstruction}
+              onStartConversation={startConversation}
+              onSavePlaceholderDefinitions={savePlaceholderDefinitions}
+              onDeletePlaceholderDefinition={deletePlaceholderDefinition}
+            />
           )}
 
           {/* ================= VT TAB ================= */}
+          {activeMainTab === "ct" && userRole === "ADMIN" && (
+            <div style={{ padding: "10px 0 0" }}>
+              <button
+                onClick={() => setActiveMainTab("build")}
+                style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 14px", border: "1px solid #d1d5db", borderRadius: 8, background: "#fff", fontSize: 13, cursor: "pointer", color: "#374151", marginBottom: 12 }}
+              >
+                ← Back to Build
+              </button>
+            </div>
+          )}
           {activeMainTab === "ct" && (
             <div className="ct-tab-container mt-[6px]">
               <h3>Live vendor blueprint (Auto updated)</h3>
@@ -5204,80 +4861,6 @@ const parsePlaceholdersSafe = (block: string) => {
           )}
         </div>
       </div>
-      {/* ================= EXPANDED PLACEHOLDER MODAL ================= */}
-      {expandedPlaceholder && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.35)",
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <div
-            style={{
-              width: "80%",
-              maxWidth: "900px",
-              background: "#fff",
-              borderRadius: "10px",
-              padding: "20px",
-              boxShadow: "0 20px 40px rgba(0,0,0,0.25)",
-            }}
-          >
-            {/* HEADER */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: "12px",
-              }}
-            >
-              <h3 style={{ fontSize: "18px", fontWeight: 600 }}>
-                {expandedPlaceholder.friendlyName}
-              </h3>
-
-              <button
-                onClick={() => setExpandedPlaceholder(null)}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  fontSize: "20px",
-                  cursor: "pointer",
-                }}
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* RICH TEXT EDITOR */}
-            <RichTextEditor
-              value={expandedDraft}
-              height={320}
-              onChange={setExpandedDraft}
-            />
-
-            {/* FOOTER */}
-            <div style={{ textAlign: "right", marginTop: "12px" }}>
-              <button
-                onClick={() => {
-                  setFormValues(prev => ({
-                    ...prev,
-                    [expandedPlaceholder.key]: expandedDraft,
-                  }));
-
-                  setExpandedPlaceholder(null);
-                }}
-              >
-                Done
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       <style>{toastAnimation}</style>
       {showSuccessToast && (
         <div

@@ -1,26 +1,44 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
 import API_BASE_URL from "../../config";
+import FavoriteContactStar from "../common/FavoriteContactStar";
 import "./ContactList.css";
-import DynamicContactsTable from "./DynamicContactsTable";
+import DynamicContactsTable, { BulkAction } from "./DynamicContactsTable";
+import {
+  BulkEditActionIcon,
+  CloneActionIcon,
+  DeleteActionIcon,
+  SegmentActionIcon,
+  UnsubscribeActionIcon,
+} from "./contactBulkActionIcons";
 import ToastMessage from "../common/ToastMessage";
 import AddContactModal from "./AddContactModal";
-import EditContactModal from "./EditContactModal";
+import EditContactModal from "./contact_profile/EditContactModal";
 import CreateListModal from "./CreateListModal";
 import SegmentModal from "../common/SegmentModal";
 import CommonSidePanel from "../common/CommonSidePanel";
 import FilterBuilder from "../common/FilterBuilder";
-import ContactViews from "./ContactViews";
+import ContactViews, { fetchClientViews } from "./ContactViews";
 import BulkUpdatePanel from "./BulkUpdatePanel";
+import WebsiteGlobeIcon from "../common/WebsiteGlobeIcon";
+import { formatIsoDate, formatUserDate, formatUserDateTime, formatUserTime } from "../common/dateTimePreferences";
 
 import { useAppData } from "../../contexts/AppDataContext";
 import { useToast } from "../../hooks/useToast";
 import { useDispatch, useSelector } from "react-redux";
+import {
+  ContactsPageHeader,
+  ContactsEmptyState,
+  ContactsListsRows,
+  ContactsToolbar,
+  getContactListCategory,
+} from "./ContactList.new";
+import "./ContactList.new.css";
 import { RootState } from "../../Redux/store";
 import PaginationControls from "./PaginationControls";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import deleteIcon from "../../assets/images/deleteiconn.png";
-import duplicateIcon from "../../assets/images/icons/duplicate.png";
 import {
   TRACKING_BOT_CLICK_FIELD,
   TRACKING_CLICK_FIELD,
@@ -42,45 +60,64 @@ import {
 } from "@fortawesome/free-solid-svg-icons"
 import { faEdit,faTrashAlt,faCircleXmark ,faFileLines   } from "@fortawesome/free-regular-svg-icons";
 import { closePanel, openPanel } from "../../slices/panelSlice";
+import { defaultButtonStyle, lessPriorityButtonStyle } from "../../styles/buttonStyles";
+import useColumnPreferences from "../../hooks/useColumnPreferences";
+import ValidationRunPanel from "./validation/ValidationRunPanel";
+import ValidateContactsButton from "./validation/ValidateContactsButton";
+import {
+  VALIDATION_COLUMN_LABELS,
+  VALIDATION_EXCLUDED_FIELDS,
+  VALIDATION_FILTER_FIELDS,
+  VALIDATION_HEADER_ICONS,
+  createValidationFormatters,
+  getValidationScoreColumn,
+  verifiedScore,
+} from "./validation/validationColumns";
+import {
+  MANUAL_SCORES_ROW_KEY,
+  SUGGESTION_ROW_KEYS,
+  VALIDATION_SCORE_KEYS,
+  withManualScoreMark,
+  type AppliedSuggestion,
+  type ValidationCheckType,
+  type ValidationJob,
+  type ValidationSuggestion,
+} from "../../api/contactValidation";
 
-// Persistent column selection utilities
-const CONTACTLIST_COLUMNS_KEY = 'contactlist_selected_columns';
+/**
+ * Columns shown to a client who has never arranged their own layout, and what
+ * "Reset to default" restores. Everything else — including custom attributes —
+ * starts hidden.
+ */
+const DEFAULT_VISIBLE_COLUMNS = [
+  'id',
+  'full_name',
+  'job_title',
+  'company_name',
+  'email',
+  'website',
+  'linkedin_url',
+  'created_at',
+  'country_or_address',
+  'companyTelephone',
+  'companyIndustry',
+];
 
-const saveSelectedColumns = (columns: string[]) => {
-  try {
-    localStorage.setItem(CONTACTLIST_COLUMNS_KEY, JSON.stringify(columns));
-  } catch (error) {
-    console.warn('Failed to save column selection:', error);
-  }
-};
-
-const loadSelectedColumns = (): string[] => {
-  try {
-    const saved = localStorage.getItem(CONTACTLIST_COLUMNS_KEY);
-    const parsed = saved ? JSON.parse(saved) : [];
-    if (!Array.isArray(parsed)) return [];
-    if (parsed.length === 0) return [];
-    const requiredColumns = ["first_name", "last_name"];
-    return Array.from(new Set([...parsed, ...requiredColumns]));
-  } catch (error) {
-    console.warn('Failed to load column selection:', error);
-    return [];
-  }
-};
-
-const getDefaultVisibleColumns = (): string[] => {
-  return [
-    'first_name',
-    'last_name',
-    'full_name',
-    'email',
-    'company_name',
-    'job_title',
-    'country_or_address',
-    'hasLinkedInInfo',
-    'hasNotes'
-  ];
-};
+/**
+ * Columns whose cell is only an icon — a globe, the LinkedIn mark, a tick or a
+ * cross. When the grid runs out of room their headings drop to initials, so a
+ * column one icon wide stops reserving the width of its own title; the full
+ * name stays on hover.
+ *
+ * "Notes" is left out on purpose: its heading is already as short as its
+ * initial would be.
+ */
+const ICON_COLUMNS = [
+  'website',
+  'linkedin_url',
+  'hasLinkedInInfo',
+  'hasWebSearchData',
+];
 
 const menuBtnStyle = {
   width: "100%",
@@ -119,6 +156,9 @@ interface ZohoClient {
 
 interface DataFileItem {
   id: number;
+  category_id?: number | null;
+  isSystem?: boolean;
+  isWebsiteContactList?: boolean;
   client_id: number;
   name: string;
   data_file_name: string;
@@ -189,6 +229,60 @@ const getDisplayName = (contact: Contact) => {
   return fullName || contact.email || "-";
 };
 
+const ContactProfileAvatar: React.FC<{
+  contact: Contact;
+  clientId: string | number;
+  onOpen: (contact: Contact) => void;
+}> = ({ contact, clientId, onOpen }) => {
+  const [imageUnavailable, setImageUnavailable] = useState(false);
+  const { firstName, lastName, fullName } = getContactNameParts(contact);
+  const initials =
+    `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase() ||
+    fullName.slice(0, 2).toUpperCase() ||
+    contact.email?.slice(0, 2).toUpperCase() ||
+    "?";
+  const imageUrl = `${API_BASE_URL}/api/Attachment/profile-image/${contact.id}?clientId=${clientId}`;
+
+  return (
+    <button
+      type="button"
+      title={`Open ${getDisplayName(contact)} profile`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen(contact);
+      }}
+      style={{
+        width: 38,
+        height: 38,
+        padding: 0,
+        borderRadius: "50%",
+        border: "1px solid #d7e8d8",
+        overflow: "hidden",
+        background: "#eef7ef",
+        color: "#2f8533",
+        fontSize: 12,
+        fontWeight: 700,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "pointer",
+      }}
+    >
+      {!imageUnavailable ? (
+        <img
+          src={imageUrl}
+          alt={`${getDisplayName(contact)} profile`}
+          loading="lazy"
+          onError={() => setImageUnavailable(true)}
+          style={{ width: "100%", height: "100%", objectFit: "cover" }}
+        />
+      ) : (
+        initials
+      )}
+    </button>
+  );
+};
+
 const getContactValue = (contact: Contact, key: string): any => {
   if (key === "first_name" || key === "last_name" || key === "full_name") {
     const { firstName, lastName, fullName } = getContactNameParts(contact);
@@ -204,12 +298,6 @@ interface ContactsResponse {
   contacts: Contact[];
 }
 
-interface ColumnConfig {
-  key: string;
-  label: string;
-  visible: boolean;
-  width?: string;
-}
 interface SortConfig {
   key: string;
   direction: "asc" | "desc";
@@ -241,6 +329,16 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   // const effectiveUserId = selectedClient !== "" ? selectedClient : userId;m
   // Data file states
   const [dataFiles, setDataFiles] = useState<DataFileItem[]>([]);
+  const [customListCategories, setCustomListCategories] = useState<{ id: number; name: string }[]>([]);
+  const [categoryEditor, setCategoryEditor] = useState<{ id?: number; name: string; listIds: number[] } | null>(null);
+  const [confirmCategoryDelete, setConfirmCategoryDelete] = useState(false);
+  const [savingCategory, setSavingCategory] = useState(false);
+  useEffect(() => {
+    setCustomListCategories([]);
+    setCategoryEditor(null);
+    setConfirmCategoryDelete(false);
+    setListCategory("all");
+  }, [effectiveUserId]);
   const [selectedDataFile, setSelectedDataFile] = useState<string>("");
   const [selectedDataFileId, setSelectedDataFileId] = useState<number | null>(null);
 
@@ -254,8 +352,28 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   const showRenameContactListModal =
       activePanel === "rename-contact-list-modal";
 
+  /**
+   * One panel key per grid. MainPage keeps a tab panel mounted once it has been
+   * visited, so the lists/segments grid, the views grid and the mail dashboard
+   * can each have a BulkUpdatePanel alive at the same time. On a shared key
+   * every one of them opened at once, stacked over each other, and the panel
+   * the user ended up clicking through was whichever mounted last — carrying
+   * the selection of a grid that was not on screen, which is where the
+   * "No contacts selected" on a full segment came from.
+   */
   const showBulkUpdatePanelModal =
-  activePanel === "bulk-update-panel-modal";
+  activePanel === "bulk-update-contacts-panel";
+
+  const showValidateContactsPanel =
+  activePanel === "validate-contacts-panel";
+
+  /**
+   * The Enrich panel. A key of its own, not a flag on the validation panel:
+   * MainPage keeps visited tabs mounted, so one key shared between two panels
+   * would open both and leave the user looking at whichever stacked on top.
+   */
+  const showEnrichContactsPanel =
+  activePanel === "enrich-contacts-panel";
 
   const showAddContactCommonModal =
   activePanel === "add-contact-modal";
@@ -273,7 +391,7 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   const [totalContacts, setTotalContacts] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
   const [currentPageLists, setCurrentPageLists] = useState(1);
-  const [pageSize, setPageSize] = useState<number | "All">(10);
+  const [pageSize, setPageSize] = useState<number | "All">(30);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedContacts, setSelectedContacts] = useState<Set<string>>(
     new Set()
@@ -290,7 +408,6 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [activeContactTab, setActiveContactTab] = useState<"profile" | "history">("profile");
   const [showCreateListModal, setShowCreateListModal] = useState(false);
-  const [showCreateListOptions, setShowCreateListOptions] = useState(false);
   const [notesHistory, setNotesHistory] = useState<any[]>([]);
   const isDemoAccount = sessionStorage.getItem("isDemoAccount") === "true";
 
@@ -312,33 +429,12 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   // Segments state - moved before usage to fix TDZ error
   const [segments, setSegments] = useState<Segment[]>([]);
 
+  // Lightweight views summary - used for the header KPI strip (count + "added this month")
+  const [headerViews, setHeaderViews] = useState<{ id: number; created_at?: string }[]>([]);
+  const [isLoadingHeaderViews, setIsLoadingHeaderViews] = useState(false);
 
-  // Persistent column selection state
-  const [savedColumnSelection, setSavedColumnSelection] = useState<string[]>(() => {
-    const saved = loadSelectedColumns();
-    return saved.length > 0 ? saved : getDefaultVisibleColumns();
-  });
+
   const [viewRefreshToken, setViewRefreshToken] = useState(0);
-
-  // Column configuration - excluding email_subject and email_body
-  const [columns, setColumns] = useState<ColumnConfig[]>([
-    { key: "checkbox", label: "", visible: true, width: "40px" },
-    { key: "first_name", label: "First name", visible: true },
-    { key: "last_name", label: "Last name", visible: true },
-    { key: "full_name", label: "Full name", visible: true },
-    { key: "email", label: "Email address", visible: true },
-    { key: "company_name", label: "Company name", visible: true },
-    { key: "job_title", label: "Job title", visible: true },
-    { key: "website", label: "Website", visible: false },
-    { key: "linkedin_url", label: "LinkedIn profile", visible: false },
-    { key: "country_or_address", label: "Location", visible: true },
-    { key: "hasLinkedInInfo", label: "LinkedIn information", visible: true },
-    { key: "hasNotes", label: "Notes", visible: true },
-    { key: "created_at", label: "Created date", visible: false },
-    { key: "updated_at", label: "Last updated", visible: false },
-    { key: "email_sent_at", label: "Email Sent Date", visible: false },
-    { key: "notes", label: "Notes Text", visible: false },
-  ]);
 
   const { toast, showToast, hideToast } = useToast();
   const { refreshTrigger, triggerRefresh } = useAppData();
@@ -364,14 +460,21 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
     fetch(`${API_BASE_URL}/api/Crm/custom-fields?clientId=${effectiveUserId}`)
       .then((res) => res.json())
       .then((data) => setCustomFields(data));
-  }, [effectiveUserId]);
+  }, [effectiveUserId, refreshTrigger]);
 
-  const handleTabChange = (tab: string) => {
-    setActiveSubTab(tab);
-    if (onTabChange) {
-      onTabChange(tab);
-    }
-  };
+  // Custom attribute columns are keyed by field_name, so the layout needs the
+  // id alongside it to survive a rename on the server.
+  const customFieldIdByName = useMemo(() => {
+    const map: Record<string, number> = {};
+    (Array.isArray(customFields) ? customFields : []).forEach((field: any) => {
+      if (field?.field_name && typeof field?.id === "number") {
+        map[field.field_name] = field.id;
+      }
+    });
+    return map;
+  }, [customFields]);
+
+  const defaultVisibleColumns = DEFAULT_VISIBLE_COLUMNS;
 
   // Fetch data files
   const fetchDataFiles = async () => {
@@ -379,6 +482,12 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
 
     setIsLoading(true);
     try {
+      const countPromise = fetch(`${API_BASE_URL}/api/Crm/allcontacts/count-by-clientId?clientId=${effectiveUserId}`)
+        .then((response) => response.ok ? response.json() : null)
+        .catch(() => null);
+      const categoriesPromise = fetch(`${API_BASE_URL}/api/Crm/contact-list-categories?clientId=${effectiveUserId}`)
+        .then((response) => response.ok ? response.json() : null)
+        .catch(() => null);
       const response = await fetch(
         `${API_BASE_URL}/api/Crm/datafile-byclientid?clientId=${effectiveUserId}`
       );
@@ -389,19 +498,8 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
 
       const data: DataFileItem[] = await response.json();
       
-      // Fetch Super List contact count
-      let superListCount = 0;
-      try {
-        const countResponse = await fetch(
-          `${API_BASE_URL}/api/Crm/allcontacts/count-by-clientId?clientId=${effectiveUserId}`
-        );
-        if (countResponse.ok) {
-          const countData = await countResponse.json();
-          superListCount = countData.contactCount || 0;
-        }
-      } catch (err) {
-        console.error("Error fetching super list count:", err);
-      }
+      const countData = await countPromise;
+      const superListCount = countData?.contactCount || 0;
       
       // Add Super List as default list
       const superList: DataFileItem = {
@@ -422,6 +520,9 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
       );
       
       setDataFiles([superList, ...orderedData]);
+      setIsLoading(false);
+      const categories = await categoriesPromise;
+      if (categories) setCustomListCategories(categories);
        
       console.log("datafiles",data);
     } catch (error) {
@@ -505,11 +606,9 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
     // Remove all HTML tags
     return cleaned.replace(/<[^>]+>/g, "");
   };
-  const formatDateTime = (date?: string) =>
-    date ? new Date(date).toLocaleString() : "-";
+  const formatDateTime = formatUserDateTime;
 
-  const formatTime = (date?: string): string =>
-    date ? new Date(date).toLocaleTimeString() : "-";
+  const formatTime = formatUserTime;
 
   const toggleEmailBody = (trackingId: string) => {
     setExpandedEmailId(prev =>
@@ -517,30 +616,9 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
     );
   };
   //IST Formatter
-  const formatDateTimeIST = (dateString?: string) => {
-  if (!dateString) return "-";
+  const formatDateTimeIST = formatUserDateTime;
 
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).format(new Date(dateString));
-};
-
-const formatTimeIST = (dateString?: string) => {
-  if (!dateString) return "-";
-
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: "Asia/Kolkata",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).format(new Date(dateString));
-};
+const formatTimeIST = formatUserTime;
 
   // Handle data file change
   const handleDataFileChange = (dataFileId: string) => {
@@ -549,23 +627,7 @@ const formatTimeIST = (dateString?: string) => {
     setSelectedContacts(new Set());
   };
   // Replace the existing formatDate function with this:
-  const formatDate = (dateString?: string | null) => {
-    if (!dateString) return "-";
-
-    const date = new Date(dateString);
-
-    // Check if date is valid
-    if (isNaN(date.getTime())) return "-";
-
-    // Format as "DD MMM YYYY" (e.g., "21 May 2025")
-    const options: Intl.DateTimeFormatOptions = {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    };
-
-    return date.toLocaleDateString("en-GB", options);
-  };
+  const formatDate = formatUserDate;
   // Filter contacts based on search query
   const filteredContacts = useMemo(() => {
     return contacts.filter((contact) => {
@@ -699,75 +761,37 @@ const formatTimeIST = (dateString?: string) => {
     });
   };
 
-  // Apply saved column selection to current columns
-  const applyColumnSelection = (currentColumns: ColumnConfig[], savedSelection: string[]) => {
-    return currentColumns.map(col => {
-      if (col.key === 'checkbox') return col;
-
-      // If no saved selection, use default visibility
-      if (savedSelection.length === 0) {
-        return { ...col, visible: getDefaultVisibleColumns().includes(col.key) };
-      }
-
-      // Apply saved selection, defaulting to false for columns not in selection
-      return { ...col, visible: savedSelection.includes(col.key) };
-    });
-  };
-
-  // Toggle column visibility with persistence
-  const toggleColumnVisibility = (columnKey: string) => {
-    setColumns((prev) => {
-      const updated = prev.map((col) =>
-        col.key === columnKey ? { ...col, visible: !col.visible } : col
-      );
-
-      // Save the new selection to localStorage
-      const visibleColumns = updated
-        .filter(col => col.visible && col.key !== 'checkbox')
-        .map(col => col.key);
-
-      setSavedColumnSelection(visibleColumns);
-      saveSelectedColumns(visibleColumns);
-
-      return updated;
-    });
-  };
   const numericPageSize = getNumericPageSize(pageSize, filteredContacts.length);
   const startIndex = (currentPage - 1) * numericPageSize;
   const endIndex = Math.min(currentPage * numericPageSize, filteredContacts.length)
 
-  useEffect(() => {
-    setColumns(prev => applyColumnSelection(prev, savedColumnSelection));
-  }, [savedColumnSelection]);
-
   // Load data when client changes or component mounts
+  const initialListClient = useRef<string | null>(null);
   useEffect(() => {
-    if (effectiveUserId) {
-      fetchDataFiles();
-    }
+    if (!effectiveUserId || initialListClient.current === effectiveUserId) return;
+    initialListClient.current = effectiveUserId;
+    fetchDataFiles();
+    fetchSegments();
+    fetchHeaderViews();
   }, [effectiveUserId]);
 
+  const lastListRefresh = useRef(refreshTrigger);
   useEffect(() => {
-    if (refreshTrigger > 0 && effectiveUserId) {
-      fetchDataFiles();
-    }
+    if (lastListRefresh.current === refreshTrigger) return;
+    lastListRefresh.current = refreshTrigger;
+    if (effectiveUserId) fetchDataFiles();
   }, [refreshTrigger, effectiveUserId]);
 
   // Load data when switching to List tab
+  const previousSubTab = useRef(activeSubTab);
   useEffect(() => {
-    if (activeSubTab === "List" && effectiveUserId && dataFiles.length === 0 && !isLoading) {
+    const switchedToList = previousSubTab.current !== "List" && activeSubTab === "List";
+    previousSubTab.current = activeSubTab;
+    if (switchedToList && effectiveUserId && dataFiles.length === 0 && !isLoading) {
       fetchDataFiles();
     }
   }, [activeSubTab, effectiveUserId]);
 
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = () => setShowCreateListOptions(false);
-    if (showCreateListOptions) {
-      document.addEventListener('click', handleClickOutside);
-      return () => document.removeEventListener('click', handleClickOutside);
-    }
-  }, [showCreateListOptions]);
 
   // Fetch contacts when data file changes
   useEffect(() => {
@@ -779,6 +803,29 @@ const formatTimeIST = (dateString?: string) => {
   useEffect(() => {
     setActiveSubTab(initialTab);
   }, [initialTab]);
+
+  const viewNavigationToken = searchParams.get("t");
+
+  useEffect(() => {
+    if (activeSubTab === "View" && viewNavigationToken) {
+      setViewRefreshToken((prev) => prev + 1);
+    }
+  }, [activeSubTab, viewNavigationToken]);
+
+  // Clicking "Lists" in the sidebar should always return to the lists grid,
+  // not the previously opened list detail. The nav token (?t=) lets us detect
+  // the click even when the subtab is already "List". Skip when the URL points
+  // at a specific list (dataFileId) so deep links still open the detail view.
+  useEffect(() => {
+    if (
+      activeSubTab === "List" &&
+      viewNavigationToken &&
+      !searchParams.get("dataFileId")
+    ) {
+      setViewMode("list");
+      setSelectedDataFileForView(null);
+    }
+  }, [activeSubTab, viewNavigationToken]);
 
   // Handle URL parameters for direct navigation from ContactDetailView
   useEffect(() => {
@@ -839,6 +886,8 @@ const formatTimeIST = (dateString?: string) => {
 
     if (contactsToDelete.length === 0) return;
 
+    setShowDeleteConfirmation(false);
+
     try {
       setIsDeletingContact(true);
 
@@ -888,6 +937,8 @@ const formatTimeIST = (dateString?: string) => {
 
     if (contactsToDelete.length === 0) return;
 
+    setShowDeleteConfirmation(false);
+
     try {
       setIsDeletingContact(true);
 
@@ -925,6 +976,14 @@ const formatTimeIST = (dateString?: string) => {
     } finally {
       setIsDeletingContact(false);
     }
+  };
+
+  // Open a contact's profile in a new tab (used by the name link and by the
+  // dedicated profile-icon column shown when the "Full name" column is hidden).
+  const openContactProfile = (row: any) => {
+    const dataFileId = row.dataFileId || selectedDataFileForView?.id;
+    const contactDetailsUrl = `/#/contact-details/${row.id}?tab=DataCampaigns&subtab=List&dataFileId=${dataFileId}&clientId=${effectiveUserId}`;
+    window.open(contactDetailsUrl, "_blank");
   };
 
   // Unsubscribe contacts
@@ -1058,6 +1117,24 @@ const formatTimeIST = (dateString?: string) => {
   const [isLoadingSegmentContacts, setIsLoadingSegmentContacts] =
     useState(false);
   // Fetch all segments for client
+  // Lightweight fetch used only to populate the "Total views" KPI in the header
+  const fetchHeaderViews = async () => {
+    if (!effectiveUserId) return;
+    setIsLoadingHeaderViews(true);
+    try {
+      const data = await fetchClientViews(effectiveUserId);
+      setHeaderViews(
+        Array.isArray(data)
+          ? data.map((v: any) => ({ id: v.id, created_at: v.created_at || v.createdAt }))
+          : []
+      );
+    } catch (err) {
+      setHeaderViews([]);
+    } finally {
+      setIsLoadingHeaderViews(false);
+    }
+  };
+
   const fetchSegments = async () => {
     if (!effectiveUserId) return;
     setIsLoadingSegments(true);
@@ -1132,6 +1209,15 @@ const formatTimeIST = (dateString?: string) => {
   // });
 
   const [listSearch, setListSearch] = useState("");
+  const [listCategory, setListCategory] = useState<"all" | "systems" | "website" | number>("all");
+
+  useEffect(() => {
+    const category = searchParams.get("category");
+    if (activeSubTab === "List" && (category === "website" || category === "all")) {
+      setListCategory(category);
+      setCurrentPageLists(1);
+    }
+  }, [activeSubTab, searchParams]);
   const [listSortKey, setListSortKey] = useState("")
   const [listSortDirection, setListSortDirection] = useState("asc")
   const [listActionsAnchor, setListActionsAnchor] = useState<string | null>(
@@ -1160,7 +1246,11 @@ const formatTimeIST = (dateString?: string) => {
   //     df.id.toString().includes(listSearch)
   // );
   const filteredDatafiles = useMemo(() => {
-    let filtered = dataFiles.filter((file) => file.name.toLowerCase().includes(listSearch.toLowerCase()))
+    let filtered = dataFiles.filter((file) =>
+      (listCategory === "all" ||
+        (typeof listCategory === "number" ? file.category_id === listCategory : getContactListCategory(file) === listCategory)) &&
+      file.name.toLowerCase().includes(listSearch.toLowerCase())
+    )
 
     // Apply sorting
     if (listSortKey) {
@@ -1196,7 +1286,7 @@ const formatTimeIST = (dateString?: string) => {
     }
 
     return filtered
-  }, [dataFiles, listSearch, listSortKey, listSortDirection])
+  }, [dataFiles, listCategory, listSearch, listSortKey, listSortDirection])
 
 
   const handleDeleteList = async (file: DataFileItem) => {
@@ -1217,8 +1307,21 @@ const formatTimeIST = (dateString?: string) => {
     }
   };
 
+  /**
+   * Whether the list detail's filter builder is open.
+   *
+   * It is held here rather than inside the builder because the button that
+   * opens it now lives in the grid's own header, beside Refresh and Add
+   * contact — the two are in different components, so the state they share
+   * has to sit above both.
+   */
+  const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
+  /** Same arrangement for the segment detail's builder. */
+  const [isSegmentFilterOpen, setIsSegmentFilterOpen] = useState(false);
+
   // Add view mode states
   const [viewMode, setViewMode] = useState<"list" | "detail">("list");
+  const [viewsDetailMode, setViewsDetailMode] = useState(false);
   const [selectedDataFileForView, setSelectedDataFileForView] =
     useState<DataFileItem | null>(null);
   const [segmentViewMode, setSegmentViewMode] = useState<"list" | "detail">(
@@ -1227,18 +1330,234 @@ const formatTimeIST = (dateString?: string) => {
   const [selectedSegmentForView, setSelectedSegmentForView] =
     useState<any>(null);
 
+  const listColumnPreferences = useColumnPreferences(effectiveUserId, {
+    scope: selectedDataFileForView ? { scopeType: "list", scopeId: selectedDataFileForView.id } : null,
+    customFieldIdByName,
+    onError: (message) => showContactMessage(message, "error"),
+  });
+  const [validationColumnToReveal, setValidationColumnToReveal] = useState<{
+    key: string; requestId: number; scopeType: "list" | "segment"; scopeId: number;
+  } | null>(null);
+  /**
+   * The validation run in flight. Held here rather than in the panel so the
+   * toolbar can keep showing its progress after the panel is closed.
+   */
+  const [activeValidationJob, setActiveValidationJob] = useState<ValidationJob | null>(null);
+  const validationProgress = useMemo(
+    () =>
+      activeValidationJob
+        ? {
+            processed: activeValidationJob.processedCount,
+            total: activeValidationJob.contactCount,
+            isFinished: activeValidationJob.isFinished,
+            failed: activeValidationJob.status === "failed",
+          }
+        : null,
+    [activeValidationJob]
+  );
+  /** The same, for the Enrich panel's run — the two can be in flight at once. */
+  const [activeEnrichJob, setActiveEnrichJob] = useState<ValidationJob | null>(null);
+  const enrichProgress = useMemo(
+    () =>
+      activeEnrichJob
+        ? {
+            processed: activeEnrichJob.processedCount,
+            total: activeEnrichJob.contactCount,
+            isFinished: activeEnrichJob.isFinished,
+            failed: activeEnrichJob.status === "failed",
+          }
+        : null,
+    [activeEnrichJob]
+  );
+  const segmentColumnPreferences = useColumnPreferences(effectiveUserId, {
+    scope: selectedSegmentForView ? { scopeType: "segment", scopeId: selectedSegmentForView.id } : null,
+    customFieldIdByName,
+    onError: (message) => showContactMessage(message, "error"),
+  });
+
   // Add detail view states
   const [allDetailContacts, setAllDetailContacts] = useState<Contact[]>([]);
+  /**
+   * The filter panel's conditions, once applied.
+   *
+   * The server pages these screens, so the rows on screen are a slice of the
+   * list - matching them in the browser hid every contact the filter matches
+   * further down it. The applied filter is sent to the server instead, which
+   * matches the whole list with the same engine a saved view uses.
+   */
+  const [detailFiltersJson, setDetailFiltersJson] = useState<string | null>(null);
   const [detailContacts, setDetailContacts] = useState<Contact[]>([]);
+
+  /**
+   * Writes the outcome of an accepted or dismissed Data Integrity suggestion
+   * into the rows already on screen.
+   *
+   * Deliberately not a refetch. The server has stored the change and sent back
+   * exactly what it stored, so there is nothing to go and ask for — and
+   * reloading a five-hundred-contact list because one job title was corrected
+   * would throw away the scroll position and the selection the user built up
+   * getting there. Accepting a correction on row 40 should leave row 40 where
+   * it is, with the new value in it.
+   *
+   * Both arrays are patched because either grid can be the one on screen, and
+   * a contact can sit in both.
+   */
+  const applySuggestionOutcome = useCallback(
+    (
+      contactId: number,
+      checkType: ValidationCheckType,
+      suggestions: ValidationSuggestion[],
+      applied?: AppliedSuggestion | AppliedSuggestion[] | null
+    ) => {
+      const suggestionsJson = JSON.stringify(suggestions);
+      // Which of the four blobs on the row this list belongs to.
+      const rowKey = SUGGESTION_ROW_KEYS[checkType];
+
+      const patchRow = (row: any) => {
+        if (!row || Number(row.id) !== contactId) return row;
+
+        const next: any = {
+          ...row,
+          validation: {
+            ...(row.validation ?? {}),
+            [rowKey]: suggestionsJson,
+          },
+        };
+
+        // Empty on a dismissal: nothing was written to the contact. An
+        // array when several corrections were accepted at once, which is one
+        // patch rather than one per correction.
+        const written = applied ? (Array.isArray(applied) ? applied : [applied]) : [];
+
+        written.forEach((change) => {
+          if (change.customFieldName) {
+            // A custom attribute does not sit on the row as a column of its
+            // own: the grid keys them by name inside `customFields`, so that
+            // is the one place patching it will be seen. Both copies are
+            // written because the table reads the flattened key and the
+            // filters read the nested object.
+            next.customFields = {
+              ...(next.customFields ?? {}),
+              [change.customFieldName]: change.value,
+            };
+            next[change.customFieldName] = change.value;
+          } else {
+            // columnKey, not field: the four company columns reach the row
+            // camel-cased, so `company_industry` has to be written as
+            // `companyIndustry` or the cell never changes.
+            next[change.columnKey || change.field] = change.value;
+          }
+
+          // Set only by the accept that actually took the copy. Written to
+          // both places for the same reason a custom attribute is: the table
+          // reads the flattened key, and anything walking the row reads the
+          // nested object.
+          if (change.originalColumnKey) {
+            next.originalValues = {
+              ...(next.originalValues ?? {}),
+              [change.originalColumnKey]: change.originalValue ?? null,
+            };
+            next[change.originalColumnKey] = change.originalValue ?? null;
+          }
+
+          // A name correction rebuilds first and last as well, and those are
+          // the columns the grid actually shows.
+          if (change.field === "full_name") {
+            next.full_name = change.fullName ?? change.value;
+            next.first_name = change.firstName ?? next.first_name;
+            next.last_name = change.lastName ?? next.last_name;
+          }
+        });
+
+        return next;
+      };
+
+      setContacts((prev) => prev.map(patchRow));
+      setDetailContacts((prev) => prev.map(patchRow));
+    },
+    []
+  );
+
+  /**
+   * Raises one check's score to 100 on the rows on screen.
+   *
+   * Only that score moves. The other three checks keep their own numbers,
+   * because a user overruling one verdict has not thereby confirmed the other
+   * three — the whole-contact "Mark as verified" is the action that speaks for
+   * all of them.
+   */
+  const applyScoreVerified = useCallback(
+    (contactId: number, checkType: ValidationCheckType) => {
+      const scoreKey = VALIDATION_SCORE_KEYS[checkType];
+
+      const patchRow = (row: any) =>
+        !row || Number(row.id) !== contactId
+          ? row
+          : {
+              ...row,
+              validation: {
+                ...(row.validation ?? {}),
+                [scoreKey]: 100,
+                // The server stored the same note. Writing it here too is what
+                // makes the cell say "manually updated" straight away rather
+                // than looking like a check that scored a perfect 100.
+                [MANUAL_SCORES_ROW_KEY]: withManualScoreMark(
+                  row.validation?.[MANUAL_SCORES_ROW_KEY] ??
+                    row[MANUAL_SCORES_ROW_KEY],
+                  checkType
+                ),
+              },
+            };
+
+      setContacts((prev) => prev.map(patchRow));
+      setDetailContacts((prev) => prev.map(patchRow));
+    },
+    []
+  );
+  /** Drops a deleted contact from the rows on screen, without a refetch. */
+  const applyContactDeleted = useCallback((contactId: number) => {
+    const without = (rows: any[]) =>
+      rows.filter((row) => Number(row?.id) !== contactId);
+
+    setContacts((prev) => without(prev));
+    setDetailContacts((prev) => without(prev));
+
+    // The totals are what the pager reads, so they have to move with the rows
+    // or the footer claims twelve items above eleven of them. Floored at zero
+    // because a delete of the last row must not leave "-1 items".
+    setTotalContacts((prev) => Math.max(0, prev - 1));
+    setDetailTotalContacts((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const validationFormatters = useMemo(
+    () =>
+      createValidationFormatters({
+        clientId: effectiveUserId,
+        onSuggestionResolved: applySuggestionOutcome,
+        onScoreVerified: applyScoreVerified,
+        onContactDeleted: applyContactDeleted,
+      }),
+    [
+      effectiveUserId,
+      applySuggestionOutcome,
+      applyScoreVerified,
+      applyContactDeleted,
+    ]
+  );
+
   const filteredDetailContacts = useMemo(() => detailContacts, [detailContacts]);
   const [detailTotalContacts, setDetailTotalContacts] = useState(0);
   const [detailCurrentPage, setDetailCurrentPage] = useState(1);
-  const [detailPageSize] = useState(10);
+  const [detailSort, setDetailSort] = useState<{ key: string | null; direction: "asc" | "desc" }>({ key: null, direction: "asc" });
+  const [detailPageSize, setDetailPageSize] = useState<number | "All">(30);
   const [detailSearchQuery, setDetailSearchQuery] = useState("");
+  const detailRequestIdRef = useRef(0);
   const [detailSelectedContacts, setDetailSelectedContacts] = useState<
     Set<string>
   >(new Set());
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
+  const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
+  const [deleteContactCount, setDeleteContactCount] = useState(0);
 
   // Add segment table states
   const [editingSegment, setEditingSegment] = useState<any>(null);
@@ -1249,73 +1568,45 @@ const formatTimeIST = (dateString?: string) => {
     string | null
   >(null);
 
-  const fetchAllContactsFromDataFiles = async () => {
-    const dataFileIds = dataFiles
-      .filter((file) => file.id !== -1)
-      .map((file) => file.id);
-
-    if (dataFileIds.length === 0) {
-      return { contacts: [], contactCount: 0 };
-    }
-
-    const requests = dataFileIds.map(async (dataFileId) => {
-      const response = await fetch(
-        `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${dataFileId}`
-      );
-      if (!response.ok) {
-        throw new Error("Failed to fetch contacts");
-      }
-      const data = await response.json();
-      const contacts = (data.contacts || []).map((contact: any) => ({
-        ...contact,
-        dataFileId,
-      }));
-      return contacts;
-    });
-
-    const results = await Promise.allSettled(requests);
-    const merged = new Map<number, any>();
-
-    results.forEach((result) => {
-      if (result.status === "fulfilled") {
-        result.value.forEach((contact: any) => {
-          const existing = merged.get(contact.id);
-          merged.set(contact.id, existing ? { ...existing, ...contact } : contact);
-        });
-      }
-    });
-
-    const contacts = Array.from(merged.values());
-    return { contacts, contactCount: contacts.length };
-  };
-
   // Add after your other fetch functions
-  const fetchDetailContacts = async (type: "list" | "segment", item: any) => {
+  const fetchDetailContacts = async (
+    type: "list" | "segment",
+    item: any,
+    filtersJsonOverride: string | null = detailFiltersJson
+  ) => {
     if (!item?.id || !effectiveUserId) return;
 
+    const requestId = ++detailRequestIdRef.current;
     setIsLoadingDetail(true);
     try {
       let url = "";
       if (type === "list") {
-        // Check if Super List is selected
         if (item.id === -1) {
-          const data = await fetchAllContactsFromDataFiles();
-          setAllDetailContacts(data.contacts || []);
-          setDetailContacts(data.contacts || []);
-          setDetailTotalContacts(data.contactCount || 0);
-          return;
+          url = `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageNumber=${detailCurrentPage}&pageSize=${detailPageSize === "All" ? 0 : detailPageSize}&search=${encodeURIComponent(detailSearchQuery.trim())}`;
         } else {
-          url = `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${item.id}`;
+          url = `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${item.id}&pageNumber=${detailCurrentPage}&pageSize=${detailPageSize === "All" ? 0 : detailPageSize}&search=${encodeURIComponent(detailSearchQuery.trim())}`;
         }
       } else {
-        // Use the new segment-contacts endpoint
-        url = `${API_BASE_URL}/api/Crm/segment-contacts?clientId=${effectiveUserId}&segmentId=${item.id}`;
+        url = `${API_BASE_URL}/api/Crm/segment-contacts?clientId=${effectiveUserId}&segmentId=${item.id}&pageNumber=${detailCurrentPage}&pageSize=${detailPageSize === "All" ? 0 : detailPageSize}&search=${encodeURIComponent(detailSearchQuery.trim())}`;
       }
 
-      const response = await fetch(url);
+      if (detailSort.key) url += `&sortBy=${encodeURIComponent(detailSort.key)}&sortDirection=${detailSort.direction}`;
+
+      // The filter goes in the body, not the URL: the live server's firewall
+      // rejects a query string carrying JSON outright (403 before the request
+      // ever reaches the API). The endpoints answer the same POST, and a saved
+      // view posts the same payload to view-contacts.
+      const response = filtersJsonOverride
+        ? await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filtersJson: filtersJsonOverride }),
+          })
+        : await fetch(url);
       if (!response.ok) throw new Error("Failed to fetch contacts");
 
       const data = await response.json();
+      if (requestId !== detailRequestIdRef.current) return;
       if (type === "list") {
         setAllDetailContacts(data.contacts || []);
         setDetailContacts(data.contacts || []);
@@ -1327,12 +1618,15 @@ const formatTimeIST = (dateString?: string) => {
         setDetailTotalContacts(data.contactCount || 0);
       }
     } catch (error) {
+      if (requestId !== detailRequestIdRef.current) return;
       console.error("Error fetching contacts:", error);
       setAllDetailContacts([]);
       setDetailContacts([]);
       setDetailTotalContacts(0);
     } finally {
-      setIsLoadingDetail(false);
+      if (requestId === detailRequestIdRef.current) {
+        setIsLoadingDetail(false);
+      }
     }
   };
 
@@ -1350,12 +1644,7 @@ const formatTimeIST = (dateString?: string) => {
   };
 
   const handleDetailSelectAll = () => {
-    const currentPageContacts = detailContacts
-      .slice(
-        (detailCurrentPage - 1) * detailPageSize,
-        detailCurrentPage * detailPageSize
-      )
-      .map((c) => c.id.toString());
+    const currentPageContacts = detailContacts.map((c) => c.id.toString());
 
     setDetailSelectedContacts((prev) => {
       if (
@@ -1368,18 +1657,37 @@ const formatTimeIST = (dateString?: string) => {
       }
     });
   };
+  // A filter is built against the list it is open on, so opening another list
+  // or segment - or going back out of the detail screen - starts over.
+  useEffect(() => {
+    setDetailFiltersJson(null);
+  }, [
+    viewMode,
+    segmentViewMode,
+    selectedDataFileForView?.id,
+    selectedSegmentForView?.id,
+  ]);
+
   // Effect to fetch contacts when viewing detail
   useEffect(() => {
     if (viewMode === "detail" && selectedDataFileForView) {
-      fetchDetailContacts("list", selectedDataFileForView);
+      const timeoutId = window.setTimeout(() => {
+        fetchDetailContacts("list", selectedDataFileForView);
+      }, detailSearchQuery ? 300 : 0);
+
+      return () => window.clearTimeout(timeoutId);
     }
-  }, [viewMode, selectedDataFileForView?.id]);
+  }, [viewMode, selectedDataFileForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, detailFiltersJson]);
 
   useEffect(() => {
     if (segmentViewMode === "detail" && selectedSegmentForView) {
-      fetchDetailContacts("segment", selectedSegmentForView);
+      const timeoutId = window.setTimeout(() => {
+        fetchDetailContacts("segment", selectedSegmentForView);
+      }, detailSearchQuery ? 300 : 0);
+
+      return () => window.clearTimeout(timeoutId);
     }
-  }, [segmentViewMode, selectedSegmentForView?.id]);
+  }, [segmentViewMode, selectedSegmentForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, detailFiltersJson]);
 
   const [renamingListDescription, setRenamingListDescription] = useState("");
 
@@ -1695,6 +2003,62 @@ const formatTimeIST = (dateString?: string) => {
     }));
   };
 
+  /** The nested bag of pre-enrichment copies, however the row carries it. */
+  const readOriginalValues = (contact: any): Record<string, any> => {
+    let values = contact?.originalValues;
+
+    if (typeof values === "string") {
+      try {
+        values = JSON.parse(values);
+      } catch {
+        return {};
+      }
+    }
+
+    return values && typeof values === "object" ? values : {};
+  };
+
+  /**
+   * One column per "Original ..." heading present anywhere in the export.
+   *
+   * Collected from the nested object only, never by scanning the row for keys
+   * that start with "Original": a client is free to name a real attribute
+   * "Original source", and that one belongs to getCustomFieldColumns. Sorted,
+   * because a union taken across rows would otherwise order the columns by
+   * whichever contact happened to be enriched first.
+   */
+  const getOriginalValueColumns = (data: any[]): CsvColumn[] => {
+    const headers = new Set<string>();
+
+    data.forEach((contact) =>
+      Object.keys(readOriginalValues(contact)).forEach((key) => {
+        if (key.trim()) headers.add(key.trim());
+      })
+    );
+
+    return Array.from(headers)
+      .sort((a, b) => a.localeCompare(b))
+      .map((header) => ({
+        key: `original_${normalizeCustomFieldKey(header)}`,
+        header,
+        getValue: (contact: any) => {
+          const values = readOriginalValues(contact);
+
+          if (header in values) return values[header] ?? "";
+
+          // The copy a just-accepted correction patched onto the row can
+          // arrive under a differently-cased heading than the one the server
+          // sent, since the server's dictionary is case-insensitive and the
+          // browser's is not.
+          const matched = Object.entries(values).find(
+            ([key]) => key.trim().toLowerCase() === header.toLowerCase()
+          );
+
+          return matched ? matched[1] ?? "" : "";
+        },
+      }));
+  };
+
   // Helper function to convert data to CSV
   const downloadCSV = (data: any[], filename: string) => {
     if (!data || data.length === 0) {
@@ -1703,6 +2067,9 @@ const formatTimeIST = (dateString?: string) => {
     }
     // Define all possible columns
     const baseColumns: CsvColumn[] = [
+      // First column on purpose: this is the id the client keys their CRM
+      // records on when we hand updated records back.
+      { key: "id", header: "Contact ID" },
       { key: "full_name", header: "Full Name" },
       { key: "first_name", header: "First Name" },
       { key: "last_name", header: "Last Name" },
@@ -1717,16 +2084,49 @@ const formatTimeIST = (dateString?: string) => {
       { key: "companyEmployeeCount", header: "Company Employee Count" },
       { key: "companyLinkedInURL", header: "Company LinkedIn URL" },
       { key: "hasLinkedInInfo", header: "LinkedIn Information" },
+      { key: "hasWebSearchData", header: "Web search data" },
       { key: "hasNotes", header: "Notes" },
       { key: "unsubscribe", header: "Unsubscribe" },
       // { key: "companyEventLink", header: "Company Event Link" },
       { key: "created_at", header: "Created date" },
       { key: "updated_at", header: "Updated date" },
       { key: "email_sent_at", header: "Email Sent Date" },
+      ...[
+        { key: "contactFitConfidence", header: "Target Audience Match", dateKey: "contactFitCheckedAt" },
+        { key: "dataIntegrityConfidence", header: "Data Integrity Check", dateKey: "dataIntegrityCheckedAt" },
+        { key: "liveContactConfidence", header: "Employment Match", dateKey: "liveContactCheckedAt" },
+        { key: "emailValidityConfidence", header: "Email Validity", dateKey: "emailCheckedAt" },
+      ].map(({ key, header, dateKey }) => ({
+        key,
+        header,
+        getValue: (contact: any) => {
+          const validation = { ...contact, ...contact.validation };
+          return verifiedScore(
+            validation[key],
+            validation.isVerified,
+            validation.verifiedAt,
+            validation[dateKey]
+          );
+        },
+      })),
     ];
 
     const customColumns: CsvColumn[] = getCustomFieldColumns(data);
-    const allColumns = [...baseColumns, ...customColumns];
+
+    // Last, and after the custom attributes they shadow, so the live value and
+    // the value it replaced are not separated by thirty other columns. Any
+    // heading a custom attribute already claimed is dropped rather than
+    // exported twice — the attribute's own column is the one with a header the
+    // client recognises.
+    const takenHeaders = new Set(
+      [...baseColumns, ...customColumns].map((column) => column.header.toLowerCase())
+    );
+
+    const originalColumns: CsvColumn[] = getOriginalValueColumns(data).filter(
+      (column) => !takenHeaders.has(column.header.toLowerCase())
+    );
+
+    const allColumns = [...baseColumns, ...customColumns, ...originalColumns];
 
     // Use all columns instead of filtering by data availability
     const columnsToExport = allColumns;
@@ -1743,18 +2143,19 @@ const formatTimeIST = (dateString?: string) => {
           if (value === null || value === undefined) value = "";
 
           // Format boolean values for hasLinkedInInfo and hasNotes
-          if (column.key === "hasLinkedInInfo" || column.key === "hasNotes") {
+          if (column.key === "hasLinkedInInfo" || column.key === "hasWebSearchData" || column.key === "hasNotes") {
             value = value === true ? "Yes" : value === false ? "No" : "";
           }
 
-          // Format dates if it's a date column
+          // A download is read by other software, so the dates in it stay in
+          // the sortable ISO form rather than following the screen's format.
           if (
             (column.key === "created_at" ||
               column.key === "updated_at" ||
               column.key === "email_sent_at") &&
             value
           ) {
-            value = formatDate(value);
+            value = formatIsoDate(value);
           }
 
           // Convert to string
@@ -1839,7 +2240,7 @@ const formatTimeIST = (dateString?: string) => {
 
       // Fetch all contacts for this segment using the new endpoint
       const response = await fetch(
-        `${API_BASE_URL}/api/Crm/segment-contacts?clientId=${effectiveUserId}&segmentId=${segment.id}`
+        `${API_BASE_URL}/api/Crm/segment-contacts?clientId=${effectiveUserId}&segmentId=${segment.id}&pageSize=0&includeEmailContent=true`
       );
 
       if (!response.ok) throw new Error("Failed to fetch segment contacts");
@@ -1940,7 +2341,7 @@ const formatTimeIST = (dateString?: string) => {
   // const paginatedSegments = filteredSegments.slice(segmentStartIndex, segmentEndIndex)
 
   const columnNameMap: Record<string, string> = {
-    id: "ID",
+    id: "Contact ID",
     first_name: "First name",
     last_name: "Last name",
     full_name: "Full name",
@@ -1961,8 +2362,162 @@ const formatTimeIST = (dateString?: string) => {
     unsubscribe: "Unsubscribe",
     notes: "Notes",
     hasLinkedInInfo: "LinkedIn information",
+    hasWebSearchData: "Web search data",
     hasNotes: "Notes",
+    ...VALIDATION_COLUMN_LABELS,
   };
+
+  /** The contacts a bulk action applies to, in whichever grid is on screen. */
+  const activeSelectedContactIds = useMemo(
+    () =>
+      (viewMode === "detail" || segmentViewMode === "detail"
+        ? Array.from(detailSelectedContacts)
+        : Array.from(selectedContacts)
+      )
+        .map(Number)
+        .filter((id) => !isNaN(id) && id > 0),
+    [viewMode, segmentViewMode, detailSelectedContacts, selectedContacts]
+  );
+
+  /**
+   * What happens when a run from either panel finishes.
+   *
+   * Validation and enrichment land in the same grid and are read back the same
+   * way, so the two panels share one handler rather than keeping two copies
+   * that have to be changed together.
+   */
+  const handleValidationRunCompleted = (job: ValidationJob) => {
+    if (job.status !== "failed" && job.processedCount > 0) {
+      const key = getValidationScoreColumn(job.checkType);
+      if (viewMode === "detail" && selectedDataFileForView) {
+        setValidationColumnToReveal({ key, requestId: job.id, scopeType: "list", scopeId: selectedDataFileForView.id });
+      } else if (segmentViewMode === "detail" && selectedSegmentForView) {
+        setValidationColumnToReveal({ key, requestId: job.id, scopeType: "segment", scopeId: selectedSegmentForView.id });
+      }
+    }
+
+    // Pull the new scores into whichever grid is on screen. The selection is
+    // deliberately kept: a user who has just validated fifty contacts often
+    // wants to run a second check over the same fifty.
+    if (viewMode === "detail" && selectedDataFileForView) {
+      fetchDetailContacts("list", selectedDataFileForView);
+    } else if (segmentViewMode === "detail" && selectedSegmentForView) {
+      fetchDetailContacts("segment", selectedSegmentForView);
+    } else if (selectedDataFile) {
+      fetchContacts();
+    }
+  };
+
+  /**
+   * Copies the one contact that is ticked.
+   *
+   * Lives beside the actions rather than inside the bar so the list grid and
+   * the segment grid can share it — they differ only in which scope is
+   * reloaded afterwards, and that is the scope the user is looking at.
+   */
+  const cloneSelectedDetailContact = async () => {
+    const contactId = Array.from(detailSelectedContacts)[0];
+    if (!contactId) return;
+
+    try {
+      setIsCloningContact(true);
+      const response = await fetch(
+        `${API_BASE_URL}/api/Crm/clone-contact?contactId=${contactId}`,
+        { method: "POST", headers: { accept: "*/*" } }
+      );
+      if (!response.ok) throw new Error("Failed to clone contact");
+
+      showContactMessage("Contact cloned successfully!", "success");
+
+      if (viewMode === "detail" && selectedDataFileForView) {
+        fetchDetailContacts("list", selectedDataFileForView);
+      } else if (segmentViewMode === "detail" && selectedSegmentForView) {
+        fetchDetailContacts("segment", selectedSegmentForView);
+      }
+      setDetailSelectedContacts(new Set());
+    } catch (error) {
+      showContactMessage("Failed to clone contact", "error");
+    } finally {
+      setIsCloningContact(false);
+    }
+  };
+
+  /**
+   * What the selection bar offers once rows are ticked.
+   *
+   * One array for both detail grids: they showed the same six actions as two
+   * near-identical blocks of inline-styled icon buttons, and the pair had
+   * already drifted — one said "Delete contacts" and the other "Remove" for
+   * the same button. Validate and Enrich are not here; the grid renders those
+   * itself, because they double as the progress bar of a run in flight.
+   */
+  const detailBulkActions: BulkAction[] = useMemo(() => {
+    const actions: BulkAction[] = [
+      {
+        key: "segment",
+        label: "Add to segment",
+        icon: <SegmentActionIcon />,
+        onClick: () => {
+          dispatch(openPanel("save-segment-modal"));
+          if (segments.length === 0) fetchSegments();
+        },
+      },
+      {
+        key: "bulk-edit",
+        label: "Bulk edit",
+        icon: <BulkEditActionIcon />,
+        onClick: () => dispatch(openPanel("bulk-update-contacts-panel")),
+      },
+      {
+        key: "unsubscribe",
+        label: "Unsubscribe",
+        icon: <UnsubscribeActionIcon />,
+        disabled: isUnsubscribing,
+        title: isUnsubscribing ? "Processing…" : "Unsubscribe these contacts",
+        onClick: handleUnsubscribeContacts,
+      },
+    ];
+
+    // Copying is a one-contact action: with several ticked there is no single
+    // record to copy, so the action is absent rather than present and refusing.
+    if (detailSelectedContacts.size === 1) {
+      actions.push({
+        key: "clone",
+        label: "Clone",
+        icon: <CloneActionIcon />,
+        disabled: isCloningContact,
+        title: isCloningContact ? "Cloning…" : "Clone this contact",
+        onClick: cloneSelectedDetailContact,
+      });
+    }
+
+    actions.push({
+      key: "delete",
+      label: "Delete",
+      icon: <DeleteActionIcon />,
+      danger: true,
+      disabled: isDeletingContact,
+      title: isDeletingContact ? "Deleting…" : "Delete these contacts",
+      onClick: () => {
+        setDeleteContactCount(detailSelectedContacts.size);
+        setShowDeleteConfirmation(true);
+      },
+    });
+
+    return actions;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    detailSelectedContacts,
+    isUnsubscribing,
+    isCloningContact,
+    isDeletingContact,
+    segments.length,
+    viewMode,
+    segmentViewMode,
+    selectedDataFileForView,
+    selectedSegmentForView,
+  ]);
+
   const segmentFilteredContacts = useMemo(() => {
     let filtered = segmentContacts.filter((contact) => {
       const searchLower = segmentSearchQuery.toLowerCase()
@@ -2011,6 +2566,7 @@ const formatTimeIST = (dateString?: string) => {
   }, [segmentContacts, segmentSearchQuery, segmentSortKey, segmentSortDirection, segmentCurrentPage, pageSize])
 
 const baseFields: any[] = [
+  { key: "unsubscribe", label: "Unsubscribe", type: "dropdown", options: ["Yes", "No"] },
   { key: "first_name", label: "First Name", type: "text" },
   { key: "last_name", label: "Last Name", type: "text" },
   { key: "full_name", label: "Full Name", type: "text" },
@@ -2021,6 +2577,7 @@ const baseFields: any[] = [
   { key: "companyIndustry", label: "Industry", type: "text" },
   { key: "companyEmployeeCount", label: "Employee Count", type: "number" },
   { key: "hasLinkedInInfo", label: "LinkedIn information", type: "boolean" },
+  { key: "hasWebSearchData", label: "Web search data", type: "boolean" },
   { key: "hasNotes", label: "Notes", type: "boolean" },
   {
     key: TRACKING_OPEN_FIELD,
@@ -2046,6 +2603,9 @@ const baseFields: any[] = [
     type: "date",
     contextType: "campaign",
   },
+  // The Audience Assurance scores, so a list — or a saved view — can be built
+  // from how a contact scored rather than only from what it says.
+  ...VALIDATION_FILTER_FIELDS,
 ];
 const normalizeFilterFieldType = (fieldType?: string) => {
   switch ((fieldType || "").toLowerCase()) {
@@ -2089,44 +2649,109 @@ const filterFields: any = useMemo(() => {
 }, [customFieldOptions]);
 
 
+  const superListContactCount = dataFiles.find((f) => f.id === -1)?.contactCount || 0;
+  const totalDataFiles = dataFiles.filter((f) => f.id !== -1).length;
+  const listCategories = [
+    { key: "all", label: "All", count: dataFiles.length },
+    { key: "systems", label: "Systems", count: dataFiles.filter((file) => getContactListCategory(file) === "systems").length },
+    { key: "website", label: "Website contacts", count: dataFiles.filter((file) => getContactListCategory(file) === "website").length },
+    ...customListCategories.map((category) => ({
+      key: category.id,
+      label: category.name,
+      count: dataFiles.filter((file) => file.category_id === category.id).length,
+    })),
+  ] as const;
+  const editableCategoryLists = dataFiles.filter((file) =>
+    getContactListCategory(file) === "user" &&
+    (!file.category_id || file.category_id === categoryEditor?.id)
+  );
+  const saveListCategory = async () => {
+    if (!categoryEditor || !effectiveUserId || savingCategory) return;
+    if (!categoryEditor.name.trim()) {
+      showContactMessage("Enter a category name.", "error");
+      return;
+    }
+    setSavingCategory(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/Crm/contact-list-categories?clientId=${effectiveUserId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(categoryEditor),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Could not save category.");
+      await fetchDataFiles();
+      setListCategory(result.id);
+      setCurrentPageLists(1);
+      setCategoryEditor(null);
+      showContactMessage("Category saved.", "success");
+    } catch (error) {
+      showContactMessage(error instanceof Error ? error.message : "Could not save category.", "error");
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+  const deleteListCategory = async () => {
+    if (!categoryEditor?.id || !effectiveUserId || savingCategory) return;
+    setSavingCategory(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/Crm/contact-list-categories/${categoryEditor.id}/delete?clientId=${effectiveUserId}`, {
+        method: "POST",
+      });
+      if (!response.ok) throw new Error("Could not delete category.");
+      await fetchDataFiles();
+      setListCategory("all");
+      setCategoryEditor(null);
+      setConfirmCategoryDelete(false);
+      showContactMessage("Category deleted.", "success");
+    } catch (error) {
+      showContactMessage(error instanceof Error ? error.message : "Could not delete category.", "error");
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+  const totalViews = headerViews.length;
+
+  // "+N this month" deltas for the header KPI cards, derived from each item's creation date
+  const isCreatedThisMonth = (dateString?: string | null) => {
+    if (!dateString) return false;
+    const date = new Date(dateString);
+    if (isNaN(date.getTime())) return false;
+    const now = new Date();
+    return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth();
+  };
+  const listsAddedThisMonth = dataFiles.filter((f) => f.id !== -1 && isCreatedThisMonth(f.created_at)).length;
+  const viewsAddedThisMonth = headerViews.filter((v) => isCreatedThisMonth(v.created_at)).length;
+  const segmentsAddedThisMonth = segments.filter((s) => isCreatedThisMonth(s.createdAt)).length;
+
   return (
     <div className="data-campaigns-container">
-      {/* Sub-tabs Navigation */}
-      <div className="tabs secondary mb-20">
-        <ul className="d-flex">
-          <li>
-            <button
-              type="button"
-              onClick={() => handleTabChange("List")}
-              className={`button !pt-0 ${activeSubTab === "List" ? "active" : ""
-                }`}
-            >
-              Lists
-            </button>
-          </li>
-            <li>
-            <button
-              type="button"
-              onClick={() => handleTabChange("View")}
-              className={`button !pt-0 ${activeSubTab === "View" ? "active" : ""
-                }`}
-            >
-              Views
-            </button>
-          </li>
-          <li>
-            <button
-              type="button"
-              onClick={() => handleTabChange("Segment")}
-              className={`button !pt-0 ${activeSubTab === "Segment" ? "active" : ""
-                }`}
-            >
-              Segments
-            </button>
-          </li>
-
-        </ul>
-      </div>
+      {!(showContactPage ||
+        (activeSubTab === "List" && viewMode === "detail") ||
+        (activeSubTab === "View" && viewsDetailMode) ||
+        (activeSubTab === "Segment" && segmentViewMode === "detail")
+      ) && (
+        <ContactsPageHeader
+          totalContacts={superListContactCount}
+          totalLists={totalDataFiles}
+          totalViews={totalViews}
+          totalSegments={segments.length}
+          activeTab={
+            activeSubTab === "View" ? "views" :
+            activeSubTab === "Segment" ? "segments" : "lists"
+          }
+          listsDelta={`+${listsAddedThisMonth} this month`}
+          viewsDelta={`+${viewsAddedThisMonth} this month`}
+          segmentsDelta={`+${segmentsAddedThisMonth} this month`}
+          showStats={true}
+          onAddContact={() => dispatch(openPanel("add-contact-modal"))}
+          onImportList={() => onAddContactClick?.()}
+          onCreateList={(e) => {
+            e.stopPropagation();
+            dispatch(openPanel("create-list-modal"));
+          }}
+        />
+      )}
 
       {/* Tab Content */}
       {activeSubTab === "List" && (
@@ -2136,386 +2761,139 @@ const filterFields: any = useMemo(() => {
             <div className="section-wrapper">
               {viewMode === "list" ? (
                 <>
-                  <h2 className="section-title">
-                    Lists
-                  </h2>
-                  <p style={{ marginBottom: '16px', color: '#555' }}>
-                    This is where you organize your lists. Create, modify, and manage custom lists for targeted interactions, and keep them in folders for easy navigation.
-                  </p>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      marginBottom: -5,
-                      gap: 16,
-                    }}
-                  >
-                    <input
-                      type="text"
-                      className="search-input"
-                      style={{ width: 340 }}
-                      placeholder="Search a list name or ID"
-                      value={listSearch}
-                      onChange={(e) => setListSearch(e.target.value)}
-                    />
-                    <div style={{ marginLeft: "auto", position: "relative", display: "flex", gap: "12px" }}>
-                      <button
-                        className="ml-10 save-button button auto-width small d-flex justify-between align-center"
-                        style={{ 
-                          borderRadius: "12px",
-                          padding: "0.5rem 0.8rem",
-                          fontSize: "15px",
-                          fontWeight: "600",
-                          height: "42px"
-                        }}
-                        onClick={() =>
-                          //setShowAddContactModal(true)
-                          dispatch(openPanel("add-contact-modal"))
-                        }
+                  <div className="ct-catbar" role="group" aria-label="Filter lists by category">
+                    {listCategories.map((category) => (
+                      <span key={category.key} className="ct-catitem"><button
+                        type="button"
+                        className={`ct-catchip${listCategory === category.key ? " is-active" : ""}`}
+                        aria-pressed={listCategory === category.key}
+                        onClick={() => { setListCategory(category.key); setCurrentPageLists(1); }}
                       >
-                        <span className="text-[20px] mr-1">+</span> Add contact
-                      </button>
-                      <button
-                        className="ml-10 save-button button auto-width small d-flex justify-between align-center"
-                        style={{
-                          borderRadius: "12px",
-                          padding: "0.5rem 0.8rem",
-                          fontSize: "15px",
-                          fontWeight: "600",
-                          height: "42px"
-                        }}
-                        onClick={() => {
-                          if (onAddContactClick) onAddContactClick();
-                        }}
-                      >
-                        Import list
-                      </button>
-                      <button
-                        className="ml-10 save-button button auto-width small d-flex justify-between align-center"
-                        style={{ 
-                          borderRadius: "12px",
-                          padding: "0.5rem 0.8rem",
-                          fontSize: "15px",
-                          fontWeight: "600",
-                          height: "42px"
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowCreateListOptions(!showCreateListOptions);
-                        }}
-                      >
-                        <span className="text-[20px] mr-1">+</span> Create a list
-                      </button>
-                      {showCreateListOptions && (
-                        <div style={{
-                          position: "absolute",
-                          right: 0,
-                          top: 40,
-                          background: "#fff",
-                          border: "1px solid #eee",
-                          borderRadius: 6,
-                          boxShadow: "0 2px 16px rgba(0,0,0,0.12)",
-                          zIndex: 101,
-                          minWidth: 160
-                        }}>
-                          <button
-                            onClick={() => {
-                              setShowCreateListModal(true);
-                              setShowCreateListOptions(false);
-                            }}
-                            style={{
-                              width: "100%",
-                              padding: "8px 18px",
-                              textAlign: "left",
-                              background: "none",
-                              border: "none",
-                              color: "#222",
-                              fontSize: "15px",
-                              cursor: "pointer",
-                            }}
-                          >
-                            ✏️ Add manually
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                        {category.label} <span className="ct-catchip__count">{category.count}</span>
+                      </button>{typeof category.key === "number" && <button type="button" className="ct-cat-edit" aria-label={`Edit ${category.label} category`} onClick={() => setCategoryEditor({ id: category.key as number, name: category.label, listIds: dataFiles.filter((file) => file.category_id === category.key).map((file) => file.id) })}><FontAwesomeIcon icon={faEdit} /></button>}</span>
+                    ))}
+                    <button type="button" className="ct-catchip" onClick={() => setCategoryEditor({ name: "", listIds: [] })}>+ Create category</button>
                   </div>
-                  <PaginationControls
-                    currentPage={currentPageLists}
-                    totalPages={totalPages1}
-                    pageSize={pageSize}
-                    totalRecords={filteredDatafiles.length}
-                    setCurrentPage={setCurrentPageLists}
-                    setPageSize={setPageSize}
-                    showPageSizeDropdown={true}
-                    pageLabel="Page:"
-                  />
-                  <div style={{ marginBottom: "10px" }}></div>
-                  <table
-                    className="contacts-table"
-                    style={{ background: "#fff", width: "100%", tableLayout: "auto" }}
-                  >
-                    <thead>
-                      <tr>
-                        <th onClick={() => handleListSort("name")} style={{ cursor: "pointer" }}>Lists{renderSortArrow("name", listSortKey, listSortDirection)}</th>
-                        <th onClick={() => handleListSort("id")} style={{ cursor: "pointer" }}>ID{renderSortArrow("id", listSortKey, listSortDirection)}</th>
-                        <th onClick={() => handleListSort("folder")} style={{ cursor: "pointer" }}>Folder{renderSortArrow("folder", listSortKey, listSortDirection)}</th>
-                        <th onClick={() => handleListSort("contactCount")} style={{ cursor: "pointer" }}>Contacts{renderSortArrow("contactCount", listSortKey, listSortDirection)}</th>
-                        <th onClick={() => handleListSort("created_at")} style={{ cursor: "pointer" }}>Creation date{renderSortArrow("created_at", listSortKey, listSortDirection)}</th>
-                        <th onClick={() => handleListSort("description")} style={{ cursor: "pointer" }}>Description{renderSortArrow("description", listSortKey, listSortDirection)}</th>
-                        <th style={{ minWidth: 48 }}>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {isLoading ? (
-                        <tr>
-                          <td colSpan={7} style={{ textAlign: "center", padding: "20px" }}>
-                            Loading lists...
-                          </td>
-                        </tr>
-                      ) : currentData.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} style={{ textAlign: "center" }}>
-                            No lists found.
-                          </td>
-                        </tr>
-                      ) : (
-                        currentData.map((file) => (
-                          <tr key={file.id}>
-                          <td>
-                            <span
-                              className="list-link text-[#3f9f42]"
-                              style={{
-                                color: "#28a745",
-                                cursor: "pointer",
-                                textDecoration: "underline",
-                              }}
-                              onClick={() => {
-                                setSelectedDataFileForView(file);
-                                setViewMode("detail");
-                                setDetailCurrentPage(1);
-                                setDetailSearchQuery("");
-                                setDetailSelectedContacts(new Set());
-                              }}
-                            >
-                              {file.name}
-                            </span>
-                          </td>
-                          <td>#{file.id === -1 ? "ALL" : file.id}</td>
-                          <td>Your First Folder</td>
-                          <td>{file.contactCount || file.contacts?.length || 0}</td>
-                          <td>
-                            {file.created_at
-                              ? formatDate(file.created_at) // Use formatDate instead of toLocaleString
-                              : "-"}
-                          </td>
-                          <td>{file.description || "-"}</td>
-                          <td style={{ position: "relative" }}>
-                            {file.id !== -1 && (
-                            <button
-                              className="segment-actions-btn  font-[600]"
-                              style={{
-                                border: "none",
-                                background: "none",
-                                fontSize: 24,
-                                cursor: "pointer",
-                                padding: "2px 10px",
-                              }}
-                              onClick={() =>
-                                setListActionsAnchor(
-                                  file.id.toString() === listActionsAnchor
-                                    ? null
-                                    : file.id.toString()
-                                )
-                              }
-                            >
-                              ⋮
-                            </button>
-                            )}
-                            {listActionsAnchor === file.id.toString() && (
-                              <div
-                                className="segment-actions-menu  py-[10px]"
-                                style={{
-                                  position: "absolute",
-                                  right: 0,
-                                  top: 32,
-                                  background: "#fff",
-                                  border: "1px solid #eee",
-                                  borderRadius: 6,
-                                  boxShadow: "0 2px 16px rgba(0,0,0,0.12)",
-                                  zIndex: 101,
-                                  minWidth: 160,
-                                }}
-                              >
-                                {!isDemoAccount && (
-                                  <button
-                                    onClick={() => {
-                                      setEditingList(file);
-                                      dispatch(openPanel("rename-contact-list-modal"));
-                                      dispatch(openPanel("save-segment-modal"));
-                                      setRenamingListName(file.name);
-                                      setRenamingListDescription(
-                                        file.description || ""
-                                      ); // Populate existing description
-                                      setListActionsAnchor(null);
-                                    }}
-                                    style={menuBtnStyle}
-                                    className="flex gap-2 items-center"
-                                  >
-                                    <span style={actionIconStyle}>
-                                    <FontAwesomeIcon
-                                    icon={faFileLines    }
-                                    style={{ color: "#3f9f42", fontSize: 20 }}
-                                    />
-                                    </span>
-                                    <span className="font-[600]">Rename</span>
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => {
-                                    setSelectedDataFileForView(file);
-                                    setViewMode("detail");
-                                    setListActionsAnchor(null);
-                                    setDetailCurrentPage(1);
-                                    setDetailSearchQuery("");
-                                    setDetailSelectedContacts(new Set());
-                                  }}
-                                  style={menuBtnStyle}
-                                  className="flex gap-2 items-center"
-                                >
-                                  <span style={actionIconStyle}>
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      width="22px"
-                                      height="22px"
-                                      viewBox="0 0 24 20"
-                                      fill="none"
-                                    >
-                                      <circle
-                                        cx="12"
-                                        cy="12"
-                                        r="4"
-                                        fill="#3f9f42"
-                                      />
-                                      <path
-                                        d="M21 12C21 12 20 4 12 4C4 4 3 12 3 12"
-                                        stroke="#3f9f42"
-                                        strokeWidth="2"
-                                      />
-                                    </svg>
-                                  </span>
-                                  <span className="font-[600]">View</span>
-                                </button>
-                                <button
-                                  onClick={() => handleDownloadList(file)}
-                                  style={menuBtnStyle}
-                                  className="flex gap-2 items-center"
-                                >
-                                  <span className="ml-[2px]">
-                                    <svg
-                                      xmlns="http://www.w3.org/2000/svg"
-                                      width="22px"
-                                      height="22px"
-                                      viewBox="0 0 24 24"
-                                    >
-                                      <title />
-
-                                      <g id="Complete">
-                                        <g id="download">
-                                          <g>
-                                            <path
-                                              d="M3,12.3v7a2,2,0,0,0,2,2H19a2,2,0,0,0,2-2v-7"
-                                              fill="none"
-                                              stroke="#3f9f42"
-                                              stroke-linecap="round"
-                                              stroke-linejoin="round"
-                                              strokeWidth="2"
-                                            />
-
-                                            <g>
-                                              <polyline
-                                                data-name="Right"
-                                                fill="none"
-                                                id="Right-2"
-                                                points="7.9 12.3 12 16.3 16.1 12.3"
-                                                stroke="#3f9f42"
-                                                stroke-linecap="round"
-                                                stroke-linejoin="round"
-                                                strokeWidth="2"
-                                              />
-
-                                              <line
-                                                fill="none"
-                                                stroke="#3f9f42"
-                                                stroke-linecap="round"
-                                                stroke-linejoin="round"
-                                                strokeWidth="2"
-                                                x1="12"
-                                                x2="12"
-                                                y1="2.7"
-                                                y2="14.2"
-                                              />
-                                            </g>
-                                          </g>
-                                        </g>
-                                      </g>
-                                    </svg>
-                                  </span>
-                                  <span className="font-[600]">Download</span>
-                                </button>
-                                {!isDemoAccount && (
-                                  <button
-                                    onClick={() => {
-                                      setEditingList(file);
-                                      setShowConfirmListDelete(true);
-                                      dispatch(openPanel("rename-contact-list-modal"));
-                                      setListActionsAnchor(null);
-                                    }}
-                                    style={{ ...menuBtnStyle }}
-                                    className="flex gap-2 items-center"
-                                  >
-                                    <span style={actionIconStyle}>
-                                    <FontAwesomeIcon
-                                     icon={faTrashAlt}
-                                    style={{ color: "#3f9f42", fontSize: 20 }}
-                                    />
-                                    </span>
-                                    <span className="font-[600]">Delete</span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                  <PaginationControls
-                    currentPage={currentPageLists}
-                    totalPages={totalPages1}
-                    pageSize={pageSize}
-                    totalRecords={filteredDatafiles.length}
-                    setCurrentPage={setCurrentPageLists}
-                    setPageSize={setPageSize}
-                    showPageSizeDropdown={true}
-                    pageLabel="Page:"
-                  />
-
+                  {totalDataFiles === 0 && listCategory === "all" && !isLoading ? (
+                    <ContactsEmptyState
+                      onAddContact={() => dispatch(openPanel("add-contact-modal"))}
+                      onImportList={() => onAddContactClick?.()}
+                      onCreateList={() => dispatch(openPanel("create-list-modal"))}
+                    />
+                  ) : (
+                    <>
+                      <ContactsToolbar
+                        search={listSearch}
+                        onSearchChange={setListSearch}
+                        sortKey={listSortKey}
+                        sortDirection={listSortDirection as "asc" | "desc"}
+                        onSort={() => handleListSort("created_at")}
+                        currentPage={currentPageLists}
+                        totalPages={totalPages1}
+                        pageSize={pageSize}
+                        totalRecords={filteredDatafiles.length}
+                        onPageChange={setCurrentPageLists}
+                        onPageSizeChange={setPageSize}
+                        placeholder="Search a list name or ID"
+                      />
+                      <ContactsListsRows
+                        favoriteClientId={effectiveUserId}
+                        favoriteType="list"
+                        data={currentData}
+                        isLoading={isLoading}
+                        sortKey={listSortKey}
+                        sortDirection={listSortDirection as "asc" | "desc"}
+                        onSort={handleListSort}
+                        actionsAnchor={listActionsAnchor}
+                        setActionsAnchor={setListActionsAnchor}
+                        onRowClick={(file) => {
+                          setSelectedDataFileForView(file as DataFileItem);
+                          setViewMode("detail");
+                          setDetailCurrentPage(1);
+                          setDetailSearchQuery("");
+                          setDetailSelectedContacts(new Set());
+                        }}
+                        onRename={(file) => {
+                          setEditingList(file as DataFileItem);
+                          dispatch(openPanel("rename-contact-list-modal"));
+                          setRenamingListName(file.name);
+                          setRenamingListDescription(file.description || "");
+                        }}
+                        onView={(file) => {
+                          setSelectedDataFileForView(file as DataFileItem);
+                          setViewMode("detail");
+                          setDetailCurrentPage(1);
+                          setDetailSearchQuery("");
+                          setDetailSelectedContacts(new Set());
+                        }}
+                        onDownload={(file) => handleDownloadList(file as DataFileItem)}
+                        onDelete={(file) => {
+                          setEditingList(file as DataFileItem);
+                          setShowConfirmListDelete(true);
+                          dispatch(openPanel("rename-contact-list-modal"));
+                        }}
+                        isDemoAccount={isDemoAccount}
+                        formatDate={formatDate}
+                      />
+                    </>
+                  )}
                 </>
-                
               ) : (
-                  <>
+                  <div style={{ padding: "20px 32px 24px" }}>
                 <DynamicContactsTable
+                  key={`list-${effectiveUserId}-${selectedDataFileForView?.id}`}
+                  revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
+                  onRevealHandled={() => setValidationColumnToReveal(null)}
+                  showDetailToggle
+                  validationAction={{
+                    onClick: () => dispatch(openPanel("validate-contacts-panel")),
+                    selectedCount: detailSelectedContacts.size,
+                    progress: validationProgress,
+                  }}
+                  enrichAction={{
+                    onClick: () => dispatch(openPanel("enrich-contacts-panel")),
+                    selectedCount: detailSelectedContacts.size,
+                    progress: enrichProgress,
+                  }}
+                  bulkActions={detailBulkActions}
+                  onClearSelection={() => setDetailSelectedContacts(new Set())}
+                  customAttributeDefinitions={customFields}
                   data={filteredDetailContacts}
                   isLoading={isLoadingDetail}
                   search={detailSearchQuery}
-                  setSearch={setDetailSearchQuery}
+                  setSearch={(value) => {
+                    setDetailSearchQuery(value);
+                    setDetailCurrentPage(1);
+                  }}
                   showCheckboxes={true}
                   paginated={true}
+                  serverSidePagination={true}
+                  serverSort={detailSort}
+                  onSortChange={(sort) => { setDetailSort(sort); setDetailCurrentPage(1); setDetailSelectedContacts(new Set()); }}
                   currentPage={detailCurrentPage}
                   pageSize={detailPageSize}
                   onPageChange={setDetailCurrentPage}
+                  onPageSizeChange={(size) => {
+                    setDetailPageSize(size);
+                    setDetailCurrentPage(1);
+                    setDetailSelectedContacts(new Set());
+                  }}
+                  onOpenProfile={openContactProfile}
+                  leadingColumn={{
+                    header: "Contact",
+                    width: "88px",
+                    render: (row: Contact) => (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <FavoriteContactStar clientId={effectiveUserId} contactId={row.id} />
+                        <ContactProfileAvatar
+                          key={`${row.id}-${effectiveUserId}`}
+                          contact={row}
+                          clientId={effectiveUserId}
+                          onOpen={openContactProfile}
+                        />
+                      </span>
+                    ),
+                  }}
                   selectedItems={detailSelectedContacts}
                   onSelectItem={handleDetailSelectContact}
                   totalItems={detailTotalContacts}
@@ -2527,17 +2905,24 @@ const filterFields: any = useMemo(() => {
                     "dataFileId",
                     "data_file",
                     "customFields",
+                    ...VALIDATION_EXCLUDED_FIELDS,
                   ]} // Hide large/unwanted fields
-                  onColumnsChange={(updatedColumns) => {
-                    // Handle column changes from DynamicContactsTable
-                    const visibleColumns = updatedColumns
-                      .filter(col => col.visible && col.key !== 'checkbox')
-                      .map(col => col.key);
-                    setSavedColumnSelection(visibleColumns);
-                    saveSelectedColumns(visibleColumns);
-                  }}
-                  persistedColumnSelection={savedColumnSelection}
+                  onColumnsChange={listColumnPreferences.saveLayout}
+                  onResetColumns={listColumnPreferences.resetLayout}
+                  persistedColumnLayout={listColumnPreferences.layout}
+                  defaultVisibleColumns={defaultVisibleColumns}
+                  iconColumns={ICON_COLUMNS}
+                  headerIcons={VALIDATION_HEADER_ICONS}
                   customFormatters={{
+                    ...validationFormatters,
+                    /**
+                     * The contact's own id, not the per-page row counter the
+                     * grid falls back to. It is the only stable handle a client
+                     * can store against the record in their CRM, so it travels
+                     * with every download as well.
+                     */
+                    id: (value: any) =>
+                      value === null || value === undefined ? "-" : String(value),
                     first_name: (value: any, row: any) => {
                       const { firstName, fullName } = getContactNameParts(row as Contact);
                       return firstName || fullName || "-";
@@ -2560,17 +2945,7 @@ const filterFields: any = useMemo(() => {
                           }}
                           onClick={(e) => {
                            e.stopPropagation();
-                           // Use row.dataFileId if available (from All Contacts), otherwise use selectedDataFileForView.id
-                           const dataFileId = row.dataFileId || selectedDataFileForView?.id;
-                           
-                           console.log("[ContactList] Opening contact:", {
-                             contactId: row.id,
-                             dataFileId: dataFileId,
-                             rowData: row
-                           });
-
-                           const contactDetailsUrl = `/#/contact-details/${row.id}?tab=DataCampaigns&subtab=List&dataFileId=${dataFileId}&clientId=${effectiveUserId}`;
-                           window.open(contactDetailsUrl, "_blank");
+                           openContactProfile(row);
                           }}
                         >
                           {displayName}
@@ -2595,14 +2970,14 @@ const filterFields: any = useMemo(() => {
                           rel="noopener noreferrer"
                           title={value}
                           style={{
+                            display: "inline-flex",
                             color: "#3f9f42",
                             textDecoration: "none",
                             cursor: "pointer",
-                            fontSize: "16px"
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          🌐
+                          <WebsiteGlobeIcon />
                         </a>
                       );
                     },
@@ -2659,7 +3034,15 @@ const filterFields: any = useMemo(() => {
                       if (value === true) {
                         return <span style={{ color: "#28a745", fontSize: "16px" }}>✅</span>;
                       } else if (value === false) {
-                        return <span style={{ color: "#dc3545", fontSize: "16px" }}>-</span>;
+                        return <span style={{ color: "#dc3545", fontSize: "16px" }}>❌</span>;
+                      }
+                      return "-";
+                    },
+                    hasWebSearchData: (value: any) => {
+                      if (value === true) {
+                        return <span style={{ color: "#28a745", fontSize: "16px" }}>✅</span>;
+                      } else if (value === false) {
+                        return <span style={{ color: "#dc3545", fontSize: "16px" }}>❌</span>;
                       }
                       return "-";
                     },
@@ -2711,21 +3094,53 @@ const filterFields: any = useMemo(() => {
                     setViewMode("list");
                     setSelectedDataFileForView(null);
                   }}
+                  backLabel="Back to lists"
                   onAddItem={() => 
                     //setShowAddContactModal(true)
                     dispatch(openPanel("add-contact-modal"))
 
                   }
+                  onRefresh={() => {
+                    if (selectedDataFileForView) {
+                      return fetchDetailContacts("list", selectedDataFileForView);
+                    }
+                  }}
+                  isRefreshing={isLoadingDetail}
                   columnNameMap={columnNameMap}
+                  headerActions={
+                    <button
+                      type="button"
+                      className="fb-trigger"
+                      onClick={() => setIsDetailFilterOpen((open) => !open)}
+                      aria-expanded={isDetailFilterOpen}
+                    >
+                      + Build view
+                    </button>
+                  }
                   customHeader={
                     <>
-                      <div style={{ marginBottom: 16 }}>
+                      {/* No gap under it while it is closed: the builder
+                          renders nothing, but stays mounted so the rules
+                          already built survive being hidden. */}
+                      <div style={{ marginBottom: isDetailFilterOpen ? 16 : 0 }}>
                         <FilterBuilder
+                          collapsed={!isDetailFilterOpen}
+                          onCollapsedChange={(collapsed) =>
+                            setIsDetailFilterOpen(!collapsed)
+                          }
                           data={allDetailContacts}
                           fields={filterFields}
                           onFiltered={(data) => {
                             setDetailContacts(data);
                             setDetailTotalContacts(data.length);
+                            setDetailCurrentPage(1);
+                            setDetailSelectedContacts(new Set());
+                          }}
+                          // The rows on screen are one page of the list, so the
+                          // filter goes to the server and the whole list is
+                          // matched against it.
+                          onApplyFilters={(appliedFiltersJson) => {
+                            setDetailFiltersJson(appliedFiltersJson);
                             setDetailCurrentPage(1);
                             setDetailSelectedContacts(new Set());
                           }}
@@ -2753,216 +3168,11 @@ const filterFields: any = useMemo(() => {
                           }}
                         />
                       </div>
-                      {detailSelectedContacts.size > 0 && (
-                        <div
-                          style={{
-                            marginBottom: 16,
-                            padding: "12px 16px",
-                            background: "#f0f7ff",
-                            borderRadius: 6,
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 16,
-                          }}
-                        >
-                          <span style={{ fontWeight: 500 }}>
-                            {detailSelectedContacts.size} contact
-                            {detailSelectedContacts.size > 1 ? "s" : ""} selected
-                          </span>
-                          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-                            {detailSelectedContacts.size === 1 && (
-                              <button
-                                className="button secondary"
-                                onClick={async () => {
-                                  const contactId = Array.from(
-                                    detailSelectedContacts
-                                  )[0];
-                                  try {
-                                    setIsCloningContact(true);
-                                    const response = await fetch(
-                                      `${API_BASE_URL}/api/Crm/clone-contact?contactId=${contactId}`,
-                                      { method: "POST", headers: { accept: "*/*" } }
-                                    );
-                                    if (!response.ok)
-                                      throw new Error("Failed to clone contact");
-                                    showContactMessage("Contact cloned successfully!", "success");
-                                    if (selectedDataFileForView) {
-                                      fetchDetailContacts(
-                                        "list",
-                                        selectedDataFileForView
-                                      );
-                                    }
-                                    setDetailSelectedContacts(new Set());
-                                  } catch (error) {
-                                    showContactMessage("Failed to clone contact", "error");
-                                  } finally {
-                                    setIsCloningContact(false);
-                                  }
-                                }}
-                                disabled={isCloningContact}
-                                style={{
-                                  background: "none",
-                                  color: "#3f9f42",
-                                  border: "none",
-                                  borderRadius: "12px",
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  width: "40px",
-                                  height: "40px",
-                                  padding: "0",
-                                  cursor: isCloningContact ? "not-allowed" : "pointer",
-                                  opacity: isCloningContact ? 0.6 : 1
-                                }}
-                                title={isCloningContact ? "Cloning..." : "Clone contact"}
-                              >
-                                <img
-                                  src={duplicateIcon}
-                                  alt="Clone"
-                                  style={{
-                                    width: 22,
-                                    height: 22,
-                                    objectFit: "contain",
-                                    filter: "invert(47%) sepia(82%) saturate(397%) hue-rotate(84deg) brightness(95%) contrast(90%)"
-                                  }}
-                                />
-                              </button>
-                            )}
-                            <button
-                              className="button secondary"
-                              onClick={handleDeleteListContacts}
-                              disabled={isDeletingContact}
-                              style={{
-                                background: "none",
-                                color: "#3f9f42",
-                                border: "none",
-                                borderRadius: "12px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "40px",
-                                height: "40px",
-                                padding: "0",
-                                cursor: isDeletingContact ? "not-allowed" : "pointer",
-                                opacity: isDeletingContact ? 0.6 : 1
-                              }}
-                              title={isDeletingContact ? "Deleting..." : "Delete contacts"}
-                            >
-                              <FontAwesomeIcon
-                                icon={faTrashAlt}
-                                style={{ fontSize: 20, color: "#3f9f42" }}
-                              />
-                            </button>
-                            <button
-                              className="button secondary"
-                              onClick={handleUnsubscribeContacts}
-                              disabled={isUnsubscribing}
-                              style={{
-                                background: "none",
-                                color: "#3f9f42",
-                                border: "none",
-                                borderRadius: "12px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "40px",
-                                height: "40px",
-                                padding: "0",
-                                cursor: isUnsubscribing ? "not-allowed" : "pointer",
-                                opacity: isUnsubscribing ? 0.6 : 1
-                              }}
-                              title={isUnsubscribing ? "Processing..." : "Unsubscribe"}
-                            >
-                              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" height="22" width="22">
-                                <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M11.25 17.25c0 1.5913 0.6321 3.1174 1.7574 4.2426 1.1252 1.1253 2.6513 1.7574 4.2426 1.7574 1.5913 0 3.1174 -0.6321 4.2426 -1.7574 1.1253 -1.1252 1.7574 -2.6513 1.7574 -4.2426 0 -1.5913 -0.6321 -3.1174 -1.7574 -4.2426 -1.1252 -1.1253 -2.6513 -1.7574 -4.2426 -1.7574 -1.5913 0 -3.1174 0.6321 -4.2426 1.7574 -1.1253 1.1252 -1.7574 2.6513 -1.7574 4.2426Z" strokeWidth="2"></path>
-                                <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M14.25 17.25h6" strokeWidth="2"></path>
-                                <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M8.25 15.75h-6c-0.39782 0 -0.77936 -0.158 -1.06066 -0.4393C0.908035 15.0294 0.75 14.6478 0.75 14.25v-12c0 -0.39782 0.158035 -0.77936 0.43934 -1.06066C1.47064 0.908035 1.85218 0.75 2.25 0.75h18c0.3978 0 0.7794 0.158035 1.0607 0.43934 0.2813 0.2813 0.4393 0.66284 0.4393 1.06066V9" strokeWidth="2"></path>
-                                <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="m21.41 1.30005 -8.143 6.264c-0.5783 0.44486 -1.2874 0.68606 -2.017 0.68606 -0.7296 0 -1.43873 -0.2412 -2.01701 -0.68606l-8.144 -6.264" strokeWidth="2"></path>
-                              </svg>
-                            </button>
-                            <button
-                              className="button primary"
-                              onClick={() => {
-                                //setShowSaveSegmentModal(true);
-                                dispatch(openPanel("save-segment-modal"));
-
-                                if (segments.length === 0) {
-                                  fetchSegments();
-                                }
-                              }}
-                              style={{
-                                backgroundColor: 'transparent',
-                                borderColor: 'transparent',
-                                color: '#3f9f42',
-                                border: 'none',
-                                borderRadius: '12px',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                width: '40px',
-                                height: '40px',
-                                padding: '0',
-                                cursor: 'pointer'
-                              }}
-                              title="Segment"
-                            >
-                              <svg
-                                width="30"
-                                height="30"
-                                viewBox="0 0 100 100"
-                                fill="none"
-                                xmlns="http://www.w3.org/2000/svg"
-                              >
-                                <path
-                                  d="M50 50H85C85 69.33 69.33 85 50 85C30.67 85 15 69.33 15 50C15 30.67 30.67 15 50 15V50Z"
-                                  stroke="#3f9f42"
-                                  strokeWidth="6"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                                <path
-                                  d="M60 40V15C73.8071 15 85 26.1929 85 40H60Z"
-                                  stroke="#3f9f42"
-                                  strokeWidth="6"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                              </svg>
-                            </button>
-                            <button
-                              className="button secondary"
-                              onClick={() => 
-                                //setShowBulkUpdatePanel(true)
-                                dispatch(openPanel("bulk-update-panel-modal"))
-                              }
-                              style={{
-                                background: "none",
-                                color: "#3f9f42",
-                                border: "none",
-                                borderRadius: "12px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "40px",
-                                height: "40px",
-                                padding: "0",
-                                cursor: "pointer"
-                              }}
-                              title="Bulk update"
-                            >
-                              <FontAwesomeIcon
-                                icon={faEdit}
-                                style={{ fontSize: 20, color: "#3f9f42" }}
-                              />
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </>
                   }
                 // customColumns={customColumns}
                 />
-              </>
+              </div>
 
               )}
 
@@ -2984,13 +3194,7 @@ const filterFields: any = useMemo(() => {
                         setRenamingListDescription("");
                       }}
                       className="button secondary"
-                      style={{
-                        padding: "8px 16px",
-                        border: "1px solid #ddd",
-                        background: "#fff",
-                        borderRadius: "4px",
-                        cursor: "pointer",
-                      }}
+                      style={lessPriorityButtonStyle}
                     >
                       Cancel
                     </button>
@@ -3003,22 +3207,19 @@ const filterFields: any = useMemo(() => {
                         isRenamingList
                       }
                       style={{
-                        padding: "8px 16px",
-                        background:
-                          renamingListName.trim() &&
-                            renamingListDescription.trim() &&
-                            !isRenamingList
-                            ? "#3f9f42"
-                            : "#ccc",
-                        color: "#fff",
-                        border: "none",
-                        borderRadius: "4px",
+                        ...defaultButtonStyle,
                         cursor:
                           renamingListName.trim() &&
                             renamingListDescription.trim() &&
                             !isRenamingList
                             ? "pointer"
                             : "not-allowed",
+                        opacity:
+                          renamingListName.trim() &&
+                            renamingListDescription.trim() &&
+                            !isRenamingList
+                            ? 1
+                            : 0.5,
                       }}
                     >
                       {isRenamingList ? "Saving..." : "Save"}
@@ -3080,7 +3281,7 @@ const filterFields: any = useMemo(() => {
               </CommonSidePanel>
 
               {/* Delete confirmation modal - FIXED VERSION */}
-              {editingList && showConfirmListDelete && (
+              {editingList && showConfirmListDelete && createPortal(
                 <div
                   style={{
                     position: "fixed",
@@ -3121,13 +3322,7 @@ const filterFields: any = useMemo(() => {
                           setEditingList(null);
                         }}
                         className="button secondary"
-                        style={{
-                          padding: "8px 16px",
-                          border: "1px solid #ddd",
-                          background: "#fff",
-                          borderRadius: "4px",
-                          cursor: "pointer",
-                        }}
+                        style={lessPriorityButtonStyle}
                       >
                         Cancel
                       </button>
@@ -3135,9 +3330,9 @@ const filterFields: any = useMemo(() => {
                         className="button primary"
                         style={{
                           padding: "8px 16px",
-                          background: "#dc3545",
-                          color: "#fff",
-                          border: "none",
+                          background: "var(--btn-danger-bg)",
+                          color: "var(--btn-danger-fg)",
+                          border: "1px solid var(--btn-danger-border)",
                           borderRadius: "4px",
                           cursor: "pointer",
                         }}
@@ -3149,7 +3344,8 @@ const filterFields: any = useMemo(() => {
                       </button>
                     </div>
                   </div>
-                </div>
+                </div>,
+                document.body
               )}
               {editingContact && (
                 <EditContactModal
@@ -3191,9 +3387,9 @@ const filterFields: any = useMemo(() => {
                   }}
                   style={{
                     padding: "8px 16px",
-                    background: "#3f9f42",
-                    color: "#fff",
-                    border: "none",
+                    background: "var(--btn-default-bg)",
+                    color: "var(--btn-default-fg)",
+                    border: "1px solid var(--btn-default-border)",
                     borderRadius: "12px",
                     cursor: "pointer",
                     fontWeight: 600,
@@ -3496,375 +3692,129 @@ const filterFields: any = useMemo(() => {
           {!showContactPage && (
             <div className="section-wrapper">
               {segmentViewMode === "list" ? (
+                segments.length === 0 && !isLoadingSegments ? (
+                  superListContactCount === 0 ? (
+                    <ContactsEmptyState
+                      onAddContact={() => dispatch(openPanel("add-contact-modal"))}
+                      onImportList={() => onAddContactClick?.()}
+                      onCreateList={() => dispatch(openPanel("create-list-modal"))}
+                    />
+                  ) : (
+                    <div className="ct-rows">
+                      <div className="ct-rows__msg">No segments created yet.</div>
+                    </div>
+                  )
+                ) : (
                 <>
-                  <h2 className="section-title">Segments</h2>
-                  <div style={{ marginBottom: 4, color: "#555" }}>
-                    Create and manage segments to organize your contacts for
-                    targeted campaigns.
-                  </div>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      marginBottom: 16,
-                      gap: 16,
-                    }}
-                  >
-                    <input
-                      type="text"
-                      className="search-input"
-                      style={{ width: 340 }}
-                      placeholder="Search segments..."
-                      value={segmentSearchQuery}
-                      onChange={(e) => setSegmentSearchQuery(e.target.value)}
-                    />
-                  </div>
-                  {/* ✅ Pagination on top right */}
-                  <div style={{ marginBottom: "10px" }}>
-                    <PaginationControls
-                      currentPage={segmentCurrentPage}
-                      totalPages={segmentTotalPages}
-                      pageSize={pageSize}
-                      totalRecords={filteredSegments.length}
-                      setCurrentPage={setSegmentCurrentPage}
-                      setPageSize={setPageSize}
-                      showPageSizeDropdown={true}
-                      pageLabel="Page:"
-                    />
-                  </div>
-                  <table
-                    className="contacts-table"
-                    style={{ background: "#fff", width: "100%", tableLayout: "auto" }}
-                  >
-                    <thead>
-                      <tr>
-                        <th onClick={() => handleSegmentSort("name")} style={{ cursor: "pointer" }}>Segment name{renderSortArrow("name", segmentSortKey, segmentSortDirection)}</th>
-                        <th onClick={() => handleSegmentSort("contactCount")} style={{ cursor: "pointer" }}>Contacts{renderSortArrow("contactCount", segmentSortKey, segmentSortDirection)}</th>
-                        <th onClick={() => handleSegmentSort("createdAt")} style={{ cursor: "pointer" }}>Created date{renderSortArrow("createdAt", segmentSortKey, segmentSortDirection)}</th>
-                        <th onClick={() => handleSegmentSort("description")} style={{ cursor: "pointer" }}>Description{renderSortArrow("description", segmentSortKey, segmentSortDirection)}</th>
-                        <th style={{ minWidth: 48 }}>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {isLoadingSegments ? (
-                        <tr>
-                          <td colSpan={5} style={{ textAlign: "center", padding: "20px" }}>
-                            Loading segments...
-                          </td>
-                        </tr>
-                      ) : paginatedSegments.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} style={{ textAlign: "center" }}>
-                            No segments found.
-                          </td>
-                        </tr>
-                      ) : (
-                        paginatedSegments
-                          .filter(
-                            (seg) =>
-                              seg.name
-                                ?.toLowerCase()
-                                .includes(segmentSearchQuery.toLowerCase()) ||
-                              seg.description
-                                ?.toLowerCase()
-                                .includes(segmentSearchQuery.toLowerCase())
-                          )
-                          .map((segment) => (
-                            <tr key={segment.id}>
-                              <td>
-                                <span
-                                  className="list-link"
-                                  style={{
-                                    color: "#3f9f42",
-                                    cursor: "pointer",
-                                    textDecoration: "underline",
-                                  }}
-                                  onClick={() => {
-                                    setSelectedSegmentForView(segment);
-                                    setSegmentViewMode("detail");
-                                    setDetailCurrentPage(1);
-                                    setDetailSearchQuery("");
-                                    setDetailSelectedContacts(new Set());
-                                  }}
-                                >
-                                  {segment.name}
-                                </span>
-                              </td>
-                              <td>
-                                {segment.contactCount ||
-                                  segment.contacts?.length ||
-                                  0}
-                              </td>
-                              <td>
-                                {segment.createdAt
-                                  ? formatDate(segment.createdAt) // Use formatDate instead of toLocaleDateString
-                                  : "-"}
-                              </td>
-                              <td>{segment.description || "-"}</td>
-                              <td style={{ position: "relative" }}>
-                                <button
-                                  className="segment-actions-btn font-[600] font-600"
-                                  style={{
-                                    border: "none",
-                                    background: "none",
-                                    fontSize: 24,
-                                    cursor: "pointer",
-                                    padding: "2px 10px",
-                                  }}
-                                  onClick={() =>
-                                    setSegmentActionsAnchor(
-                                      segment.id.toString() ===
-                                        segmentActionsAnchor
-                                        ? null
-                                        : segment.id.toString()
-                                    )
-                                  }
-                                >
-                                  ⋮
-                                </button>
-                                {segmentActionsAnchor ===
-                                  segment.id.toString() && (
-                                    <div
-                                      className="segment-actions-menu py-[10px]"
-                                      style={{
-                                        position: "absolute",
-                                        right: 0,
-                                        top: 32,
-                                        background: "#fff",
-                                        border: "1px solid #eee",
-                                        borderRadius: 6,
-                                        boxShadow: "0 2px 16px rgba(0,0,0,0.12)",
-                                        zIndex: 101,
-                                        minWidth: 160,
-                                      }}
-                                    >
-                                      {!isDemoAccount && (
-                                        <button
-                                          onClick={() => {
-                                            setEditingSegment(segment);
-                                            setRenamingSegmentName(segment.name);
-                                            setRenamingSegmentDescription(
-                                              segment.description || ""
-                                            );
-                                            setSegmentActionsAnchor(null);
-                                            dispatch(openPanel("rename-segment-modal"));
-                                          }}
-                                          style={menuBtnStyle}
-                                          className="flex gap-2 items-center"
-                                        >
-                                          <span>
-                                            <svg
-                                              xmlns="http://www.w3.org/2000/svg"
-                                              width="24px"
-                                              height="24px"
-                                              viewBox="0 0 24 24"
-                                              fill="none"
-                                            >
-                                              <path
-                                                d="M12 3.99997H6C4.89543 3.99997 4 4.8954 4 5.99997V18C4 19.1045 4.89543 20 6 20H18C19.1046 20 20 19.1045 20 18V12M18.4142 8.41417L19.5 7.32842C20.281 6.54737 20.281 5.28104 19.5 4.5C18.7189 3.71895 17.4526 3.71895 16.6715 4.50001L15.5858 5.58575M18.4142 8.41417L12.3779 14.4505C12.0987 14.7297 11.7431 14.9201 11.356 14.9975L8.41422 15.5858L9.00257 12.6441C9.08001 12.2569 9.27032 11.9013 9.54951 11.6221L15.5858 5.58575M18.4142 8.41417L15.5858 5.58575"
-                                                stroke="#3f9f42"
-                                                strokeWidth="2"
-                                                stroke-linecap="round"
-                                                stroke-linejoin="round"
-                                              ></path>
-                                            </svg>
-                                          </span>
-                                          <span className="font-[600]">Rename</span>
-                                        </button>
-                                      )}
-                                      <button
-                                        onClick={() => {
-                                          setSelectedSegmentForView(segment);
-                                          setSegmentViewMode("detail");
-                                          setSegmentActionsAnchor(null);
-                                          setDetailCurrentPage(1);
-                                          setDetailSearchQuery("");
-                                          setDetailSelectedContacts(new Set());
-                                        }}
-                                        style={menuBtnStyle}
-                                        className="flex gap-2 items-center"
-                                      >
-                                        <span>
-                                          <svg
-                                            xmlns="http://www.w3.org/2000/svg"
-                                            width="24px"
-                                            height="24px"
-                                            viewBox="0 0 24 20"
-                                            fill="none"
-                                          >
-                                            <circle
-                                              cx="12"
-                                              cy="12"
-                                              r="4"
-                                              fill="#3f9f42"
-                                            />
-                                            <path
-                                              d="M21 12C21 12 20 4 12 4C4 4 3 12 3 12"
-                                              stroke="#3f9f42"
-                                              strokeWidth="2"
-                                            />
-                                          </svg>
-                                        </span>
-                                        <span className="font-[600]">View</span>
-                                      </button>
-                                      <button
-                                        onClick={() => handleDownloadSegment(segment)}
-                                        style={menuBtnStyle}
-                                        className="flex gap-2 items-center"
-                                      >
-                                        <span className="ml-[2px]">
-                                          <svg
-                                            xmlns="http://www.w3.org/2000/svg"
-                                            width="22px"
-                                            height="22px"
-                                            viewBox="0 0 24 24"
-                                          >
-                                            <title />
-
-                                            <g id="Complete">
-                                              <g id="download">
-                                                <g>
-                                                  <path
-                                                    d="M3,12.3v7a2,2,0,0,0,2,2H19a2,2,0,0,0,2-2v-7"
-                                                    fill="none"
-                                                    stroke="#3f9f42"
-                                                    stroke-linecap="round"
-                                                    stroke-linejoin="round"
-                                                    strokeWidth="2"
-                                                  />
-
-                                                  <g>
-                                                    <polyline
-                                                      data-name="Right"
-                                                      fill="none"
-                                                      id="Right-2"
-                                                      points="7.9 12.3 12 16.3 16.1 12.3"
-                                                      stroke="#3f9f42"
-                                                      stroke-linecap="round"
-                                                      stroke-linejoin="round"
-                                                      strokeWidth="2"
-                                                    />
-
-                                                    <line
-                                                      fill="none"
-                                                      stroke="#3f9f42"
-                                                      stroke-linecap="round"
-                                                      stroke-linejoin="round"
-                                                      strokeWidth="2"
-                                                      x1="12"
-                                                      x2="12"
-                                                      y1="2.7"
-                                                      y2="14.2"
-                                                    />
-                                                  </g>
-                                                </g>
-                                              </g>
-                                            </g>
-                                          </svg>
-                                        </span>
-                                        <span className="font-[600]">Download</span>
-                                      </button>
-                                      {!isDemoAccount && (
-                                        <button
-                                          onClick={() => {
-                                            setEditingSegment(segment);
-                                            setShowConfirmSegmentDelete(true);
-                                            dispatch(openPanel("rename-segment-modal"));
-                                            setSegmentActionsAnchor(null);
-                                          }}
-                                          style={{ ...menuBtnStyle }}
-                                          className="flex gap-2 items-center"
-                                        >
-                                          <span className="ml-[2px]">
-                                             <img
-                                             src={deleteIcon}
-                                             alt="Delete"
-                                             className="w-[24px] h-[24px] font-normal"
-                                           />
-                                          </span>
-                                          <span className="font-[600]">Delete</span>
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                              </td>
-                            </tr>
-                          ))
-                      )}
-                    </tbody>
-                  </table>
-                  {/* Pagination controls */}
-                  {/* <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginTop: "12px",
-                  }}
-                >
-                  <div>
-                    Showing {startIndex + 1} to{" "}
-                    {Math.min(startIndex + pageSize, filteredDatafiles.length)} of{" "}
-                    {filteredDatafiles.length} items
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                    <button
-                      disabled={currentPage === 1}
-                      onClick={() => setCurrentPage((prev) => prev - 1)}
-                      style={{
-                        padding: "5px 10px",
-                        cursor: currentPage === 1 ? "not-allowed" : "pointer",
-                        border: "1px solid #ddd",
-                        borderRadius: "4px",
-                      }}
-                    >
-                      Prev
-                    </button>
-
-                    <span>
-                      Page {currentPage} of {totalPages}
-                    </span>
-
-                    <button
-                      disabled={currentPage === totalPages}
-                      onClick={() => setCurrentPage((prev) => prev + 1)}
-                      style={{
-                        padding: "5px 10px",
-                        cursor: currentPage === totalPages ? "not-allowed" : "pointer",
-                        border: "1px solid #ddd",
-                        borderRadius: "4px",
-                      }}
-                    >
-                      Next
-                    </button>
-                  </div>
-                </div> */}
-                  {/* ✅ Pagination on top right */}
-                  <PaginationControls
+                  <ContactsToolbar
+                    search={segmentSearchQuery}
+                    onSearchChange={setSegmentSearchQuery}
+                    sortKey={segmentSortKey}
+                    sortDirection={segmentSortDirection as "asc" | "desc"}
+                    onSort={() => handleSegmentSort("createdAt")}
                     currentPage={segmentCurrentPage}
                     totalPages={segmentTotalPages}
                     pageSize={pageSize}
                     totalRecords={filteredSegments.length}
-                    setCurrentPage={setSegmentCurrentPage}
-                    setPageSize={setPageSize}
-                    showPageSizeDropdown={true}
-                    pageLabel="Page:"
+                    onPageChange={setSegmentCurrentPage}
+                    onPageSizeChange={setPageSize}
+                    placeholder="Search segments..."
+                  />
+                  <ContactsListsRows
+                    data={paginatedSegments.map((seg) => ({
+                      id: seg.id,
+                      name: seg.name,
+                      description: seg.description,
+                      created_at: seg.createdAt,
+                      contactCount: seg.contactCount ?? (seg.contacts?.length ?? 0),
+                    })) as any[]}
+                    isLoading={isLoadingSegments}
+                    sortKey={segmentSortKey}
+                    sortDirection={segmentSortDirection as "asc" | "desc"}
+                    onSort={handleSegmentSort}
+                    actionsAnchor={segmentActionsAnchor}
+                    setActionsAnchor={setSegmentActionsAnchor}
+                    onRowClick={(file) => {
+                      const seg = segments.find((s) => s.id === file.id);
+                      if (seg) { setSelectedSegmentForView(seg); setSegmentViewMode("detail"); setDetailCurrentPage(1); setDetailSearchQuery(""); setDetailSelectedContacts(new Set()); }
+                    }}
+                    onRename={(file) => {
+                      const seg = segments.find((s) => s.id === file.id);
+                      if (seg && !isDemoAccount) { setEditingSegment(seg); setRenamingSegmentName(seg.name); setRenamingSegmentDescription(seg.description || ""); dispatch(openPanel("rename-segment-modal")); }
+                    }}
+                    onView={(file) => {
+                      const seg = segments.find((s) => s.id === file.id);
+                      if (seg) { setSelectedSegmentForView(seg); setSegmentViewMode("detail"); setDetailCurrentPage(1); setDetailSearchQuery(""); setDetailSelectedContacts(new Set()); }
+                    }}
+                    onDownload={(file) => { const seg = segments.find((s) => s.id === file.id); if (seg) handleDownloadSegment(seg); }}
+                    onDelete={(file) => {
+                      const seg = segments.find((s) => s.id === file.id);
+                      if (seg && !isDemoAccount) { setEditingSegment(seg); setShowConfirmSegmentDelete(true); dispatch(openPanel("rename-segment-modal")); }
+                    }}
+                    isDemoAccount={isDemoAccount}
+                    formatDate={formatDate}
                   />
 
                 </>
+                )
               ) : (
                 // Detail view for segments
+                <div style={{ padding: "20px 32px 24px" }}>
                 <DynamicContactsTable
+                  key={`segment-${effectiveUserId}-${selectedSegmentForView?.id}`}
+                  revealColumn={validationColumnToReveal?.scopeType === "segment" && validationColumnToReveal.scopeId === selectedSegmentForView?.id ? validationColumnToReveal : null}
+                  onRevealHandled={() => setValidationColumnToReveal(null)}
+                  showDetailToggle
+                  validationAction={{
+                    onClick: () => dispatch(openPanel("validate-contacts-panel")),
+                    selectedCount: detailSelectedContacts.size,
+                    progress: validationProgress,
+                  }}
+                  enrichAction={{
+                    onClick: () => dispatch(openPanel("enrich-contacts-panel")),
+                    selectedCount: detailSelectedContacts.size,
+                    progress: enrichProgress,
+                  }}
+                  bulkActions={detailBulkActions}
+                  onClearSelection={() => setDetailSelectedContacts(new Set())}
+                  customAttributeDefinitions={customFields}
+                  columnNameMap={columnNameMap}
                   data={detailContacts}
                   isLoading={isLoadingDetail}
                   search={detailSearchQuery}
-                  setSearch={setDetailSearchQuery}
+                  setSearch={(value) => {
+                    setDetailSearchQuery(value);
+                    setDetailCurrentPage(1);
+                  }}
                   showCheckboxes={true}
                   paginated={true}
+                  serverSidePagination={true}
+                  serverSort={detailSort}
+                  onSortChange={(sort) => { setDetailSort(sort); setDetailCurrentPage(1); setDetailSelectedContacts(new Set()); }}
                   currentPage={detailCurrentPage}
                   pageSize={detailPageSize}
                   onPageChange={setDetailCurrentPage}
+                  onPageSizeChange={(size) => {
+                    setDetailPageSize(size);
+                    setDetailCurrentPage(1);
+                    setDetailSelectedContacts(new Set());
+                  }}
+                  onOpenProfile={openContactProfile}
+                  leadingColumn={{
+                    header: "Contact",
+                    width: "88px",
+                    render: (row: Contact) => (
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <FavoriteContactStar clientId={effectiveUserId} contactId={row.id} />
+                        <ContactProfileAvatar
+                          key={`${row.id}-${effectiveUserId}`}
+                          contact={row}
+                          clientId={effectiveUserId}
+                          onOpen={openContactProfile}
+                        />
+                      </span>
+                    ),
+                  }}
                   selectedItems={detailSelectedContacts}
                   onSelectItem={handleDetailSelectContact}
                   totalItems={detailTotalContacts}
@@ -3876,17 +3826,24 @@ const filterFields: any = useMemo(() => {
                     "dataFileId",
                     "data_file",
                     "customFields",
+                    ...VALIDATION_EXCLUDED_FIELDS,
                   ]}
-                  onColumnsChange={(updatedColumns) => {
-                    // Handle column changes from DynamicContactsTable
-                    const visibleColumns = updatedColumns
-                      .filter(col => col.visible && col.key !== 'checkbox')
-                      .map(col => col.key);
-                    setSavedColumnSelection(visibleColumns);
-                    saveSelectedColumns(visibleColumns);
-                  }}
-                  persistedColumnSelection={savedColumnSelection}
+                  onColumnsChange={segmentColumnPreferences.saveLayout}
+                  onResetColumns={segmentColumnPreferences.resetLayout}
+                  persistedColumnLayout={segmentColumnPreferences.layout}
+                  defaultVisibleColumns={defaultVisibleColumns}
+                  iconColumns={ICON_COLUMNS}
+                  headerIcons={VALIDATION_HEADER_ICONS}
                   customFormatters={{
+                    ...validationFormatters,
+                    /**
+                     * The contact's own id, not the per-page row counter the
+                     * grid falls back to. It is the only stable handle a client
+                     * can store against the record in their CRM, so it travels
+                     * with every download as well.
+                     */
+                    id: (value: any) =>
+                      value === null || value === undefined ? "-" : String(value),
                     first_name: (value: any, row: any) => {
                       const { firstName, fullName } = getContactNameParts(row as Contact);
                       return firstName || fullName || "-";
@@ -3941,14 +3898,14 @@ const filterFields: any = useMemo(() => {
                           rel="noopener noreferrer"
                           title={value}
                           style={{
+                            display: "inline-flex",
                             color: "#3f9f42",
                             textDecoration: "none",
                             cursor: "pointer",
-                            fontSize: "16px"
                           }}
                           onClick={(e) => e.stopPropagation()}
                         >
-                          🌐
+                          <WebsiteGlobeIcon />
                         </a>
                       );
                     },
@@ -4055,15 +4012,47 @@ const filterFields: any = useMemo(() => {
                     setSegmentViewMode("list");
                     setSelectedSegmentForView(null);
                   }}
+                  backLabel="Back to segments"
+                  onRefresh={() => {
+                    if (selectedSegmentForView) {
+                      return fetchDetailContacts("segment", selectedSegmentForView);
+                    }
+                  }}
+                  isRefreshing={isLoadingDetail}
+                  headerActions={
+                    <button
+                      type="button"
+                      className="fb-trigger"
+                      onClick={() => setIsSegmentFilterOpen((open) => !open)}
+                      aria-expanded={isSegmentFilterOpen}
+                    >
+                      + Build view
+                    </button>
+                  }
                   customHeader={
                     <>
-                      <div style={{ marginBottom: 16 }}>
+                      {/* No gap under it while it is closed: the builder
+                          renders nothing, but stays mounted so the rules
+                          already built survive being hidden. */}
+                      <div style={{ marginBottom: isSegmentFilterOpen ? 16 : 0 }}>
                         <FilterBuilder
+                          collapsed={!isSegmentFilterOpen}
+                          onCollapsedChange={(collapsed) =>
+                            setIsSegmentFilterOpen(!collapsed)
+                          }
                           data={allDetailContacts}
                           fields={filterFields}
                           onFiltered={(data) => {
                             setDetailContacts(data);
                             setDetailTotalContacts(data.length);
+                            setDetailCurrentPage(1);
+                            setDetailSelectedContacts(new Set());
+                          }}
+                          // The rows on screen are one page of the list, so the
+                          // filter goes to the server and the whole list is
+                          // matched against it.
+                          onApplyFilters={(appliedFiltersJson) => {
+                            setDetailFiltersJson(appliedFiltersJson);
                             setDetailCurrentPage(1);
                             setDetailSelectedContacts(new Set());
                           }}
@@ -4086,204 +4075,10 @@ const filterFields: any = useMemo(() => {
                           }}
                         />
                       </div>
-                      {detailSelectedContacts.size > 0 && (
-                      <div
-                        style={{
-                          marginBottom: 16,
-                          padding: "12px 16px",
-                          background: "#f0f7ff",
-                          borderRadius: 6,
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 16,
-                        }}
-                      >
-                        <span style={{ fontWeight: 500 }}>
-                          {detailSelectedContacts.size} contact
-                          {detailSelectedContacts.size > 1 ? "s" : ""} selected
-                        </span>
-                        <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-                          {detailSelectedContacts.size === 1 && (
-                            <button
-                              className="button secondary"
-                              onClick={async () => {
-                                const contactId = Array.from(detailSelectedContacts)[0];
-                                try {
-                                  setIsCloningContact(true);
-                                  const response = await fetch(
-                                    `${API_BASE_URL}/api/Crm/clone-contact?contactId=${contactId}`,
-                                    { method: "POST", headers: { "accept": "*/*" } }
-                                  );
-                                  if (!response.ok) throw new Error("Failed to clone contact");
-                                  showContactMessage("Contact cloned successfully!", "success");
-                                  if (selectedSegmentForView) {
-                                    fetchDetailContacts("segment", selectedSegmentForView);
-                                  }
-                                  setDetailSelectedContacts(new Set());
-                                } catch (error) {
-                                  showContactMessage("Failed to clone contact", "error");
-                                } finally {
-                                  setIsCloningContact(false);
-                                }
-                              }}
-                              disabled={isCloningContact}
-                              style={{
-                                background: "none",
-                                color: "#3f9f42",
-                                border: "none",
-                                borderRadius: "12px",
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: "40px",
-                                height: "40px",
-                                padding: "0",
-                                cursor: isCloningContact ? "not-allowed" : "pointer",
-                                opacity: isCloningContact ? 0.6 : 1
-                              }}
-                              title={isCloningContact ? "Cloning..." : "Clone contact"}
-                            >
-                              <img
-                                src={duplicateIcon}
-                                alt="Clone"
-                                style={{
-                                  width: 22,
-                                  height: 22,
-                                  objectFit: "contain",
-                                  filter: "invert(47%) sepia(82%) saturate(397%) hue-rotate(84deg) brightness(95%) contrast(90%)"
-                                }}
-                              />
-                            </button>
-                          )}
-                          <button
-                            className="button secondary"
-                            onClick={handleDeleteSegmentContacts}
-                            disabled={isDeletingContact}
-                            style={{
-                              background: "none",
-                              color: "#3f9f42",
-                              border: "none",
-                              borderRadius: "12px",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: "40px",
-                              height: "40px",
-                              padding: "0",
-                              cursor: isDeletingContact ? "not-allowed" : "pointer",
-                              opacity: isDeletingContact ? 0.6 : 1
-                            }}
-                            title={isDeletingContact ? "Deleting..." : "Remove"}
-                          >
-                            <FontAwesomeIcon
-                              icon={faTrashAlt}
-                              style={{ fontSize: 20, color: "#3f9f42" }}
-                            />
-                          </button>
-                          <button
-                            className="button secondary"
-                            onClick={handleUnsubscribeContacts}
-                            disabled={isUnsubscribing}
-                            style={{
-                              background: "none",
-                              color: "#3f9f42",
-                              border: "none",
-                              borderRadius: "12px",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: "40px",
-                              height: "40px",
-                              padding: "0",
-                              cursor: isUnsubscribing ? "not-allowed" : "pointer",
-                              opacity: isUnsubscribing ? 0.6 : 1
-                            }}
-                            title={isUnsubscribing ? "Processing..." : "Unsubscribe"}
-                          >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" height="22" width="22">
-                              <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M11.25 17.25c0 1.5913 0.6321 3.1174 1.7574 4.2426 1.1252 1.1253 2.6513 1.7574 4.2426 1.7574 1.5913 0 3.1174 -0.6321 4.2426 -1.7574 1.1253 -1.1252 1.7574 -2.6513 1.7574 -4.2426 0 -1.5913 -0.6321 -3.1174 -1.7574 -4.2426 -1.1252 -1.1253 -2.6513 -1.7574 -4.2426 -1.7574 -1.5913 0 -3.1174 0.6321 -4.2426 1.7574 -1.1253 1.1252 -1.7574 2.6513 -1.7574 4.2426Z" strokeWidth="2"></path>
-                              <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M14.25 17.25h6" strokeWidth="2"></path>
-                              <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="M8.25 15.75h-6c-0.39782 0 -0.77936 -0.158 -1.06066 -0.4393C0.908035 15.0294 0.75 14.6478 0.75 14.25v-12c0 -0.39782 0.158035 -0.77936 0.43934 -1.06066C1.47064 0.908035 1.85218 0.75 2.25 0.75h18c0.3978 0 0.7794 0.158035 1.0607 0.43934 0.2813 0.2813 0.4393 0.66284 0.4393 1.06066V9" strokeWidth="2"></path>
-                              <path stroke="#3f9f42" strokeLinecap="round" strokeLinejoin="round" d="m21.41 1.30005 -8.143 6.264c-0.5783 0.44486 -1.2874 0.68606 -2.017 0.68606 -0.7296 0 -1.43873 -0.2412 -2.01701 -0.68606l-8.144 -6.264" strokeWidth="2"></path>
-                            </svg>
-                          </button>
-                          <button
-                            className="button primary"
-                            onClick={() => 
-                              //setShowSaveSegmentModal(true)
-                              dispatch(openPanel("save-segment-modal"))
-                            }
-                            style={{ 
-                              backgroundColor: 'transparent',
-                              borderColor: 'transparent',
-                              color: '#3f9f42',
-                              border: 'none',
-                              borderRadius: '12px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              width: '40px',
-                              height: '40px',
-                              padding: '0',
-                              cursor: 'pointer'
-                            }}
-                            title="Segment"
-                          >
-                            <svg
-                              width="30"
-                              height="30"
-                              viewBox="0 0 100 100"
-                              fill="none"
-                              xmlns="http://www.w3.org/2000/svg"
-                            >
-                              <path
-                                d="M50 50H85C85 69.33 69.33 85 50 85C30.67 85 15 69.33 15 50C15 30.67 30.67 15 50 15V50Z"
-                                stroke="#3f9f42"
-                                strokeWidth="6"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                              <path
-                                d="M60 40V15C73.8071 15 85 26.1929 85 40H60Z"
-                                stroke="#3f9f42"
-                                strokeWidth="6"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                          </button>
-                          <button
-                            className="button secondary"
-                            onClick={() => 
-                              //setShowBulkUpdatePanel(true)
-                              dispatch(openPanel("bulk-update-panel-modal"))
-                            }
-                            style={{
-                              background: "none",
-                              color: "#3f9f42",
-                              border: "none",
-                              borderRadius: "12px",
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: "40px",
-                              height: "40px",
-                              padding: "0",
-                              cursor: "pointer"
-                            }}
-                            title="Bulk Update"
-                          >
-                            <FontAwesomeIcon
-                              icon={faEdit}
-                              style={{ fontSize: 20, color: "#3f9f42" }}
-                            />
-                          </button>
-                        </div>
-                      </div>
-                      )}
                     </>
                   }
                 />
+                </div>
               )}
             </div>
           )}
@@ -4305,9 +4100,9 @@ const filterFields: any = useMemo(() => {
                   }}
                   style={{
                     padding: "8px 16px",
-                    background: "#3f9f42",
-                    color: "#fff",
-                    border: "none",
+                    background: "var(--btn-default-bg)",
+                    color: "var(--btn-default-fg)",
+                    border: "1px solid var(--btn-default-border)",
                     borderRadius: "12px",
                     cursor: "pointer",
                     fontWeight: 600,
@@ -4603,24 +4398,34 @@ const filterFields: any = useMemo(() => {
       )}
 
       <div style={{ display: activeSubTab === "View" ? "block" : "none" }}>
+        {totalViews === 0 && !isLoadingHeaderViews && !viewsDetailMode ? (
+          superListContactCount === 0 ? (
+            <ContactsEmptyState
+              onAddContact={() => dispatch(openPanel("add-contact-modal"))}
+              onImportList={() => onAddContactClick?.()}
+              onCreateList={() => dispatch(openPanel("create-list-modal"))}
+            />
+          ) : (
+            <div className="ct-rows">
+              <div className="ct-rows__msg">No views created yet.</div>
+            </div>
+          )
+        ) : (
         <ContactViews
           clientId={effectiveUserId}
+          isAdmin={userRole === "ADMIN"}
           filterFields={filterFields}
           isActive={activeSubTab === "View"}
           refreshToken={viewRefreshToken}
           columnNameMap={columnNameMap}
-          persistedColumnSelection={savedColumnSelection}
-          onColumnsChange={(updatedColumns) => {
-            const visibleColumns = updatedColumns
-              .filter((col: any) => col.visible && col.key !== "checkbox")
-              .map((col: any) => col.key);
-            setSavedColumnSelection(visibleColumns);
-            saveSelectedColumns(visibleColumns);
-          }}
+          customFieldIdByName={customFieldIdByName}
+          defaultVisibleColumns={defaultVisibleColumns}
           onShowMessage={(message, type) => {
             showContactMessage(message, type === "success" ? "success" : "error");
           }}
+          onViewModeChange={(mode) => setViewsDetailMode(mode === "detail")}
         />
+        )}
       </div>
 
       {/* Rename Segment Modal */}
@@ -4642,16 +4447,7 @@ const filterFields: any = useMemo(() => {
                 setRenamingSegmentDescription("");
               }}
               className="button secondary"
-              style={{
-                padding: "10px 32px",
-                border: "1px solid #ddd",
-                background: "#fff",
-                borderRadius: "24px",
-                cursor: "pointer",
-                fontSize: "14px",
-                fontWeight: "500",
-                color: "#333",
-              }}
+              style={lessPriorityButtonStyle}
             >
               Cancel
             </button>
@@ -4663,27 +4459,17 @@ const filterFields: any = useMemo(() => {
                 isRenamingSegment
               }
               style={{
-                padding: "10px 32px",
-                background: "#fff",
-                color:
-                  renamingSegmentName.trim() &&
-                    !isRenamingSegment
-                    ? "#ef4444"
-                    : "#ccc",
-                border: `1px solid ${
-                  renamingSegmentName.trim() &&
-                    !isRenamingSegment
-                    ? "#ef4444"
-                    : "#ccc"
-                }`,
-                borderRadius: "24px",
+                ...defaultButtonStyle,
                 cursor:
                   renamingSegmentName.trim() &&
                     !isRenamingSegment
                     ? "pointer"
                     : "not-allowed",
-                fontSize: "14px",
-                fontWeight: "500",
+                opacity:
+                  renamingSegmentName.trim() &&
+                    !isRenamingSegment
+                    ? 1
+                    : 0.5,
               }}
             >
               {isRenamingSegment ? "Saving..." : "Save"}
@@ -4737,7 +4523,7 @@ const filterFields: any = useMemo(() => {
       </CommonSidePanel>
 
       {/* Delete Segment Confirmation Modal */}
-      {editingSegment && showConfirmSegmentDelete && (
+      {editingSegment && showConfirmSegmentDelete && createPortal(
         <div
           style={{
             position: "fixed",
@@ -4773,13 +4559,7 @@ const filterFields: any = useMemo(() => {
                   setEditingSegment(null);
                 }}
                 className="button secondary"
-                style={{
-                  padding: "8px 16px",
-                  border: "1px solid #ddd",
-                  background: "#fff",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                }}
+                style={lessPriorityButtonStyle}
               >
                 Cancel
               </button>
@@ -4787,9 +4567,9 @@ const filterFields: any = useMemo(() => {
                 className="button primary"
                 style={{
                   padding: "8px 16px",
-                  background: "#dc3545",
-                  color: "#fff",
-                  border: "none",
+                  background: "var(--btn-danger-bg)",
+                  color: "var(--btn-danger-fg)",
+                  border: "1px solid var(--btn-danger-border)",
                   borderRadius: "4px",
                   cursor: "pointer",
                 }}
@@ -4801,7 +4581,8 @@ const filterFields: any = useMemo(() => {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       <SegmentModal
@@ -4850,6 +4631,7 @@ const filterFields: any = useMemo(() => {
           dispatch(closePanel())
         }
         dataFileId={selectedDataFileForView?.id?.toString() || selectedDataFile}
+        clientId={effectiveUserId}
         onContactAdded={() => {
           // Refresh the data files grid to update contact counts
           fetchDataFiles();
@@ -4897,6 +4679,33 @@ const filterFields: any = useMemo(() => {
         duration={3}
         position="bottom-center"
       />
+      <ValidationRunPanel
+        isOpen={showValidateContactsPanel}
+        isAdmin={userRole === "ADMIN"}
+        onClose={() => dispatch(closePanel())}
+        clientId={effectiveUserId ?? ""}
+        contactIds={activeSelectedContactIds}
+        onJobChange={setActiveValidationJob}
+        onCompleted={handleValidationRunCompleted}
+        onShowMessage={(message, type) =>
+          showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")
+        }
+      />
+      {/* The other half of the checks — email discovery and Customisable Data
+          Enhancement — behind the Enrich button. Same panel, its own run. */}
+      <ValidationRunPanel
+        mode="enrich"
+        isOpen={showEnrichContactsPanel}
+        isAdmin={userRole === "ADMIN"}
+        onClose={() => dispatch(closePanel())}
+        clientId={effectiveUserId ?? ""}
+        contactIds={activeSelectedContactIds}
+        onJobChange={setActiveEnrichJob}
+        onCompleted={handleValidationRunCompleted}
+        onShowMessage={(message, type) =>
+          showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")
+        }
+      />
       <BulkUpdatePanel
         //isOpen={showBulkUpdatePanel}
         isOpen={showBulkUpdatePanelModal}
@@ -4928,6 +4737,112 @@ const filterFields: any = useMemo(() => {
           }
         }}
       />
+      
+      <CommonSidePanel
+        isOpen={categoryEditor !== null}
+        onClose={() => setCategoryEditor(null)}
+        title={categoryEditor?.id ? "Edit category" : "Create category"}
+        footerContent={<>
+          <button type="button" className="button secondary" style={lessPriorityButtonStyle} onClick={() => setCategoryEditor(null)}>Cancel</button>
+          <button type="button" className="button primary" style={{ ...defaultButtonStyle, opacity: savingCategory ? 0.5 : 1 }}
+            onClick={saveListCategory} disabled={savingCategory}>{savingCategory ? "Saving..." : "Save"}</button>
+        </>}
+      >
+        <label htmlFor="contact-list-category-name">Category name</label>
+        <div className="ct-category-name-row">
+          <input id="contact-list-category-name" className="ct-category-name" value={categoryEditor?.name || ""} maxLength={120}
+            onChange={(event) => setCategoryEditor((current) => current && { ...current, name: event.target.value })} />
+          {categoryEditor?.id && <button type="button" className="ct-category-delete" aria-label="Delete category" title="Delete category"
+            onClick={() => setConfirmCategoryDelete(true)} disabled={savingCategory}><FontAwesomeIcon icon={faTrashAlt} /></button>}
+        </div>
+        <p>Select manually added lists. A list can belong to one category.</p>
+        <div className="ct-category-list-options">
+          {editableCategoryLists.length === 0 && <p>No available manual lists.</p>}
+          {editableCategoryLists.map((file) => <label key={file.id} className="ct-category-list-option">
+            <input type="checkbox" checked={categoryEditor?.listIds.includes(file.id) || false}
+              onChange={(event) => setCategoryEditor((current) => current && ({ ...current,
+                listIds: event.target.checked ? [...current.listIds, file.id] : current.listIds.filter((id) => id !== file.id),
+              }))} />
+            <span>{file.name}</span>
+          </label>)}
+        </div>
+      </CommonSidePanel>
+
+      {confirmCategoryDelete && createPortal(
+        <div className="ct-category-confirm-overlay" role="presentation" onMouseDown={() => setConfirmCategoryDelete(false)}>
+          <div className="ct-category-confirm" role="alertdialog" aria-modal="true" aria-labelledby="ct-category-confirm-title" aria-describedby="ct-category-confirm-message" onMouseDown={(event) => event.stopPropagation()}>
+            <h3 id="ct-category-confirm-title">Delete category</h3>
+            <p id="ct-category-confirm-message">Delete this category? Its lists will stay in All.</p>
+            <div className="ct-category-confirm-actions">
+              <button type="button" className="button secondary" autoFocus onClick={() => setConfirmCategoryDelete(false)}>Cancel</button>
+              <button type="button" className="button primary" onClick={deleteListCategory} disabled={savingCategory}>Delete</button>
+            </div>
+          </div>
+        </div>, document.body
+      )}
+
+      {/* Delete Confirmation Modal - portaled so `position: fixed` centres
+          against the viewport instead of a transformed ancestor */}
+      {showDeleteConfirmation && createPortal(
+        <div
+          style={{
+            position: "fixed",
+            zIndex: 99999,
+            inset: 0,
+            background: "rgba(0,0,0,0.6)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            style={{
+              background: "#fff",
+              padding: 24,
+              borderRadius: 8,
+              minWidth: 320,
+              boxShadow: "0 20px 60px rgba(0,0,0,0.5)",
+            }}
+          >
+            <h3 style={{ marginTop: 0, marginBottom: 16 }}>Delete contacts</h3>
+            <p style={{ marginBottom: 20 }}>
+              Are you sure you want to delete this {deleteContactCount} contact{deleteContactCount > 1 ? 's' : ''}?
+            </p>
+            <div
+              style={{ display: "flex", gap: 12, justifyContent: "flex-end" }}
+            >
+              <button
+                onClick={() => setShowDeleteConfirmation(false)}
+                className="button secondary"
+                style={lessPriorityButtonStyle}
+              >
+                Cancel
+              </button>
+              <button
+                className="button primary"
+                style={{
+                  padding: "8px 16px",
+                  background: "var(--btn-danger-bg)",
+                  color: "var(--btn-danger-fg)",
+                  border: "1px solid var(--btn-danger-border)",
+                  borderRadius: "4px",
+                  cursor: "pointer",
+                }}
+                onClick={() => {
+                  if (activeSubTab === "Segment" || segmentViewMode === "detail") {
+                    handleDeleteSegmentContacts();
+                  } else {
+                    handleDeleteListContacts();
+                  }
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

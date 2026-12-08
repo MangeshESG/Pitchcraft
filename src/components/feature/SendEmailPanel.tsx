@@ -2,7 +2,32 @@ import { faAngleLeft, faAngleRight, faCircleLeft } from "@fortawesome/free-solid
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import React, { useState, useEffect } from "react";
 import { toast } from "react-toastify";
-import{formatDateTimeLocal, formatTimeLocal}from "../common/dateFormatters";
+import { parseContactRange } from "../../utils/contactRange";
+
+function EmailOptionSwitch({ label, checked, onChange }: {
+  label: string;
+  checked: boolean;
+  onChange?: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange?.(!checked)}
+      disabled={!onChange}
+      className="inline-flex items-center gap-2 text-left text-[14px] font-normal focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#3f9f42] disabled:opacity-60"
+    >
+      <span
+        aria-hidden="true"
+        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${checked ? "bg-[#3f9f42]" : "bg-[#6b7280]"}`}
+      >
+        <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? "translate-x-4" : "translate-x-0"}`} />
+      </span>
+      <span>{label}</span>
+    </button>
+  );
+}
 
 interface SendEmailPanelProps {
   isOpen: boolean;
@@ -16,6 +41,7 @@ interface SendEmailPanelProps {
   bccSelectMode: string;
   setBccSelectMode: (mode: string) => void;
   smtpUsers: any[];
+  outgoingGroups?: any[];
   selectedSmtpUser: string;
   setSelectedSmtpUser: (id: string) => void;
   minDelay: number;
@@ -30,6 +56,7 @@ interface SendEmailPanelProps {
   combinedResponses: any[];
   isBulkSending: boolean;
   countdown: number | null;
+  bulkRemainingCount?: number | null;
   sendingEmail: boolean;
   emailMessage: string;
   currentIndex: number;
@@ -67,6 +94,7 @@ const SendEmailPanel: React.FC<SendEmailPanelProps> = ({
   bccSelectMode,
   setBccSelectMode,
   smtpUsers,
+  outgoingGroups = [],
   selectedSmtpUser,
   setSelectedSmtpUser,
   minDelay,
@@ -81,6 +109,7 @@ const SendEmailPanel: React.FC<SendEmailPanelProps> = ({
   combinedResponses,
   isBulkSending,
   countdown,
+  bulkRemainingCount,
   sendingEmail,
   emailMessage,
   currentIndex,
@@ -112,11 +141,94 @@ setOverwriteDatabase,
   const [indexRangeError, setIndexRangeError] = useState("");
   const [showValidationError, setShowValidationError] = useState(false);
   const [selectedFilter, setSelectedFilter] = useState("");
+  // Collapsed state for the "Hide actions" / "Show actions" toggle
+  const [actionsCollapsed, setActionsCollapsed] = useState<boolean>(isOpen ?? false);
 
   const enableDelay = externalEnableDelay ?? internalEnableDelay;
   const setEnableDelay = externalSetEnableDelay ?? setInternalEnableDelay;
   const enableIndexRange = externalEnableIndexRange ?? internalEnableIndexRange;
   const setEnableIndexRange = externalSetEnableIndexRange ?? setInternalEnableIndexRange;
+
+  // How many emails the current selection will actually process — the
+  // "Restrict contacts" range when one is set, otherwise everything loaded.
+  const emailCount = React.useMemo(() => {
+    const total = filteredResponses?.length ?? combinedResponses.length;
+    if (enableIndexRange) {
+      const from = parseInt(startIndex, 10);
+      const to = parseInt(endIndex, 10);
+      if (!isNaN(from) && !isNaN(to) && to >= from) {
+        return Math.min(to, total) - Math.max(from, 1) + 1;
+      }
+    }
+    return total;
+  }, [filteredResponses, combinedResponses, enableIndexRange, startIndex, endIndex]);
+
+  // While a bulk run is in progress the estimate counts down: only the emails
+  // still queued matter, and the gap currently being waited out is the live
+  // countdown rather than the average.
+  const isRunning = isBulkSending && bulkRemainingCount != null;
+  const pendingCount = isRunning ? bulkRemainingCount! : emailCount;
+
+  // How many addresses share the sending turn. A single mailbox is one; an
+  // outgoing group rotates through its members, so each address only comes
+  // round again every N emails.
+  const sendingAddressCount = React.useMemo(() => {
+    if (typeof selectedSmtpUser === "string" && selectedSmtpUser.startsWith("group:")) {
+      const groupId = selectedSmtpUser.slice("group:".length);
+      const group = outgoingGroups.find((g) => String(g?.id) === groupId);
+      return Math.max(1, (group?.members || []).length);
+    }
+    return 1;
+  }, [selectedSmtpUser, outgoingGroups]);
+
+  // Midpoint of the randomized min/max range — the gap one email waits on
+  // average.
+  const averageDelaySeconds = minDelay + (maxDelay - minDelay) / 2;
+
+  // The same gap as one sending address experiences it.
+  const averagePerAddressSeconds = averageDelaySeconds * sendingAddressCount;
+
+  // The delay sits *between* emails, so N emails have N-1 gaps.
+  const estimatedTotalSeconds =
+    Math.max(0, pendingCount - 1) * averageDelaySeconds +
+    (isRunning ? countdown ?? 0 : 0);
+
+  const formatDuration = (totalSeconds: number) => {
+    const secs = Math.round(totalSeconds);
+    const hours = Math.floor(secs / 3600);
+    const minutes = Math.floor((secs % 3600) / 60);
+    if (hours > 0) return `${hours}h ${minutes}m`;
+    if (minutes > 0) return `${minutes}m ${secs % 60}s`;
+    return `${secs}s`;
+  };
+
+  // The three read-only delay figures share one look; only the label, the
+  // tooltip and the number differ.
+  const renderDelayReadout = (label: string, tooltip: string, seconds: number) => (
+    <div style={{ flex: "1 1 92px", minWidth: 0 }}>
+      <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
+        {label}
+      </label>
+      <div
+        title={tooltip}
+        style={{
+          width: "100%",
+          padding: "6px 8px",
+          fontSize: 13,
+          border: "1px solid #cccccc",
+          borderRadius: "4px",
+          background: "#f7f8f9",
+          color: "#333",
+          cursor: "help",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {formatDuration(seconds)}
+      </div>
+    </div>
+  );
 
   // Calculate current filter value for display
   const getCurrentFilterValue = () => {
@@ -152,279 +264,233 @@ setOverwriteDatabase,
 //     hour12: true,
 //   }).replace(",", "");
 // };
- const formatDateTimeIST = formatDateTimeLocal;
- const formatTimeIST = formatTimeLocal;
-
   return (
     <>
 
+      {/* Tracks the width of the resizable left card instead of holding a
+          fixed 320px floor, which used to overflow the card when dragged in. */}
       <div
-        className={`${isOpen && "hidden"} min-w-[320px] flex flex-1 flex-col bg-[#ffffff] rounded-[10px] border border-[#cccccc] overflow-hidden shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]`}
+        className="ke-workspace-controls w-[100%] min-w-0 flex flex-1 flex-col bg-[#ffffff] rounded-[10px] border border-[#cccccc] overflow-hidden shadow-[rgba(50,50,93,0.25)_0px_13px_27px_-5px,rgba(0,0,0,0.3)_0px_8px_16px_-8px]"
       >
-        {/* Tabs Header */}
-        <div className="flex border-b border-[#cccccc] rounded-[10px 10px 0 0] panel-tab items-center">
-          {panelTabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => handleTabChange(tab.id)}
-              className={`px-[30px] py-[10px] font-medium text-[16px] border-r border-[#cccccc] bg-gray-200
-              ${panelTab === tab.id
-                  ? `bg-white  text-[#3f9f42] border-b-[#ffffff] relative active`
-                  : 'bg-gray-100 text-slate-400 hover:bg-gray-200 shadow-[inset_0_-2px_4px_rgba(0,0,0,0.1)]'
-                }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-          <button
-            className="bg-[#e7f5e8] text-[#3f9f42] font-[600] text-[14px] border border-dashed border-[#9b9b9b] !rounded-[4px] h-[30px] ml-[5px] py-[2px] px-[5px]"
-            onClick={() => onClose()}
-            style={{ borderRadius: "12px" }}
+        {/* Shared controls — apply to both Kraft and Send tabs */}
+        {!actionsCollapsed && (
+        <div className="px-[20px] pt-[8px] pb-[0px] flex flex-col w-[100%]">
+          {/* Filter Dropdown — borderless to save vertical space */}
+          <div
+            className="form-group"
+            style={{
+              marginBottom: "12px",
+            }}
           >
-            <span className="flex items-center gap-[5px]">
-              {/* <FontAwesomeIcon
-                icon={isOpen ? faAngleRight : faAngleLeft}
-                className="text-[#ffffff] text-md"
-              /> */}
-              <FontAwesomeIcon
-                icon={isOpen ? faCircleLeft : faAngleLeft}
-                className="text-[#3f9f42] text-md pr-[2px]"
+            <label style={{ display: "block", marginBottom: 6, fontSize: "14px", fontWeight: 600, fontFamily: "inherit" }}>
+              Contact filter
+            </label>
+            <select
+              className="form-control"
+              value={getCurrentFilterValue()}
+              onChange={(e) => {
+                const selectedValue = e.target.value;
+                setSelectedFilter(selectedValue);
+
+                // Reset all filters first
+                setEnableIndexRange(false);
+                setNotKraftedEnabled?.(false);
+                setKraftedNotSentEnabled?.(false);
+
+                // Then set the appropriate filter
+                if (selectedValue === "restrict-contact") {
+                  setEnableIndexRange(true);
+                } else if (selectedValue === "not-krafted") {
+                  setNotKraftedEnabled?.(true);
+                } else if (selectedValue === "kraft-not-sent") {
+                  setKraftedNotSentEnabled?.(true);
+                }
+
+                // Reset current index when filter changes
+                if (typeof window !== "undefined" && (window as any).resetCurrentIndex) {
+                  (window as any).resetCurrentIndex();
+                }
+
+                if (onFilterChange) {
+                  onFilterChange();
+                }
+              }}
+              style={{ width: "100%", padding: "8px", fontSize: 14 }}
+            >
+              <option value="">All contacts</option>
+              <option value="kraft-not-sent">Kraft not sent</option>
+              <option value="not-krafted">Not krafted</option>
+              <option value="restrict-contact">Restrict contacts</option>
+            </select>
+          </div>
+
+          {/* Restrict Contacts (index range) */}
+          {(selectedFilter === "restrict-contact" || enableIndexRange === true) && (
+            <div
+              className="form-group"
+              style={{
+                padding: "12px",
+                border: "1px solid #cccccc",
+                borderRadius: "8px",
+                marginBottom: "12px",
+                backgroundColor: "#fff",
+              }}
+            >
+              <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
+                <div style={{ width: "80px" }}>
+                  <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
+                    From
+                  </label>
+                  <input
+                    type="number"
+                    className="form-control"
+                    value={startIndex}
+                    onChange={(e) => {
+                      setStartIndex(e.target.value);
+                      setShowValidationError(false);
+                    }}
+                    placeholder="From"
+                    min="1"
+                    max={combinedResponses.length}
+                    style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
+                  />
+                </div>
+                <div style={{ width: "80px" }}>
+                  <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
+                    To
+                  </label>
+                  <input
+                    type="number"
+                    className="form-control"
+                    value={endIndex}
+                    onChange={(e) => {
+                      setEndIndex(e.target.value);
+                      setShowValidationError(false);
+                    }}
+                    placeholder="To"
+                    min={startIndex || "1"}
+                    max={combinedResponses.length}
+                    disabled={!startIndex}
+                    style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
+                  />
+                </div>
+              </div>
+              {showValidationError && indexRangeError && (
+                <div className="mt-[8px] text-red-600 text-[12px]">
+                  {indexRangeError}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Include email trail */}
+          {!isDemoAccount && (
+            <div
+              className="form-group"
+              style={{
+                padding: "12px",
+                border: "1px solid #cccccc",
+                borderRadius: "8px",
+                backgroundColor: "#fff",
+                marginBottom: "12px",
+              }}
+            >
+              <EmailOptionSwitch
+                label="Include email trail"
+                checked={followupEnabled ?? false}
+                onChange={setFollowupEnabled}
               />
-              <span>
-                {!isOpen ? "Hide actions" : "Show"}
-              </span>
-            </span>
-          </button>
+            </div>
+          )}
+
+          {/* Krafted & Emailed dates are now shown at the end of the subject
+              row in the Output panel (see Output.tsx). */}
         </div>
-        {/* HEADER */}
+        )}
+
+        {!actionsCollapsed && (
+          <section className="mb-1 w-full" aria-labelledby="campaign-actions-heading">
+            <h3 id="campaign-actions-heading" className="mb-1.5 text-[13px] font-semibold text-[#18251d]">
+              Campaign actions
+            </h3>
+            <div className="grid grid-cols-2 gap-1.5" role="group" aria-labelledby="campaign-actions-heading">
+              {panelTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={panelTab === tab.id}
+                  onClick={() => handleTabChange(tab.id)}
+                  className={`min-h-[30px] rounded-md border px-2 text-center text-[13px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#18251d] ${
+                    panelTab === tab.id ? "border-[#0e1510] bg-[#0e1510] text-white" : "border-[#d1d5db] bg-transparent text-[#18251d] hover:bg-[#f5f6f8]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* CONTENT */}
-        {panelTab === "kraft" && (
-  <div className="p-[20px] flex flex-col w-[100%] h-[100%]">
+        {!actionsCollapsed && panelTab === "kraft" && (
+  <div className="px-[20px] pt-[6px] pb-[20px] flex flex-col w-[100%] h-[100%]">
 
-    {/* Overwrite */}
+    {/* Overwrite + Start in one compact row */}
     <div
       style={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "12px",
         padding: "12px",
         border: "1px solid #cccccc",
         borderRadius: "8px",
-        marginBottom: "12px",
         backgroundColor: "#fff",
       }}
     >
-      <div style={{ display: "flex", alignItems: "center" ,  gap: "8px"}}>
-        <input
-          type="checkbox"
-          checked={overwriteDatabase ?? false}
-          onChange={(e) => {
-            const checked = e.target.checked;
+      <EmailOptionSwitch
+        label="Overwrite existing emails"
+        checked={overwriteDatabase ?? false}
+        onChange={setOverwriteDatabase}
+      />
 
-            setOverwriteDatabase?.(checked);
+      {isResetEnabled ? (
+        <button
+          type="button"
+          className="btn-default flex-shrink-0"
+          onClick={() => {
+            if (enableIndexRange) {
+              try {
+                parseContactRange(startIndex, endIndex, combinedResponses.length);
+              } catch (error) {
+                setIndexRangeError((error as Error).message);
+                setShowValidationError(true);
+                return;
+              }
+            }
+
+            setIndexRangeError("");
+            setShowValidationError(false);
+
+            onStart();
           }}
-        />
-        <label style={{ fontWeight: 600, cursor: "pointer" }}>
-          Overwrite
-        </label>
-      </div>
-    </div>
-
-    {/* Filter Dropdown */}
-    <div
-      className="form-group"
-      style={{
-        padding: "12px",
-        border: "1px solid #cccccc",
-        borderRadius: "8px",
-        marginBottom: "12px",
-        backgroundColor: "#fff",
-      }}
-    >
-      <label style={{ display: "block", marginBottom: 6, fontSize: "14px", fontWeight: 600, fontFamily: "inherit" }}>
-        Filter
-      </label>
-      <select
-        className="form-control"
-        value={getCurrentFilterValue()}
-        onChange={(e) => {
-          const selectedValue = e.target.value;
-          console.log('Filter dropdown changed to:', selectedValue); // Debug log
-          setSelectedFilter(selectedValue);
-          
-          // Reset all filters first
-          setEnableIndexRange(false);
-          setNotKraftedEnabled?.(false);
-          setKraftedNotSentEnabled?.(false);
-          
-          // Then set the appropriate filter
-          if (selectedValue === "restrict-contact") {
-            setEnableIndexRange(true);
-            console.log('Set restrict-contact filter'); // Debug log
-          } else if (selectedValue === "not-krafted") {
-            console.log('Setting notKraftedEnabled to true'); // Debug log
-            console.log('Current notKraftedEnabled value:', notKraftedEnabled); // Debug log
-            if (setNotKraftedEnabled) {
-              setNotKraftedEnabled(true);
-              console.log('Successfully called setNotKraftedEnabled(true)'); // Debug log
-            } else {
-              console.error('setNotKraftedEnabled function is not available!'); // Debug log
-            }
-          } else if (selectedValue === "kraft-not-sent") {
-            setKraftedNotSentEnabled?.(true);
-          } else {
-            // No filter selected - all filters already reset above
-            console.log('Reset all filters'); // Debug log
-          }
-          
-          // Reset current index when filter changes
-          if (typeof window !== 'undefined' && (window as any).resetCurrentIndex) {
-            (window as any).resetCurrentIndex();
-          }
-          
-          // Call filter change callback if provided
-          if (onFilterChange) {
-            onFilterChange();
-          }
-        }}
-        style={{ width: "100%", padding: "8px", fontSize: 14 }}
-      >
-        <option value="">Select filter...</option>
-        <option value="kraft-not-sent">Kraft not sent</option>
-        <option value="not-krafted">Not krafted</option>
-        <option value="restrict-contact">Restrict contacts</option>
-      </select>
-    </div>
-
-    {/* Restrict Contacts */}
-    {(selectedFilter === "restrict-contact" || enableIndexRange === true) && (
-      <div
-        className="form-group"
-        style={{
-          padding: "12px",
-          border: "1px solid #cccccc",
-          borderRadius: "8px",
-          marginBottom: "12px",
-          backgroundColor: "#fff",
-        }}
-      >
-        <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
-          <div style={{ width: "80px" }}>
-            <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
-              From
-            </label>
-            <input
-              type="number"
-              className="form-control"
-              value={startIndex}
-              onChange={(e) => {
-                setStartIndex(e.target.value);
-                setShowValidationError(false);
-              }}
-              placeholder="From"
-              min="1"
-              max={combinedResponses.length}
-              style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
-            />
-          </div>
-
-          <div style={{ width: "80px" }}>
-            <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
-              To
-            </label>
-            <input
-              type="number"
-              className="form-control"
-              value={endIndex}
-              onChange={(e) => {
-                setEndIndex(e.target.value);
-                setShowValidationError(false);
-              }}
-              placeholder="To"
-              min={startIndex || "1"}
-              max={combinedResponses.length}
-              disabled={!startIndex}
-              style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
-            />
-          </div>
-        </div>
-
-        {showValidationError && indexRangeError && (
-          <div className="mt-[8px] text-red-600 text-[12px]">
-            {indexRangeError}
-          </div>
-        )}
-      </div>
-    )}
-
-    {/* Krafted & Emailed Dates */}
-    {combinedResponses[currentIndex] && (
-      <div className="mt-[10px] text-[13px] italic text-gray-600">
-        {combinedResponses[currentIndex]?.lastemailupdateddate && (
-          <div>
-            Krafted:{" "}
-            {formatDateTimeIST(
-              combinedResponses[currentIndex]?.lastemailupdateddate
-            )}
-          </div>
-        )}
-        {combinedResponses[currentIndex]?.emailsentdate && (
-          <div>
-            Emailed:{" "}
-            {formatDateTimeIST(
-              combinedResponses[currentIndex]?.emailsentdate
-            )}
-          </div>
-        )}
-      </div>
-    )}
-
-    {/* START BUTTON */}
-    <div className="mt-[100px] pt-[15px] border-t border-[#cccccc] sticky bottom-0 bg-white z-10">
-       {isResetEnabled ? (
-      <button
-        type="button"
-        className="button save-button w-[100%]"
-        onClick={() => {
-          if (enableIndexRange && startIndex && endIndex) {
-            const fromValue = parseInt(startIndex);
-            const toValue = parseInt(endIndex);
-
-            if (toValue > combinedResponses.length) {
-              setIndexRangeError(
-                `Maximum contact count is ${combinedResponses.length}`
-              );
-              setShowValidationError(true);
-              return;
-            } else if (toValue <= fromValue) {
-              setIndexRangeError("To must be greater than From");
-              setShowValidationError(true);
-              return;
-            }
-          }
-
-          setIndexRangeError("");
-          setShowValidationError(false);
-
-           onStart();
-        }}
-        style={{ borderRadius: "12px" }}
-      >
-        Start
-      </button>
-       ) : (
-    <button
-      type="button"
-      className="button save-button w-[100%]"
-      onClick={onStop}   // or separate stop handler if you have one
-      style={{ flex: 1, padding: "10px 16px", fontSize: 14, fontWeight: 600, borderRadius: "12px" }}
-    >
-      Stop
-    </button>
-  )}
+        >
+          Start
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="btn-default flex-shrink-0"
+          onClick={onStop}   // or separate stop handler if you have one
+        >
+          Stop
+        </button>
+      )}
     </div>
   </div>
 )}
-        {panelTab === "send" && (
-          <div className="p-[20px] flex items-start flex-col w-[100%] h-[100%]">
+        {!actionsCollapsed && panelTab === "send" && (
+          <div className="px-[20px] pt-[6px] pb-[20px] flex items-start flex-col w-[100%] h-[100%]">
 
             <>
               {/* <div
@@ -467,14 +533,27 @@ setOverwriteDatabase,
                       style={{ width: "100%", padding: "8px", fontSize: 14 }}
                     >
                       <option value="">Sender</option>
-                      {smtpUsers
-                        .filter(user => user && user.email)
-                        .sort((a, b) => a.email.localeCompare(b.email, undefined, { sensitivity: 'base' }))
-                        .map((user) => (
-                        <option key={user.id} value={user.id}>
-                          {user.email}
-                        </option>
-                      ))}
+                      <optgroup label="Mailboxes">
+                        {smtpUsers
+                          .filter(user => user && user.email)
+                          .sort((a, b) => a.email.localeCompare(b.email, undefined, { sensitivity: 'base' }))
+                          .map((user) => (
+                          <option key={user.id} value={user.id}>
+                            {user.email}
+                          </option>
+                        ))}
+                      </optgroup>
+                      {outgoingGroups.length > 0 && (
+                        <optgroup label="Outgoing groups">
+                          {[...outgoingGroups]
+                            .sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" }))
+                            .map((group) => (
+                              <option key={`group-${group.id}`} value={`group:${group.id}`}>
+                                {group.name} ({(group.members || []).length} mailboxes)
+                              </option>
+                            ))}
+                        </optgroup>
+                      )}
                     </select>
                   </div>
 
@@ -547,12 +626,12 @@ setOverwriteDatabase,
                       style={{ marginRight: 8, cursor: "pointer" }}
                       className="!w-[auto]"
                     />
-                    <label htmlFor="enableDelay" style={{ fontSize: "inherit", fontWeight: 600, marginBottom:0, cursor: "pointer", fontFamily: "inherit" }}>
+                    <label htmlFor="enableDelay" style={{ fontSize: "14px", fontWeight: 600, marginBottom:0, cursor: "pointer", fontFamily: "inherit" }}>
                       Delay (seconds)
                     </label>
                   </div>
                   {enableDelay && (
-                    <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }} className="mt-[15px]">
+                    <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap" }} className="mt-[15px]">
                       <div style={{ width: "80px" }}>
                         <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
                           Min
@@ -587,174 +666,24 @@ setOverwriteDatabase,
                           ))}
                         </select>
                       </div>
+                      {renderDelayReadout(
+                        "Av. time",
+                        "The average time to send each email.",
+                        averageDelaySeconds,
+                      )}
+                      {renderDelayReadout(
+                        "Av. time each",
+                        "The average time to send each email for each sending email address.",
+                        averagePerAddressSeconds,
+                      )}
+                      {renderDelayReadout(
+                        "Est. duration",
+                        "The estimated time it will take to complete sending with the selected 'delay' settings.",
+                        estimatedTotalSeconds,
+                      )}
                     </div>
                   )}
                 </div>
-
-                {/* Filter Dropdown */}
-                <div
-                  className="form-group"
-                  style={{
-                    padding: "12px",
-                    border: "1px solid #cccccc",
-                    borderRadius: "8px",
-                    marginBottom: "12px",
-                    backgroundColor: "#fff",
-                  }}
-                >
-                  <label style={{ display: "block", marginBottom: 6, fontSize: "14px", fontWeight: 600, fontFamily: "inherit" }}>
-                    Filter
-                  </label>
-                  <select
-                    className="form-control"
-                    value={getCurrentFilterValue()}
-                    onChange={(e) => {
-                      const selectedValue = e.target.value;
-                      console.log('Filter dropdown changed to:', selectedValue); // Debug log
-                      setSelectedFilter(selectedValue);
-                      
-                      // Reset all filters first
-                      setEnableIndexRange(false);
-                      setNotKraftedEnabled?.(false);
-                      setKraftedNotSentEnabled?.(false);
-                      
-                      // Then set the appropriate filter
-                      if (selectedValue === "restrict-contact") {
-                        setEnableIndexRange(true);
-                        console.log('Set restrict-contact filter'); // Debug log
-                      } else if (selectedValue === "not-krafted") {
-                        console.log('Setting notKraftedEnabled to true'); // Debug log
-                        console.log('Current notKraftedEnabled value:', notKraftedEnabled); // Debug log
-                        if (setNotKraftedEnabled) {
-                          setNotKraftedEnabled(true);
-                          console.log('Successfully called setNotKraftedEnabled(true)'); // Debug log
-                        } else {
-                          console.error('setNotKraftedEnabled function is not available!'); // Debug log
-                        }
-                      } else if (selectedValue === "kraft-not-sent") {
-                        setKraftedNotSentEnabled?.(true);
-                      } else {
-                        // No filter selected - all filters already reset above
-                        console.log('Reset all filters'); // Debug log
-                      }
-                      
-                      // Reset current index when filter changes
-                      if (typeof window !== 'undefined' && (window as any).resetCurrentIndex) {
-                        (window as any).resetCurrentIndex();
-                      }
-                      
-                      // Call filter change callback if provided
-                      if (onFilterChange) {
-                        onFilterChange();
-                      }
-                    }}
-                    style={{ width: "100%", padding: "8px", fontSize: 14 }}
-                  >
-                    <option value="">Select filter...</option>
-                    <option value="kraft-not-sent">Kraft not sent</option>
-                    <option value="not-krafted">Not krafted</option>
-                    <option value="restrict-contact">Restrict contacts</option>
-                  </select>
-                </div>
-
-                {/* ROW 4: Index Range panel */}
-                {(selectedFilter === "restrict-contact" || enableIndexRange === true) && (
-                  <div
-                    className="form-group"
-                    style={{
-                      padding: "12px",
-                      border: "1px solid #cccccc",
-                      borderRadius: "8px",
-                      backgroundColor: "#fff",
-                    }}
-                  >
-                    <div style={{ display: "flex", gap: 12, alignItems: "flex-end" }}>
-                      <div style={{ width: "80px" }}>
-                        <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
-                          From
-                        </label>
-                        <input
-                          type="number"
-                          className="form-control"
-                          value={startIndex}
-                          onChange={(e) => {
-                            setStartIndex(e.target.value);
-                            setShowValidationError(false);
-                          }}
-                          placeholder="From"
-                          min="1"
-                          max={combinedResponses.length}
-                          style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
-                        />
-                      </div>
-                      <div style={{ width: "80px" }}>
-                        <label style={{ display: "block", marginBottom: 4, fontSize: "14px", color: "#333", fontFamily: "inherit" }}>
-                          To
-                        </label>
-                        <input
-                          type="number"
-                          className="form-control"
-                          value={endIndex}
-                          onChange={(e) => {
-                            setEndIndex(e.target.value);
-                            setShowValidationError(false);
-                          }}
-                          placeholder="To"
-                          min={startIndex || "1"}
-                          max={combinedResponses.length}
-                          disabled={!startIndex}
-                          style={{ width: "100%", padding: "6px 8px", fontSize: 13 }}
-                        />
-                      </div>
-                    </div>
-                    {showValidationError && indexRangeError && (
-                      <div
-                        style={{
-                          marginTop: 8,
-                          padding: "6px 10px",
-                          background: "#fee",
-                          border: "1px solid #fcc",
-                          borderRadius: 4,
-                          fontSize: 12,
-                          color: "#c33",
-                        }}
-                      >
-                        {indexRangeError}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {!isDemoAccount && (
-                  <div
-                      className="form-group"
-                      style={{
-                        padding: "12px",
-                        border: "1px solid #cccccc",
-                        borderRadius: "8px",
-                        backgroundColor: "#fff",
-                        marginBottom: "12px",
-                      }}
-                    >
-                    <div
-                      className="flex items-center gap-[8px]"
-                    >
-                      <label className="checkbox-label !mb-[0px] mr-[5px] flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={followupEnabled || false}
-                          onChange={(e) => {
-                            setFollowupEnabled?.(e.target.checked);
-                          }}
-                          className="!mr-0"
-                        />
-                        <span style={{ fontSize: "14px", whiteSpace: "nowrap",marginLeft: "10px" }}>
-                          Include email trail
-                        </span>
-                      </label>
-                    </div>
-                    </div>
-                  )}
-                  
 
                 {/* Countdown */}
                 {isBulkSending && countdown !== null && (
@@ -780,46 +709,14 @@ setOverwriteDatabase,
                     <span>Next email will be sent in {countdown} seconds</span>
                   </div>
                 )}
-                {/* Krafted and Emailed Dates */}
-                {combinedResponses[currentIndex] && (
-                  <div style={{ marginTop: 16 }}>
-                    {combinedResponses[currentIndex]?.lastemailupdateddate && (
-                      <div
-                        style={{
-                          fontSize: "inherit",
-                          color: "#666",
-                          fontStyle: "italic",
-                          marginBottom: 4,
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        Krafted: {formatDateTimeIST(combinedResponses[currentIndex]?.lastemailupdateddate)}
-                      </div>
-                    )}
-                    {combinedResponses[currentIndex]?.emailsentdate && (
-                      <div
-                        style={{
-                          fontSize: "inherit",
-                          color: "#666",
-                          fontStyle: "italic",
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        Emailed: {formatDateTimeIST(
-          combinedResponses[currentIndex]?.emailsentdate
-        )}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* FOOTER - ROW 5: Buttons */}
-              <div className="mt-[30px] flex gap-[10px] border-t border-[#cccccc] pt-[15px] w-[100%] sticky bottom-0 bg-white z-10"
+              <div className="mt-[12px] flex gap-[10px] w-[100%] sticky bottom-0 bg-white z-10"
               >
                 <button
                   type="button"
-                  className="button save-button"
+                  className="btn-default flex-1"
                   onClick={onSendSingle}
                   disabled={(() => {
                     const contact = combinedResponses[currentIndex];
@@ -837,7 +734,6 @@ setOverwriteDatabase,
                     }
                     return false;
                   })()}
-                  style={{ flex: 1, padding: "10px 16px", fontSize: 14, fontWeight: 600, borderRadius: "12px" }}
                 >
                   {!sendingEmail && emailMessage === "" && "Send"}
                   {sendingEmail && "Sending..."}
@@ -846,7 +742,7 @@ setOverwriteDatabase,
 
                 <button
                   type="button"
-                  className="button save-button"
+                  className="btn-default flex-1"
                   onClick={() => {
                     if (enableIndexRange && startIndex && endIndex) {
                       const fromValue = parseInt(startIndex);
@@ -883,7 +779,6 @@ setOverwriteDatabase,
                     }
                     return false;
                   })()}
-                  style={{ flex: 1, padding: "10px 16px", fontSize: 14, fontWeight: 600, borderRadius: "12px" }}
                 >
                   {isBulkSending ? "Stop" : "Send all"}
                 </button>

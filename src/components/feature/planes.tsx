@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import "./planes.css";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCloudDownloadAlt } from "@fortawesome/free-solid-svg-icons";
+import { faArrowRight } from "@fortawesome/free-solid-svg-icons";
 import { useSelector } from "react-redux";
 import { RootState } from "../../Redux/store";
 import AeroplaneImg from "../../assets/images/aeroplane.png";
@@ -15,6 +15,8 @@ import { stripePromise } from "../../config/stripe";
 export type Plan = {
   icon: string;
   title: string;
+  description?: string;
+  popular?: boolean;
   price: number; // USD
   period: string;
   features: string[];
@@ -22,11 +24,14 @@ export type Plan = {
   planCode: string;
 };
 
+const PAY_AS_YOU_GO_RATE = 0.10;
+
 const plans: Plan[] = [
   {
     icon: RocketImg,
     title: "Standard",
-    price: 199,
+    description: "Best value for growing teams",
+    price: 99,
     period: "/month",
     features: [
       "10 templates generation",
@@ -34,15 +39,17 @@ const plans: Plan[] = [
       "10 campaigns",
       "1000 hyper-personalized emails per month",
       "Unlimited emails sending & analytics",
-      "Additional hyper-personalized emails $0.20",
+      "Additional hyper-personalized emails $0.10",
     ],
-    buttonText: "Upgrade",
-    planCode: "price_1SuX1aFNcXTjravQlGph5Xom",
+    buttonText: "Get Started",
+    planCode: "price_1TwJx1FNcXTjravQDi8UmC3A",
   },
   {
     icon: AeroplaneImg,
     title: "Premium",
-    price: 299,
+    description: "Built for high-volume outreach",
+    popular: true,
+    price: 199,
     period: "/month",
     features: [
       "20 templates generation",
@@ -50,15 +57,16 @@ const plans: Plan[] = [
       "50 campaigns",
       "2000 hyper-personalized emails per month",
       "Unlimited emails sending & analytics",
-      "Additional hyper-personalized emails $0.15",
+      "Additional hyper-personalized emails $0.10",
     ],
-    buttonText: "Upgrade",
-    planCode: "price_1SuX36FNcXTjravQ9pemJ0nJ",
+    buttonText: "Get Started",
+    planCode: "price_1TwK1bFNcXTjravQXHvzkT6g",
   },
   {
     icon: PetrolPumpImg,
     title: "Pay-as-you-go",
-    price: 0.20,
+    description: "Pay only for the credits you use",
+    price: PAY_AS_YOU_GO_RATE,
     period: "/credit",
     features: [
       "No monthly commitment",
@@ -66,7 +74,7 @@ const plans: Plan[] = [
       "Credits never expire",
       "Same features as Premium",
       "Perfect for occasional use",
-      "Minimum purchase: 100 credits ($20)",
+      "Minimum purchase: 100 credits ($10)",
     ],
     buttonText: "Buy credits",
     planCode: "credits",
@@ -79,14 +87,25 @@ function PaymentForm({ clientSecret, selectedPlan, onGoBack }: { clientSecret: s
   const elements = useElements();
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState('credit-card');
+  const [isPaymentElementReady, setIsPaymentElementReady] = useState(false);
 
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stripe || !elements) return;
+    if (!stripe || !elements || !isPaymentElementReady) {
+      setMessage("Payment form is still loading. Please wait and try again.");
+      return;
+    }
 
     setLoading(true);
+    setMessage("");
+    try {
+    const submitResult = await elements.submit();
+    if (submitResult.error) {
+      setMessage(submitResult.error.message || "Please check your payment details.");
+      return;
+    }
+
     const result = await stripe.confirmPayment({
       elements,
       // confirmParams: {
@@ -109,7 +128,11 @@ function PaymentForm({ clientSecret, selectedPlan, onGoBack }: { clientSecret: s
   
     }
 
-    setLoading(false);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Unable to process payment. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -181,14 +204,20 @@ function PaymentForm({ clientSecret, selectedPlan, onGoBack }: { clientSecret: s
             
             <form onSubmit={handleSubmit} className="space-y-4" autoComplete="off" data-stripe="true">
               <div>
-                <PaymentElement />
+                <PaymentElement
+                  onReady={() => setIsPaymentElementReady(true)}
+                  onLoadError={(event) => {
+                    setIsPaymentElementReady(false);
+                    setMessage(event.error.message || "Unable to load the payment form.");
+                  }}
+                />
               </div>
 
 
 
               <button
                 type="submit"
-                disabled={loading || !stripe}
+                disabled={loading || !stripe || !elements || !isPaymentElementReady}
                 className="w-full text-white font-semibold py-3 px-4 rounded-md mt-6 flex items-center justify-center transition-colors"
                 style={{ backgroundColor: '#008508' }}
               >
@@ -256,7 +285,7 @@ const [errorPopup, setErrorPopup] = useState<string | null>(null);
    setLoadingPlanCode(plan.planCode);
     try {
       setSelectedPlan(plan);
-      const priceId = isYearly ? (plan.title.toLowerCase() === 'standard' ? 'price_1SuX1aFNcXTjravQUEKMY8Jl' : plan.title.toLowerCase() === 'premium' ? 'price_1SuX36FNcXTjravQYJ6fs6i4' : plan.planCode) : plan.planCode;
+      const priceId = isYearly ? (plan.title.toLowerCase() === 'standard' ? 'price_1TwJyBFNcXTjravQ3uh5gGj9' : plan.title.toLowerCase() === 'premium' ? 'price_1TwK2SFNcXTjravQy9pQ1UXW' : plan.planCode) : plan.planCode;
       const response = await fetch(`${API_BASE_URL}/api/stripe/create-subscription`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -283,14 +312,13 @@ const [errorPopup, setErrorPopup] = useState<string | null>(null);
       const customPlan = {
         ...plans[2],
         title: `${creditAmount} Credits`,
-        price: creditAmount * 0.20,
+        price: creditAmount * PAY_AS_YOU_GO_RATE,
       };
       setSelectedPlan(customPlan);
       
       const response = await fetch(`${API_BASE_URL}/api/stripe/create-credit-intent?UserId=${effectiveUserId}&Credits=${creditAmount}`, {
         method: "POST",
         headers: { "accept": "*/*" },
-        body: "",
       });
 
       if (!response.ok) throw new Error("Failed to create payment intent");
@@ -336,31 +364,31 @@ const [errorPopup, setErrorPopup] = useState<string | null>(null);
   }
 
   return (
-    <div>
+    <div className="pricing-page">
+      {/* Heading */}
+      <div className="pricing-heading">
+        <h1 className="pricing-title">Pricing</h1>
+        <p className="pricing-subtitle">Choose the perfect plan for your outreach needs.</p>
+      </div>
+
       {/* Billing Toggle */}
-      <div className="flex justify-center mb-8">
-        <div className="bg-gray-100 p-1 rounded-lg flex items-center">
-          <button
-            onClick={() => setIsYearly(false)}
-            className={`px-4 py-2 rounded-md transition-colors ${
-              !isYearly ? 'bg-white shadow-sm text-gray-900' : 'text-gray-600'
-            }`}
-          >
-            Monthly
-          </button>
-          <button
-            onClick={() => setIsYearly(true)}
-            className={`px-4 py-2 rounded-md transition-colors ${
-              isYearly ? 'bg-white shadow-sm text-gray-900' : 'text-gray-600'
-            }`}
-          >
-            Yearly <span className="text-green-600 text-sm font-medium">-20%</span>
-          </button>
-        </div>
+      <div className="billing-toggle">
+        <button
+          onClick={() => setIsYearly(false)}
+          className={`toggle-option ${!isYearly ? 'active' : ''}`}
+        >
+          Monthly
+        </button>
+        <button
+          onClick={() => setIsYearly(true)}
+          className={`toggle-option ${isYearly ? 'active' : ''}`}
+        >
+          Yearly <span className="toggle-discount">-20%</span>
+        </button>
       </div>
       <div className="pricing-table">
         {plans.map((plan, index) => {
-          const yearlyPrice = plan.planCode !== 'credits' ? (plan.title.toLowerCase() === 'standard' ? 1899 : plan.title.toLowerCase() === 'premium' ? 2849 : plan.price * 12 * 0.8) : plan.price;
+          const yearlyPrice = plan.planCode !== 'credits' ? (plan.title.toLowerCase() === 'standard' ? 949 : plan.title.toLowerCase() === 'premium' ? 1899 : plan.price * 12 * 0.8) : plan.price;
           const displayPrice = isYearly && plan.planCode !== 'credits' ? yearlyPrice : plan.price;
           const displayPeriod = isYearly && plan.planCode !== 'credits' ? '/year' : plan.period;
           const currentBillingType = isYearly ? 'Yearly' : 'Monthly';
@@ -370,44 +398,42 @@ const [errorPopup, setErrorPopup] = useState<string | null>(null);
           const cannotBuyAgain = !!currentPlan && currentPlan.toLowerCase() === plan.title.toLowerCase() && plan.title.toLowerCase() !== 'pay-as-you-go';
           const cannotBuy = !!currentPlan && plan.title.toLowerCase() !== 'pay-as-you-go' && ((currentPlan.toLowerCase() === 'premium' && plan.title.toLowerCase() === 'standard') || (currentInterval?.toLowerCase() === 'yearly' && !isYearly) || cannotBuyAgain);
           
+          const isDisabled = isExactSamePlan || cannotBuy;
           return (
-          <div className="card" key={index} title={isExactSamePlan ? 'You already have this plan with same billing' : cannotBuy ? 'Cannot downgrade to lower plan' : canSwitchInterval ? 'Switch billing interval' : ''}>
-            <div className="container">
-              {plan.icon.startsWith('http') || plan.icon.includes('.') ? (
-                <img src={plan.icon} alt={plan.title} className="x mr-10" />
-              ) : (
-                <div className="x mr-10 text-4xl flex items-center justify-center">{plan.icon}</div>
-              )}
-              <div className="yz">
-                <h3 className="y">{plan.title}</h3>
-                <div className="z"> ${Number.isInteger(displayPrice) ? displayPrice : displayPrice.toFixed(2)}</div>
+          <div className={`plan-card ${plan.popular ? 'popular' : ''}`} key={index} title={isExactSamePlan ? 'You already have this plan with same billing' : cannotBuy ? 'Cannot downgrade to lower plan' : canSwitchInterval ? 'Switch billing interval' : ''}>
+            {plan.popular && (
+              <div className="popular-badge">★ Most Popular</div>
+            )}
+            <div className="plan-header">
+              <h3 className="plan-title">{plan.title}</h3>
+              {plan.description && <p className="plan-desc">{plan.description}</p>}
+              <div className="plan-price">
+                <span className="price-amount">${Number.isInteger(displayPrice) ? displayPrice : displayPrice.toFixed(2)}</span>
                 {isYearly && plan.planCode !== 'credits' && (
-                  <div style={{fontSize: '14px', opacity: 0.75, textDecoration: 'line-through'}}>
-                    ${Math.round(plan.price * 12)}
-                  </div>
+                  <span className="price-original">${Math.round(plan.price * 12)}</span>
                 )}
-                <div className="A">{displayPeriod}</div>
+                <span className="price-period">{displayPeriod}</span>
               </div>
             </div>
             <ul className="features-list">
               {plan.features.map((feature, i) => (
                 <li key={i}>
-                  <span className="check-icon">✔</span>
+                  <span className="check-icon">✓</span>
                   {feature}
                 </li>
               ))}
             </ul>
-            <button 
-              className={`try-button ${(isExactSamePlan || cannotBuy) ? 'disabled' : ''}`}
+            <button
+              className={`plan-button ${plan.popular ? 'primary' : ''} ${isDisabled ? 'disabled' : ''}`}
               onClick={() => {
-                if (isExactSamePlan || cannotBuy) return;
+                if (isDisabled) return;
                  setLoadingPlanCode(plan.planCode);
                 handleTryItNowClick({...plan, price: displayPrice, period: displayPeriod});
               }}
-              disabled={isExactSamePlan || cannotBuy ||loadingPlanCode === plan.planCode}
+              disabled={isDisabled || loadingPlanCode === plan.planCode}
             >
-              <FontAwesomeIcon icon={faCloudDownloadAlt} /> 
-              {loadingPlanCode === plan.planCode?"Processing...":isExactSamePlan ? 'Current plan' : cannotBuyAgain ? 'Already purchased this month' : cannotBuy ? 'Cannot downgrade' : canSwitchInterval ? `Switch to ${currentBillingType}` : canUpgrade ? 'Upgrade' : plan.buttonText}
+              {loadingPlanCode === plan.planCode ? "Processing..." : isExactSamePlan ? 'Current plan' : cannotBuyAgain ? 'Already purchased this month' : cannotBuy ? 'Cannot downgrade' : canSwitchInterval ? `Switch to ${currentBillingType}` : canUpgrade ? 'Upgrade' : plan.buttonText}
+              {!isDisabled && loadingPlanCode !== plan.planCode && <FontAwesomeIcon icon={faArrowRight} className="btn-arrow" />}
             </button>
           </div>
         )})}
@@ -453,10 +479,10 @@ const [errorPopup, setErrorPopup] = useState<string | null>(null);
             </div>
             <div className="mb-4 p-3 bg-gray-50 rounded">
               <p className="text-sm text-gray-600">
-                <strong>Total cost:</strong> ${(creditAmount * 0.20).toFixed(2)}
+                <strong>Total cost:</strong> ${(creditAmount * PAY_AS_YOU_GO_RATE).toFixed(2)}
               </p>
               <p className="text-xs text-gray-500 mt-1">
-                Rate: $0.20 per credit
+                Rate: $0.10 per credit
               </p>
             </div>
             <div className="flex gap-3">

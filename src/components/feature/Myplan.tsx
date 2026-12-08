@@ -1,69 +1,48 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import PlanHistory from "./PlanHistory"; // ✅ make sure the path is correct
 import Planes from "./planes";
+import PlanHistory from "./PlanHistory";
 
-const tabs = [
-  "Account usage",
-  "Upgrade Plan",
-  "Billing history",
-];
+interface MyPlanProps {
+  selectedClient?: string | null;
+}
 
-const MyPlan: React.FC = () => {
-  const [activeTab, setActiveTab] = useState("Upgrade Plan");
-  const navigate = useNavigate();
-
-  const handleTabClick = (selectedTab: string) => {
-    setActiveTab(selectedTab);
-
-    // if (selectedTab === "Upgrade Plan") {
-    //   navigate("/planes");
-    // }
-    // ❌ remove navigation for Billing history
-  };
+const MyPlan: React.FC<MyPlanProps> = ({ selectedClient }) => {
+  const [activeTab, setActiveTab] = useState<"plans" | "history">("plans");
 
   return (
-    <div className="p-2" style={{marginTop:"-70px"}}>
-      {/* Tabs */}
-      <div className="flex space-x-8 border-b border-gray-200">
-        {tabs.map((tab) => (
+    <div className="min-h-full bg-[#f8fafc]">
+      <div className="border-b border-gray-200 bg-white px-6">
+        <nav className="flex gap-8" aria-label="Plan tabs">
           <button
-            key={tab}
-            onClick={() => handleTabClick(tab)}
-            className={`pb-3 text-sm font-medium ${activeTab === tab
-                ? "text-[#3f9f42] border-b-2 border-[#3f9f42]"
-                : "text-gray-700 hover:text-[#3f9f42] hover:border-b-2 hover:border-[#3f9f42]"
-              }`}
+            type="button"
+            onClick={() => setActiveTab("plans")}
+            className={`border-b-2 px-1 py-4 text-sm font-medium transition-colors ${
+              activeTab === "plans"
+                ? "border-[#3f9f42] text-[#3f9f42]"
+                : "border-transparent text-gray-500 hover:text-gray-700"
+            }`}
           >
-            {tab}
+            Plans
           </button>
-        ))}
+          <button
+            type="button"
+            onClick={() => setActiveTab("history")}
+            className={`border-b-2 px-1 py-4 text-sm font-medium transition-colors ${
+              activeTab === "history"
+                ? "border-[#3f9f42] text-[#3f9f42]"
+                : "border-transparent text-gray-500 hover:text-gray-700"
+            }`}
+          >
+            History
+          </button>
+        </nav>
       </div>
 
-      {/* ✅ Tab Content */}
-      <div className="mt-6">
-        {activeTab === "Account usage" && (
-          <p className="text-gray-600">Account usage details here...</p>
-        )}
-
-        {activeTab === "Upgrade Plan" && (
-          <p className="text-gray-600"></p>
-        )}
-
-        {activeTab === "Billing history" && (
-          <p className="text-gray-600"></p>
-        )}
-
-        {/* ✅ Show PlanHistory component below tabs */}
-        {activeTab === "Billing history" && (
-          <div className="pt-6 border-t border-gray-200">
-            <PlanHistory />
-          </div>
-        )}
-        {activeTab === "Upgrade Plan" && (
-          <div className="pt-6 border-t border-gray-200">
-            <Planes />
-          </div>
+      <div className="p-2">
+        {activeTab === "plans" ? (
+          <Planes />
+        ) : (
+          <PlanHistory selectedClient={selectedClient} />
         )}
       </div>
     </div>

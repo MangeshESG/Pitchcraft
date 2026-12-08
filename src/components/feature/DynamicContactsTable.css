@@ -1,8 +1,831 @@
-.dynamic-contacts-column-panel {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
+/* ============================================================
+   DynamicContactsTable.css — redesigned visual layer
+   All classes dt-* to avoid collisions with global styles.
+   ============================================================ */
+
+:root {
+  --dt-ink:        #0b1220;
+  --dt-ink-soft:   #374151;
+  --dt-ink-faint:  #6b7280;
+  --dt-ink-dim:    #9ca3af;
+  --dt-line:       #eef0f3;
+  --dt-line-2:     #f1f2f5;
+  --dt-bg:         #fafbfc;
+  --dt-bg-2:       #f4f5f7;
+  --dt-brand:      #3f9f42;
+  --dt-brand-d:    #2d7a30;
+  --dt-brand-50:   #f1f8f2;
+  --dt-brand-100:  #e2f1e3;
+  --dt-brand-200:  #e8f3e9;
+  --dt-radius:     12px;
 }
 
-.dynamic-contacts-column-panel::-webkit-scrollbar {
-  display: none;
+.dt-muted { color: var(--dt-ink-dim); }
+.dt-num { font-variant-numeric: tabular-nums; }
+
+/* ============ DETAIL HEADER ============ */
+.dt-detail-header {
+  display: flex; align-items: center; gap: 16px;
+  background: #fff;
+  border: 1px solid var(--dt-line);
+  border-radius: 12px;
+  padding: 16px 24px;
+  margin-bottom: 12px;
+}
+.dt-detail-header__info {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.dt-detail-header__top {
+  display: flex; align-items: center; gap: 10px;
+}
+.dt-detail-title {
+  margin: 0;
+  font-size: 17px; font-weight: 700;
+  color: var(--dt-ink); letter-spacing: -0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dt-count-pill {
+  flex-shrink: 0;
+  font-size: 12px; font-weight: 500;
+  color: var(--dt-ink-faint);
+  background: var(--dt-bg-2); padding: 3px 10px; border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.dt-detail-desc {
+  margin: 0;
+  font-size: 12.5px; color: var(--dt-ink-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dt-detail-actions { flex-shrink: 0; display: flex; gap: 8px; }
+/* A button the surface puts in the header stands the same height as the
+   grid's own two beside it. */
+.dt-detail-actions .fb-trigger { height: 36px; }
+.dt-detail-actions--mobile { display: none; }
+.dt-custom-header-row,
+.dt-custom-header-content { display: contents; }
+/* Back button in detail header */
+.dt-detail-header .dt-btn-secondary {
+  flex-shrink: 0;
+  padding: 0 12px;
+  height: 32px;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: transparent;
+  border-color: transparent;
+  color: var(--dt-ink-faint);
+}
+.dt-detail-header .dt-btn-secondary:hover {
+  background: var(--dt-bg-2);
+  border-color: var(--dt-line);
+  color: var(--dt-ink-soft);
+}
+.dt-detail-header .dt-btn-secondary::after {
+  content: "";
+  display: inline-block;
+  width: 1px; height: 16px;
+  background: var(--dt-line);
+  margin-left: 16px;
+}
+
+/* ============ BUTTONS ============ */
+.dt-btn-primary, .dt-btn-secondary, .dt-btn-tertiary, .dt-btn-default {
+  height: 36px; padding: 0 14px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 8px;
+  font-family: inherit; border: 0;
+  transition: background 0.15s, border-color 0.15s;
+}
+.dt-btn-primary {
+  background: var(--dt-brand); color: #fff;
+}
+.dt-btn-primary:hover { background: var(--dt-brand-d); }
+.dt-btn-default {
+  background: var(--btn-default-bg); color: var(--btn-default-fg);
+  border: 1px solid var(--btn-default-border);
+}
+.dt-btn-default:hover { background: var(--btn-default-bg-hover); }
+.dt-btn-secondary {
+  background: var(--dt-bg-2); color: var(--dt-ink-soft);
+  border: 1px solid #e5e7eb;
+}
+.dt-btn-secondary:hover { background: #eaecef; }
+.dt-btn-tertiary {
+  background: #fff; color: var(--dt-ink-soft);
+  border: 1px solid #dadde2;
+  height: 38px;
+  font-weight: 500;
+}
+.dt-btn-tertiary:hover { background: var(--dt-bg-2); }
+
+/* Validation + Details share one frame, split by a hairline divider. */
+.dt-action-group {
+  display: inline-flex; align-items: center;
+  height: 38px; border-radius: 8px;
+  background: #fff; border: 1px solid #dadde2;
+  overflow: hidden;
+}
+.dt-action-group > .dt-btn-tertiary {
+  border: 0; border-radius: 0; background: transparent; height: 100%;
+}
+.dt-action-group > .dt-btn-tertiary + .dt-btn-tertiary {
+  border-left: 1px solid #e5e7eb;
+}
+.dt-action-group > .dt-btn-tertiary:hover { background: var(--dt-bg-2); }
+.dt-action-group > .dt-btn-tertiary[aria-disabled="true"]:hover { background: transparent; }
+/* Inside the group the frame carries the outline, so the on-state is the
+   chosen mode showing in the picker rather than a second border. */
+.dt-action-group > .dt-detail-select.is-on {
+  background: transparent; border-color: #e5e7eb; color: var(--dt-ink-soft);
+}
+.dt-action-group > .dt-detail-select.is-on:hover { background: var(--dt-bg-2); }
+
+/* The validation button becomes its own progress bar while a run is in flight. */
+.dt-validate-btn.is-running { cursor: pointer; min-width: 168px; }
+.dt-validate-progress {
+  display: flex; flex-direction: column; gap: 4px;
+  width: 100%; align-items: stretch;
+}
+.dt-validate-progress__head {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 12.5px; color: var(--dt-ink-soft); white-space: nowrap;
+}
+.dt-validate-progress__count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.dt-validate-progress__track {
+  height: 4px; border-radius: 999px; background: #eef0f3; overflow: hidden;
+}
+.dt-validate-progress__fill {
+  display: block; height: 100%; background: var(--dt-brand);
+  transition: width 0.4s ease;
+}
+.dt-spinner {
+  width: 11px; height: 11px; flex-shrink: 0; border-radius: 50%;
+  border: 2px solid rgba(63, 159, 66, 0.25); border-top-color: var(--dt-brand);
+  animation: dt-spin 0.7s linear infinite;
+}
+@keyframes dt-spin { to { transform: rotate(360deg); } }
+
+/* Inline-detail picker (sits beside the Columns button) */
+.dt-detail-select {
+  gap: 8px;
+  cursor: pointer;
+}
+.dt-detail-select.is-on {
+  border-color: var(--dt-brand);
+  background: var(--dt-brand-50);
+  color: var(--dt-brand-d);
+}
+/* The frame is the button's; the select is only the value and its caret. */
+.dt-detail-select select {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px 0 0;
+  outline: none;
+}
+.dt-detail-select select:focus-visible { outline: 2px solid var(--dt-brand); outline-offset: 2px; }
+
+/* ============ TOOLBAR ============ */
+.dt-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; margin-bottom: 12px; flex-wrap: wrap;
+}
+.dt-toolbar__left {
+  display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;
+}
+.dt-toolbar__right {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+
+.dt-search {
+  position: relative; width: 300px; max-width: 100%;
+}
+.dt-search__icon {
+  position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+  width: 16px; height: 16px;
+  color: var(--dt-ink-dim); pointer-events: none;
+}
+.dt-search input {
+  width: 100%; height: 38px;
+  padding: 0 12px 0 36px;
+  border-radius: 8px; border: 1px solid #dadde2;
+  background: #fff;
+  font-size: 13.5px; color: var(--dt-ink-soft);
+  font-family: inherit;
+  box-sizing: border-box;
+}
+.dt-search input::placeholder { color: var(--dt-ink-dim); }
+.dt-search input:focus {
+  outline: none; border-color: var(--dt-brand);
+  box-shadow: 0 0 0 2px rgba(63, 159, 66, 0.15);
+}
+
+.dt-result-count {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; color: var(--dt-ink-faint);
+  white-space: nowrap;
+}
+.dt-result-count__num {
+  font-weight: 600; color: var(--dt-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-density {
+  display: flex; align-items: center;
+  background: #fff; border: 1px solid #dadde2;
+  border-radius: 8px; padding: 2px; height: 38px;
+}
+.dt-density button {
+  height: 32px; padding: 0 10px;
+  background: transparent; border: 0;
+  border-radius: 6px;
+  font-size: 12px; font-weight: 500; color: var(--dt-ink-faint);
+  font-family: inherit; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+.dt-density button:hover { color: var(--dt-ink-soft); }
+.dt-density button.is-active {
+  background: var(--dt-ink); color: #fff;
+}
+
+.dt-pagination-inline { display: flex; align-items: center; }
+
+/* ============ TABLE CARD ============ */
+.dt-card {
+  background: #fff;
+  border: 1px solid var(--dt-line);
+  border-radius: var(--dt-radius);
+  overflow: hidden;
+}
+.dt-scroll {
+  overflow-x: auto;
+  overflow-y: visible;
+  -ms-overflow-style: none;
+  scrollbar-width: thin;
+}
+
+/* Twin of the grid's own scrollbar, sitting above the header row. */
+.dt-scroll-top {
+  /* The strip holds nothing but the scrollbar, so it has to be given the
+     height the scrollbar needs — an auto height collapses onto the spacer. */
+  height: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--dt-line);
+  background: var(--dt-bg);
+}
+.dt-scroll-top__spacer { height: 1px; }
+
+/* Chrome hides an empty scrollbar track unless it is given a height. */
+.dt-scroll-top::-webkit-scrollbar { height: 10px; }
+.dt-scroll-top::-webkit-scrollbar-track { background: transparent; }
+.dt-scroll-top::-webkit-scrollbar-thumb {
+  background: #cdd2da;
+  border-radius: 999px;
+  border: 2px solid var(--dt-bg);
+}
+.dt-scroll-top::-webkit-scrollbar-thumb:hover { background: #b4bac4; }
+
+.dt-table {
+  width: 100%;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.dt-table thead tr {
+  background: var(--dt-bg);
+  border-bottom: 1px solid var(--dt-line);
+}
+.dt-table th {
+  text-align: left; padding: 12px 14px;
+  font-size: 11px; font-weight: 600;
+  letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--dt-ink-dim);
+  white-space: nowrap;
+  user-select: none;
+  position: sticky; top: 0; z-index: 2;
+  background: var(--dt-bg);
+}
+.dt-table th:hover { color: var(--dt-ink-faint); }
+.dt-th-check { width: 44px; padding: 0 0 0 16px !important; }
+.dt-th-label {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+/* Icon columns carry their name in the tooltip when shown as initials. */
+.dt-th-abbr {
+  text-decoration: none;
+  cursor: inherit;
+  letter-spacing: 0.05em;
+}
+/* Both forms are in the markup; the grid's width decides which one shows. */
+.dt-th-abbr__short { display: none; }
+.dt-table--abbr .dt-th-abbr__short { display: inline-flex; align-items: center; }
+/*
+ * A shortened heading drawn as the check's own icon: the artwork alone, with
+ * no disc or ring behind it, shown whole inside the heading's box.
+ */
+/* The glyph before a heading's text: sized to the line it sits on. */
+.dt-th-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.dt-th-icon img {
+  width: 100%; height: 100%; max-width: none;
+  object-fit: contain;
+}
+/*
+ * A heading that carries a glyph puts it on a line of its own and lets the
+ * words wrap underneath, so the column takes only the width its longest word
+ * needs instead of the whole name on one line.
+ */
+.dt-th-label--stacked {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  max-width: 104px;
+  white-space: normal;
+  line-height: 1.3;
+}
+.dt-th-label--stacked .dt-th-icon {
+  flex: 0 0 100%;
+  justify-content: flex-start;
+}
+.dt-th-label--stacked .dt-th-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.dt-table--abbr .dt-th-abbr__full { display: none; }
+/* Must stay last: the measuring pass lays every heading out written out. */
+.dt-table--measuring .dt-th-abbr__short { display: none; }
+.dt-table--measuring .dt-th-abbr__full { display: inline; }
+.dt-sort-icon { width: 11px; height: 11px; color: #cdd2da; flex-shrink: 0; }
+.dt-sort-icon.is-active { color: var(--dt-brand); }
+
+.dt-table tbody tr {
+  border-bottom: 1px solid var(--dt-line-2);
+  transition: background 0.15s;
+}
+.dt-table tbody tr:last-child { border-bottom: 0; }
+.dt-table tbody tr:hover { background: var(--dt-bg); }
+.dt-table tbody tr.is-selected { background: var(--dt-brand-50); }
+.dt-table tbody tr.is-selected:hover { background: #e8f3e9; }
+
+.dt-table td {
+  padding: 14px;
+  color: var(--dt-ink-soft);
+  vertical-align: middle;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+  white-space: normal;
+}
+.dt-td-check { width: 44px; padding: 0 0 0 16px !important; }
+
+/* ============ ENRICHED CELLS ============ */
+/* A value a validation or enrichment run wrote, rather than one the client
+   uploaded. Tinted rather than badged: on a grid read left to right the point
+   is to see at a glance which columns on this row are no longer the original,
+   and a per-cell badge is invisible until you look for it. The dot is there
+   so the mark is not carried by colour alone, and the whole cell takes a
+   tooltip naming the check, the value it replaced and its evidence. */
+.dt-table td.dt-td--enriched {
+  position: relative;
+  background: #fdecec;
+  box-shadow: inset 2px 0 0 #e9a6a6;
+  cursor: help;
+}
+.dt-table tbody tr:hover td.dt-td--enriched,
+.dt-table tbody tr.is-selected td.dt-td--enriched {
+  background: #fbdede;
+}
+/* Sits in the cell's own padding, out of the text's way: a name cell is an
+   avatar beside two stacked lines, and a dot in the flow would land under it
+   on a line of its own. */
+.dt-table td.dt-td--enriched::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d96a6a;
+}
+
+/* Expanded rows: the comments and corrections are in the cells, so they need
+   room to read and the scores have to sit at the top of the row rather than
+   floating in the middle of a paragraph. */
+.dt-table--details td {
+  max-width: 420px;
+  vertical-align: top;
+}
+.dt-table--details .dt-td-check { vertical-align: top; padding-top: 14px !important; }
+
+/* Density variants */
+.dt-table.dt-density-compact td { padding: 8px 14px; }
+.dt-table.dt-density-compact th  { padding: 10px 14px; }
+
+/* ============ CHECKBOX ============ */
+.dt-checkbox {
+  width: 16px; height: 16px;
+  accent-color: var(--dt-brand);
+  cursor: pointer;
+  margin: 0;
+}
+
+/* ============ NAME CELL ============ */
+.dt-name {
+  display: flex; align-items: center; gap: 10px;
+  min-width: 0;
+}
+.dt-avatar {
+  width: 32px; height: 32px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.dt-density-compact .dt-avatar { width: 26px; height: 26px; font-size: 10px; }
+.dt-name__text { min-width: 0; flex: 1; }
+.dt-name__primary {
+  font-size: 13.5px; font-weight: 600;
+  color: var(--dt-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dt-density-compact .dt-name__primary { font-size: 12.5px; }
+.dt-name__secondary {
+  font-size: 11.5px; color: var(--dt-ink-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin-top: 1px;
+}
+
+/* ============ CELL ELEMENTS ============ */
+.dt-link {
+  color: var(--dt-brand);
+  text-decoration: none;
+  font-weight: 500;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.dt-link:hover { text-decoration: underline; }
+.dt-link-icon { width: 11px; height: 11px; flex-shrink: 0; }
+
+.dt-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; font-weight: 500;
+  padding: 2px 8px; border-radius: 999px;
+  border: 1px solid;
+}
+.dt-pill-icon { width: 11px; height: 11px; }
+.dt-pill-yes {
+  color: var(--dt-brand-d);
+  background: var(--dt-brand-200);
+  border-color: var(--dt-brand-100);
+}
+.dt-pill-no {
+  color: var(--dt-ink-dim);
+  background: var(--dt-bg-2);
+  border-color: var(--dt-line);
+}
+
+/* ============ STATE CELLS ============ */
+.dt-state-cell { padding: 0 !important; max-width: none !important; }
+.dt-loading, .dt-empty {
+  padding: 48px 20px; text-align: center;
+}
+.dt-loading {
+  color: var(--dt-ink-faint);
+  font-size: 13.5px;
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+}
+.dt-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.dt-empty__icon {
+  width: 48px; height: 48px; border-radius: 50%;
+  background: var(--dt-bg-2);
+  color: var(--dt-ink-dim);
+  display: flex; align-items: center; justify-content: center;
+  margin-bottom: 4px;
+}
+.dt-empty__title { font-size: 14px; font-weight: 600; color: var(--dt-ink-soft); }
+.dt-empty__sub { font-size: 12.5px; color: var(--dt-ink-dim); }
+.dt-empty__clear {
+  background: 0; border: 0; font-family: inherit;
+  font-size: 12.5px; font-weight: 600; color: var(--dt-brand);
+  cursor: pointer; margin-top: 4px;
+}
+.dt-empty__clear:hover { text-decoration: underline; }
+
+.dt-spinner {
+  width: 16px; height: 16px;
+  border: 2px solid var(--dt-line);
+  border-top-color: var(--dt-brand);
+  border-radius: 50%;
+  animation: dt-spin 0.9s linear infinite;
+  display: inline-block;
+}
+@keyframes dt-spin { to { transform: rotate(360deg); } }
+
+/* ============ PAGINATION BOTTOM ============ */
+.dt-pagination-bottom {
+  border-top: 1px solid var(--dt-line);
+  padding: 12px 14px;
+  background: #fff;
+}
+
+/* ============ SELECTION BAR ============ */
+/*
+ * Takes the toolbar's place while rows are ticked, so the actions sit on the
+ * row the user is already looking at rather than in a strip of their own above
+ * the grid with the toolbar still underneath it.
+ */
+.dt-selbar {
+  display: flex; align-items: center; flex-wrap: wrap;
+  gap: 6px;
+  min-height: 54px;
+  margin-bottom: 12px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: #f1f8f2;
+  border: 1px solid #dceadd;
+  box-sizing: border-box;
+}
+.dt-selbar__count {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding-right: 4px;
+  font-size: 13.5px; font-weight: 600; color: var(--dt-ink);
+  white-space: nowrap;
+}
+.dt-selbar__num {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  background: var(--dt-brand); color: #fff;
+  font-size: 12px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.dt-selbar__clear {
+  background: none; border: 0; padding: 0 4px;
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  color: var(--dt-ink-soft);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.dt-selbar__clear:hover { color: var(--dt-brand); }
+.dt-selbar__sep {
+  width: 1px; height: 24px; margin: 0 6px;
+  background: #cfe0d1;
+}
+/* Pushes the destructive actions to the far end, away from the rest. */
+.dt-selbar__spacer { flex: 1 1 auto; min-width: 8px; }
+
+.dt-selbar__btn {
+  height: 38px; padding: 0 12px;
+  background: transparent; border: 0; border-radius: 8px;
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  color: var(--dt-ink-soft);
+  display: inline-flex; align-items: center; gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.dt-selbar__btn:hover { background: rgba(63, 159, 66, 0.10); color: var(--dt-ink); }
+.dt-selbar__btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dt-selbar__btn:disabled:hover { background: transparent; color: var(--dt-ink-soft); }
+.dt-selbar__btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+.dt-selbar__btn.is-danger { color: #c2321f; }
+.dt-selbar__btn.is-danger:hover { background: rgba(220, 38, 38, 0.10); color: #b91c1c; }
+
+/* The run buttons keep their own shape, so they read as the same control the
+   toolbar offers rather than becoming two more words in a row of words. */
+.dt-selbar .dt-btn-tertiary { background: #fff; }
+
+@media (max-width: 720px) {
+  .dt-selbar__spacer { display: none; }
+  .dt-selbar__btn { padding: 0 10px; }
+}
+
+/* ============ BULK BAR ============ */
+.dt-bulkbar {
+  position: fixed; left: 50%; bottom: 32px;
+  transform: translateX(-50%);
+  z-index: 60;
+  animation: dt-bulkbar-in 0.18s ease-out;
+}
+@keyframes dt-bulkbar-in {
+  from { opacity: 0; transform: translate(-50%, 12px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}
+.dt-bulkbar__inner {
+  background: var(--dt-ink);
+  color: #fff;
+  border-radius: 16px;
+  padding: 6px 6px;
+  display: flex; align-items: center; gap: 4px;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.2);
+}
+.dt-bulkbar__count {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 12px;
+  margin-right: 2px;
+  font-size: 13px; font-weight: 500;
+}
+.dt-bulkbar__num {
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  background: var(--dt-brand);
+  font-size: 11.5px; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.dt-bulkbar__sep { width: 1px; height: 22px; background: rgba(255,255,255,0.15); }
+.dt-bulkbar__btn, .dt-bulkbar__clear {
+  height: 34px; padding: 0 12px;
+  background: transparent; border: 0;
+  color: #fff;
+  font-family: inherit;
+  font-size: 13px; font-weight: 500;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: background 0.15s;
+}
+.dt-bulkbar__btn:hover { background: rgba(255,255,255,0.10); }
+.dt-bulkbar__btn.is-danger { color: #fda4af; }
+.dt-bulkbar__btn.is-danger:hover { background: rgba(239,68,68,0.18); }
+.dt-bulkbar__btn svg { width: 14px; height: 14px; }
+.dt-bulkbar__clear {
+  color: rgba(255,255,255,0.72);
+  font-size: 12.5px;
+}
+.dt-bulkbar__clear:hover { color: #fff; background: rgba(255,255,255,0.10); }
+
+/* ============ COLUMNS SIDE PANEL ============ */
+.dt-cols-panel { display: flex; flex-direction: column; gap: 12px; }
+.dt-cols-panel__search {
+  width: 100%; padding: 10px 12px;
+  border: 1px solid #d1d5db; border-radius: 8px;
+  background: #fff; color: #111827; font: inherit;
+}
+.dt-cols-panel__search:focus { outline: 2px solid #3f9f42; outline-offset: 1px; }
+.dt-cols-panel__empty { margin: 8px 0; color: #6b7280; font-size: 13px; }
+.dt-cols-panel__actions {
+  display: flex; align-items: center; gap: 8px;
+  padding-bottom: 4px;
+}
+.dt-link-btn {
+  background: 0; border: 0;
+  font-family: inherit;
+  font-size: 12px; font-weight: 600;
+  color: var(--dt-brand);
+  cursor: pointer; padding: 0;
+}
+.dt-link-btn:hover { text-decoration: underline; }
+.dt-link-btn--muted { color: var(--dt-ink-faint); font-weight: 500; }
+
+.dt-cols-panel__hint {
+  margin: 0;
+  font-size: 11.5px; line-height: 1.5;
+  color: var(--dt-ink-dim);
+}
+
+.dt-cols-panel__list {
+  display: flex; flex-direction: column; gap: 6px;
+}
+.dt-col-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--dt-line);
+  background: #fff;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+.dt-col-row:hover { background: var(--dt-bg); }
+
+/* Drag handle + drag feedback */
+.dt-col-row__grip {
+  display: flex; align-items: center;
+  color: var(--dt-ink-dim);
+  cursor: grab;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 4px;
+}
+.dt-col-row__grip:hover { color: var(--dt-ink-soft); background: var(--dt-line); }
+.dt-col-row__grip:active { cursor: grabbing; }
+.dt-col-row.is-dragging { opacity: 0.45; }
+.dt-col-row.is-drop-target {
+  border-color: var(--dt-brand);
+  box-shadow: inset 0 2px 0 -1px var(--dt-brand);
+}
+.dt-col-row.is-on {
+  background: var(--dt-brand-50);
+  border-color: var(--dt-brand-100);
+}
+.dt-col-row.is-on:hover { border-color: var(--dt-brand); }
+.dt-col-row__text { flex: 1; min-width: 0; }
+.dt-col-row__label {
+  font-size: 13.5px; font-weight: 500;
+  color: var(--dt-ink-soft);
+}
+.dt-col-row.is-on .dt-col-row__label { color: var(--dt-ink); }
+.dt-col-row__type {
+  font-size: 11px; color: var(--dt-ink-dim);
+  margin-top: 2px; text-transform: capitalize;
+}
+.dt-col-row__check { width: 14px; height: 14px; color: var(--dt-brand); flex-shrink: 0; }
+
+.dt-cols-footer {
+  display: flex; gap: 16px;
+  font-size: 12.5px; color: var(--dt-ink-faint);
+}
+.dt-cols-footer strong { color: var(--dt-ink-soft); font-weight: 600; }
+
+/* ============ RESPONSIVE ============ */
+@media (max-width: 1024px) {
+  .dt-toolbar { gap: 12px; }
+  .dt-toolbar__left { width: 100%; }
+  .dt-search { flex: 1; width: auto; }
+  .dt-toolbar__right { width: 100%; justify-content: flex-end; }
+  .dt-pagination-inline { order: 5; }
+}
+
+@media (max-width: 640px) {
+  .dt-detail-header {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px;
+  }
+  .dt-detail-header__info {
+    flex: 1 1 180px;
+    width: auto;
+  }
+  .dt-detail-header__top {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .dt-detail-title,
+  .dt-detail-desc {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .dt-detail-actions {
+    flex: 0 0 100%;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .dt-detail-actions--desktop { display: none; }
+  .dt-custom-header-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .dt-custom-header-content {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .dt-detail-actions--mobile {
+    display: flex;
+    flex: 0 0 auto;
+    width: auto;
+    margin: 0 0 12px;
+  }
+  .dt-custom-header-row:has(.fb-card) {
+    display: block;
+  }
+  .dt-custom-header-row:has(.fb-card) .dt-custom-header-content {
+    width: 100%;
+  }
+  .dt-custom-header-row:has(.fb-card) .dt-detail-actions--mobile {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 12px;
+  }
+  .dt-detail-actions .dt-btn-default {
+    position: static;
+    max-width: 100%;
+  }
+  .dt-toolbar__right {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .dt-density { display: none; }
+  .dt-table td { padding: 10px 12px; }
+  .dt-bulkbar { left: 12px; right: 12px; transform: none; bottom: 12px; }
+  .dt-bulkbar__inner { flex-wrap: wrap; }
+  .dt-bulkbar__btn { padding: 0 10px; font-size: 12.5px; }
 }

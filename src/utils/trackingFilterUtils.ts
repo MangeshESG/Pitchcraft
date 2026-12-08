@@ -1,5 +1,6 @@
 import API_BASE_URL from "../config";
 import type { FilterCondition, FilterConditionContext, FilterGroup } from "../components/common/filterTypes";
+import { matchesDayCondition } from "../components/common/relativeDateFilters";
 
 export const TRACKING_OPEN_FIELD = "tracking_open";
 export const TRACKING_CLICK_FIELD = "tracking_click";
@@ -123,7 +124,7 @@ const setLatestDate = (target: Map<string, string>, key: string, value: any) => 
 };
 
 const fetchCampaignEmailLogs = async (clientId: number, campaignId: number) => {
-  const url = new URL(`${API_BASE_URL}/api/Crm/getlogs`);
+  const url = new URL(`${API_BASE_URL}/api/Crm/getlogs`, window.location.origin);
   url.searchParams.set("clientId", String(clientId));
   url.searchParams.set("campaignId", String(campaignId));
 
@@ -136,7 +137,7 @@ const fetchCampaignEmailLogs = async (clientId: number, campaignId: number) => {
 };
 
 const fetchCampaignTrackingLogs = async (clientId: number, campaignId: number) => {
-  const url = new URL(`${API_BASE_URL}/api/Crm/gettrackinglogs`);
+  const url = new URL(`${API_BASE_URL}/api/Crm/gettrackinglogs`, window.location.origin);
   url.searchParams.set("clientId", String(clientId));
   url.searchParams.set("campaignId", String(campaignId));
 
@@ -361,6 +362,14 @@ export const evaluateTrackingCondition = (
   condition: FilterCondition,
   campaignIndexes: Map<number, CampaignEngagementIndex>
 ) => {
+  if (
+    condition.field === TRACKING_SEND_DATE_FIELD &&
+    condition.operator === "isEmpty"
+  ) {
+    // Missing campaign tracking does not mean the contact's send date is null.
+    return row.email_sent_at === null;
+  }
+
   const campaignId = getCampaignIdFromContext(condition.context);
   if (!campaignId) {
     return false;
@@ -391,10 +400,6 @@ export const evaluateTrackingCondition = (
       .filter((value) => !Number.isNaN(value.getTime()))
       .sort((left, right) => right.getTime() - left.getTime());
 
-    if (condition.operator === "isEmpty") {
-      return matchedDates.length === 0;
-    }
-
     if (condition.operator === "isNotEmpty") {
       return matchedDates.length > 0;
     }
@@ -404,6 +409,18 @@ export const evaluateTrackingCondition = (
     }
 
     const latestSentDate = matchedDates[0];
+
+    // The send date is a timestamp and the condition names a day - its own, or
+    // the one Today / Yesterday / Tomorrow stands for when the view is opened.
+    const dayResult = matchesDayCondition(
+      latestSentDate.toISOString(),
+      condition.operator,
+      condition.value
+    );
+    if (dayResult !== null) {
+      return dayResult;
+    }
+
     const targetDate = new Date(String(condition.value));
 
     if (Number.isNaN(targetDate.getTime())) {

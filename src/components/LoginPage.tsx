@@ -1,4 +1,4 @@
-import React, { CSSProperties, useEffect, useState } from "react";
+import React, { CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
@@ -15,10 +15,43 @@ import {
 import { useOtpTimer } from "../hooks/useOtpTimer";
 import { usePageTitle } from "../hooks/usePageTitle";
 import API_BASE_URL from "../config";
+import siteConfig from "../config/site";
 import "./LoginPage.css";
 import { RootState } from "../Redux/store";
+import pitchLogo from "../assets/images/pitch_logo.png";
+import LoginCaptcha from "./LoginCaptcha";
+import { takeSessionExpiredNotice } from "../utils/session";
 
 type ViewMode = "login" | "register" | "forgot" | "otp";
+
+/* ---------------- ICONS ---------------- */
+const UserIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+    <circle cx="12" cy="7" r="4" />
+  </svg>
+);
+
+const LockIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+    <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+  </svg>
+);
+
+const EyeIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const EyeOffIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+    <line x1="1" y1="1" x2="23" y2="23" />
+  </svg>
+);
 
 interface ViewProps {
   setView: React.Dispatch<React.SetStateAction<ViewMode>>;
@@ -48,6 +81,15 @@ const clearSelectedClientContext = () => {
   sessionStorage.removeItem("selectedClientId");
 };
 
+// Persist login flags to BOTH sessionStorage (per-tab) and localStorage.
+// localStorage is shared across tabs, so a Dashboard opened in a new tab can
+// still read the admin status / client id even though sessionStorage does not
+// reliably copy into a newly opened tab.
+const setSessionAndLocal = (key: string, value: string) => {
+  sessionStorage.setItem(key, value);
+  localStorage.setItem(key, value);
+};
+
 /* ---------------- LOGIN FORM ---------------- */
 const LoginForm: React.FC<ViewProps> = ({ setView }) => {
   const reduxUserId = useSelector((state: RootState) => state.auth.userId);
@@ -55,12 +97,28 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
   const dispatch = useDispatch();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  // Seeded with the reason the session ended, when an expired token is what
+  // sent the user back here, so the form explains itself instead of just
+  // appearing. Reading it also clears it, so it shows once.
+  const [error, setError] = useState(takeSessionExpiredNotice);
   const [isLoading, setIsLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   useEffect(() => {
     console.log("User ID from Redux:", reduxUserId);
   }, [reduxUserId]);
+
+  // Prefill remembered username
+  useEffect(() => {
+    const remembered = localStorage.getItem("rememberedUsername");
+    if (remembered) {
+      setUsername(remembered);
+      setRememberMe(true);
+    }
+  }, []);
 
   const getUserIdFromToken = (token: string) => {
     try {
@@ -100,6 +158,10 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
 
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!captchaToken) {
+      setError("Please complete the I’m not a robot check.");
+      return;
+    }
     setError("");
     setIsLoading(true);
 
@@ -108,7 +170,7 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
       console.log("All cookies:", document.cookie);
       console.log("Trusted device cookie:", trustedDeviceNumber);
 
-      const body: any = { username, password };
+      const body: any = { username, password, captchaToken };
 
       if (
         trustedDeviceNumber &&
@@ -137,6 +199,11 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
 
       if (response.ok && data.token) {
         localStorage.setItem("token", data.token);   // ✅ ADD THIS LINE
+        if (rememberMe) {
+          localStorage.setItem("rememberedUsername", username);
+        } else {
+          localStorage.removeItem("rememberedUsername");
+        }
         dispatch(setToken(data.token));
         clearSelectedClientContext();
 
@@ -152,9 +219,9 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
         if (userRole) dispatch(saveUserRole(userRole));
         if (data.email) dispatch(saveEmail(data.email));
 
-        sessionStorage.setItem("clientId", data.clientId || data.clientID || userId?.toString() || "");
-        sessionStorage.setItem("isAdmin", data.isAdmin || "false");
-        sessionStorage.setItem("isDemoAccount", data.isDemoAccount || "false");
+        setSessionAndLocal("clientId", data.clientId || data.clientID || userId?.toString() || "");
+        setSessionAndLocal("isAdmin", data.isAdmin || "false");
+        setSessionAndLocal("isDemoAccount", data.isDemoAccount || "false");
 
         // Fix: Ensure firstName from token is dispatched
         if (firstName) dispatch(saveFirstName(firstName));
@@ -208,6 +275,8 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
       setError("Server error. Please try again later.");
     } finally {
       setIsLoading(false);
+      setCaptchaToken(null);
+      setCaptchaResetKey((current) => current + 1);
     }
   };
 
@@ -227,26 +296,61 @@ useEffect(() => {
 
 
   return (
-    <div>
-      <h2>Login to PitchKraft</h2>
+    <div className="login-view">
+      <div className="login-logo">
+        <img src={pitchLogo} alt="PitchKraft" />
+      </div>
       <form onSubmit={handleLogin}>
-        <label>User name</label>
-        <input
-          type="text"
-          placeholder="Username"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          required
-        />
-        <label>Password</label>
-        <input
-          type="password"
-          placeholder="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
-        <button type="submit" className="login-button" disabled={isLoading}>
+        <div className="input-group">
+          <span className="input-icon">
+            <UserIcon />
+          </span>
+          <input
+            type="text"
+            placeholder="Enter your email"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            required
+          />
+        </div>
+
+        <div className="input-group">
+          <span className="input-icon">
+            <LockIcon />
+          </span>
+          <input
+            type={showPassword ? "text" : "password"}
+            placeholder="Enter your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+          <span
+            className="password-eye"
+            onClick={() => setShowPassword((prev) => !prev)}
+            role="button"
+            aria-label={showPassword ? "Hide password" : "Show password"}
+          >
+            {showPassword ? <EyeOffIcon /> : <EyeIcon />}
+          </span>
+        </div>
+
+        <div className="login-options">
+          <label className="remember-me">
+            <input
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+            />
+            <span>Remember me</span>
+          </label>
+          <a className="forgot-link" onClick={() => setView("forgot")}>
+            Forgot password?
+          </a>
+        </div>
+
+        <LoginCaptcha onChange={setCaptchaToken} resetKey={captchaResetKey} />
+        <button type="submit" className="login-button" disabled={isLoading || !captchaToken}>
           {isLoading ? (
             <>
               <div className="spinner"></div>
@@ -258,8 +362,8 @@ useEffect(() => {
         </button>
       </form>
       {error && <div className="error-message">{error}</div>}
-      <div className="register-link">
-        <a onClick={() => setView("forgot")}>Forgot password?</a> |{" "}
+      <div className="register-link create-account-link">
+        Don&apos;t have an account?{" "}
         <a onClick={() => setView("register")}>Create account</a>
       </div>
     </div>
@@ -285,6 +389,8 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [marketingConsent, setMarketingConsent] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaResetKey, setCaptchaResetKey] = useState(0);
 
   const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
   e.preventDefault();
@@ -301,6 +407,11 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
     return;
   }
 
+  if (!captchaToken) {
+    setError("Please complete the I’m not a robot check and try again.");
+    return;
+  }
+
   setIsLoading(true);
   try {
     const response = await fetch(`${API_BASE_URL}/api/login/register`, {
@@ -309,6 +420,7 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
       body: JSON.stringify({
         ...form,
         marketingConsent, // optional but recommended to send
+        captchaToken,
       }),
     });
 
@@ -340,6 +452,8 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
     setError("Server error: " + (err as Error).message);
   } finally {
     setIsLoading(false);
+    setCaptchaToken(null);
+    setCaptchaResetKey((current) => current + 1);
   }
 };
 
@@ -468,7 +582,8 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
             </span>
           </label>
         </div>
-        <button type="submit" className="register-button" disabled={isLoading}>
+        <LoginCaptcha onChange={setCaptchaToken} resetKey={captchaResetKey} />
+        <button type="submit" className="register-button" disabled={isLoading || !captchaToken}>
           {isLoading ? (
             <>
               <div className="spinner"></div>
@@ -565,11 +680,22 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
   const [trustThisDevice, setTrustThisDevice] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
-  const { timeLeft, isExpired, startTimer, formatTime } = useOtpTimer();
+  const [resendCaptchaToken, setResendCaptchaToken] = useState<string | null>(null);
+  const [resendCaptchaResetKey, setResendCaptchaResetKey] = useState(0);
+  const [resendCooldown, setResendCooldown] = useState(30);
+  const { isExpired, startTimer, formatTime } = useOtpTimer();
 
   React.useEffect(() => {
     startTimer();
   }, []);
+
+  React.useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((current) => Math.max(0, current - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   const registerEmail = localStorage.getItem("registerEmail");
   const registerUsername = localStorage.getItem("registerUsername");
@@ -656,9 +782,9 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
           if (userRole) dispatch(saveUserRole(userRole));
           if (registerEmail) dispatch(saveEmail(registerEmail));
 
-          sessionStorage.setItem("clientId", userId?.toString() || "");
-          sessionStorage.setItem("isAdmin", data.isAdmin?.toString() || "false");
-          sessionStorage.setItem("isDemoAccount", "false");
+          setSessionAndLocal("clientId", userId?.toString() || "");
+          setSessionAndLocal("isAdmin", data.isAdmin?.toString() || "false");
+          setSessionAndLocal("isDemoAccount", "false");
 
           if (firstName) dispatch(saveFirstName(firstName));
           if (data.lastName) dispatch(saveLastName(data.lastName));
@@ -759,9 +885,9 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
           if (userRole) dispatch(saveUserRole(userRole));
           if (data.email) dispatch(saveEmail(data.email));
 
-          sessionStorage.setItem("clientId", data.clientId || data.clientID || userId?.toString() || "");
-          sessionStorage.setItem("isAdmin", data.isAdmin || "false");
-          sessionStorage.setItem("isDemoAccount", data.isDemoAccount || "false");
+          setSessionAndLocal("clientId", data.clientId || data.clientID || userId?.toString() || "");
+          setSessionAndLocal("isAdmin", data.isAdmin || "false");
+          setSessionAndLocal("isDemoAccount", data.isDemoAccount || "false");
 
           if (firstName) dispatch(saveFirstName(firstName));
           if (data.firstName) dispatch(saveFirstName(data.firstName));
@@ -819,6 +945,11 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
   };
 
   const handleResendOtp = async () => {
+    if (isResending || resendCooldown > 0) return;
+    if ((loginUser || registerEmail) && !resendCaptchaToken) {
+      setError("Please complete the I’m not a robot check to resend the code.");
+      return;
+    }
     setIsResending(true);
     setError("");
     setMsg("");
@@ -827,7 +958,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
       // Login OTP resend
       if (loginUser && loginPassword) {
         const trustedDeviceNumber = getCookie("trustedDeviceNumber");
-        const body: any = { username: loginUser, password: loginPassword };
+        const body: any = { username: loginUser, password: loginPassword, captchaToken: resendCaptchaToken };
 
         if (
           trustedDeviceNumber &&
@@ -854,6 +985,8 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
         if (response.ok && (data.success || data.message?.toLowerCase().includes("otp"))) {
           setMsg("OTP resent successfully!");
           startTimer();
+          setResendCooldown(30);
+          setOtp("");
           setTimeout(() => setMsg(""), 3000);
         } else {
           setError("Failed to resend OTP. Please try again.");
@@ -872,13 +1005,16 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
             password: registerPassword,
             companyName: localStorage.getItem("registerCompanyName") || "",
             jobTitle: localStorage.getItem("registerJobTitle") || "",
-            marketingConsent: true
+            marketingConsent: true,
+            captchaToken: resendCaptchaToken
           }),
         });
 
         if (response.ok) {
           setMsg("OTP resent successfully!");
           startTimer();
+          setResendCooldown(30);
+          setOtp("");
           setTimeout(() => setMsg(""), 3000);
         } else {
           setError("Failed to resend OTP. Please try again.");
@@ -894,6 +1030,8 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
         if (response.ok) {
           setMsg("OTP resent successfully!");
           startTimer();
+          setResendCooldown(30);
+          setOtp("");
           setTimeout(() => setMsg(""), 3000);
         } else {
           setError("Failed to resend OTP. Please try again.");
@@ -903,6 +1041,10 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
       console.error("Resend OTP error:", err);
       setError("Error resending OTP. Please try again.");
     } finally {
+      if (loginUser || registerEmail) {
+        setResendCaptchaToken(null);
+        setResendCaptchaResetKey((current) => current + 1);
+      }
       setIsResending(false);
     }
   };
@@ -967,27 +1109,44 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
         )}
 
         <button 
-          type={isExpired ? "button" : "submit"} 
+          type="submit"
           className="login-button" 
-          disabled={isLoading || isResending}
-          onClick={isExpired ? handleResendOtp : undefined}
+          disabled={isLoading || isResending || isExpired}
         >
           {isLoading ? (
             <>
               <div className="spinner"></div>
               Verifying...
             </>
-          ) : isResending ? (
-            <>
-              <div className="spinner"></div>
-              Resending...
-            </>
-          ) : isExpired ? (
-            "Resend OTP"
           ) : (
             "Verify OTP"
           )}
         </button>
+
+        {(loginUser || registerEmail) && <LoginCaptcha onChange={setResendCaptchaToken} resetKey={resendCaptchaResetKey} />}
+        <div style={{ marginTop: 12, textAlign: "center", fontSize: 14 }}>
+          <span style={{ color: "#666" }}>Didn't receive the code? </span>
+          <button
+            type="button"
+            onClick={handleResendOtp}
+            disabled={isResending || resendCooldown > 0 || Boolean((loginUser || registerEmail) && !resendCaptchaToken)}
+            style={{
+              padding: 0,
+              border: "none",
+              background: "transparent",
+              color: isResending || resendCooldown > 0 ? "#8a8a8a" : "#3f9f42",
+              fontWeight: 600,
+              cursor: isResending || resendCooldown > 0 ? "not-allowed" : "pointer",
+              textDecoration: resendCooldown === 0 && !isResending ? "underline" : "none",
+            }}
+          >
+            {isResending
+              ? "Resending..."
+              : resendCooldown > 0
+                ? `Resend code in ${resendCooldown}s`
+                : "Resend code"}
+          </button>
+        </div>
       </form>
       
       <div style={{ 
@@ -1047,18 +1206,65 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
 };
 
 /* ---------------- MAIN LOGIN PAGE COMPONENT ---------------- */
+/* The promo slider is a cross-origin iframe whose document is locked to its
+   native ratio, so it cannot be reshaped by sizing the frame. The frame is
+   laid out at that native size and stretched onto the panel with a
+   non-uniform scale; the two factors have to be measured here because CSS
+   cannot divide one length by another to produce a unitless scale. The page
+   itself differs per host, so its url and native size come from siteConfig. */
+const { url: PROMO_URL, width: PROMO_WIDTH, height: PROMO_HEIGHT } = siteConfig.promo;
+
 const LoginPage: React.FC = () => {
   const [view, setView] = useState<ViewMode>("login");
-  
+  const promoRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const panel = promoRef.current;
+    if (!panel) return;
+
+    const fit = () => {
+      const { clientWidth, clientHeight } = panel;
+      if (!clientWidth || !clientHeight) return;
+      panel.style.setProperty("--promo-w", `${PROMO_WIDTH}px`);
+      panel.style.setProperty("--promo-h", `${PROMO_HEIGHT}px`);
+      panel.style.setProperty("--promo-scale-x", String(clientWidth / PROMO_WIDTH));
+      panel.style.setProperty("--promo-scale-y", String(clientHeight / PROMO_HEIGHT));
+    };
+
+    fit();
+
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", fit);
+      return () => window.removeEventListener("resize", fit);
+    }
+
+    const observer = new ResizeObserver(fit);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, []);
+
   usePageTitle(view === "login" ? "Login" : view === "register" ? "Register" : view === "forgot" ? "Forgot Password" : "OTP Verification");
 
   return (
-    <div className="page login-container">
-      <div className={`login-boxx ${view === 'register' ? 'register-offset' : ''}`}>
-        {view === "login" && <LoginForm setView={setView} />}
-        {view === "register" && <RegisterForm setView={setView} />}
-        {view === "forgot" && <ForgotPasswordForm setView={setView} />}
-        {view === "otp" && <OtpVerification setView={setView} />}
+    <div className="page login-container login-fullbleed">
+      <div className="login-split">
+        <div className="login-split-form">
+          <div className={`login-boxx ${view === 'register' ? 'register-offset' : ''}`}>
+            {view === "login" && <LoginForm setView={setView} />}
+            {view === "register" && <RegisterForm setView={setView} />}
+            {view === "forgot" && <ForgotPasswordForm setView={setView} />}
+            {view === "otp" && <OtpVerification setView={setView} />}
+          </div>
+        </div>
+
+        <div className="login-split-promo" ref={promoRef} aria-hidden="true">
+          <iframe
+            src={PROMO_URL}
+            title="PitchKraft slider"
+            scrolling="no"
+            className="login-promo-frame"
+          />
+        </div>
       </div>
     </div>
   );

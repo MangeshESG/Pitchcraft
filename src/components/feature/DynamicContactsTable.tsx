@@ -1,24 +1,22 @@
+import * as userDates from "../common/dateTimePreferences";
 import { useRef, useCallback, useState, useEffect, useMemo } from "react";
 import React from "react";
+import { createPortal } from "react-dom";
 import PaginationControls from "./PaginationControls";
 import CommonSidePanel from "../common/CommonSidePanel";
+import ValidateContactsButton, { ValidationRunProgress } from "./validation/ValidateContactsButton";
+import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCells";
+import EnrichedValueCell from "./validation/EnrichedValueCell";
+import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
+import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
+import type { ColumnPreference } from "../../api/columnPreferences";
 import "./DynamicContactsTable.css";
-import { useDispatch, useSelector } from "react-redux";
-import { RootState } from "../../Redux/store";
-import { closePanel, openPanel } from "../../slices/panelSlice";
+import API_BASE_URL from "../../config";
+import { useAppData } from "../../contexts/AppDataContext";
+import { Link } from "lucide-react";
+import { CustomAttributeDefinition, getAttributeHyperlink, getHyperlinkAttributeKeys, normalizeAttributeKey } from "../../utils/customAttributeLinks";
 
-interface DataFile {
-  id: number;
-  client_id: number;
-  name: string;
-  data_file_name: string;
-  description: string;
-  created_at: string;
-  updated_at: string | null;
-  contactCount: number;
-}
-
-// Enhanced column configuration with type information
+// ---------- Types ----------
 interface ColumnConfig {
   key: string;
   label: string;
@@ -31,7 +29,25 @@ interface ColumnConfig {
 }
 
 type PageSize = number | "All";
+
+export interface BulkAction {
+  key: string;
+  label: string;
+  icon?: React.ReactNode;
+  /** Destructive actions sit apart, at the far end of the bar. */
+  danger?: boolean;
+  /** Greys the action out — "Deleting…" while the last click is still running. */
+  disabled?: boolean;
+  /** Hover text, when the label alone does not say enough. */
+  title?: string;
+  onClick: (selectedIds: string[]) => void;
+}
+
 interface DynamicContactsTableProps {
+  onSortChange?: (sort: { key: string; direction: "asc" | "desc" }) => void;
+  serverSort?: { key: string | null; direction: "asc" | "desc" };
+  customAttributeClientId?: string | number | null;
+  customAttributeDefinitions?: CustomAttributeDefinition[];
   data: any[];
   isLoading: boolean;
   search: string;
@@ -39,92 +55,284 @@ interface DynamicContactsTableProps {
   showCheckboxes?: boolean;
   paginated?: boolean;
   currentPage?: number;
- pageSize?: number | "All";
+  pageSize?: number | "All";
+  serverSidePagination?: boolean;
   onPageChange: (pg: number) => void;
   selectedItems?: Set<string>;
   onSelectItem?: (id: string) => void;
   totalItems?: number;
 
-  // Dynamic configuration
   autoGenerateColumns?: boolean;
+  /**
+   * Offers the "Show details" switch beside the Columns button.
+   *
+   * Only the grids whose cells have something to expand turn it on — on a grid
+   * of plain fields the switch would be a control that changes nothing.
+   */
+  showDetailToggle?: boolean;
+  validationAction?: {
+    onClick: () => void;
+    selectedCount: number;
+    /** The run in flight, so the button can stand in as its progress bar. */
+    progress?: ValidationRunProgress | null;
+  };
+  /**
+   * The Enrich action, which opens the second run panel — email discovery and
+   * Customisable Data Enhancement. Same shape as `validationAction` because it
+   * is the same button with a different word; a grid that offers one usually
+   * offers both, but they are separate props so a grid can offer only one.
+   */
+  enrichAction?: {
+    onClick: () => void;
+    selectedCount: number;
+    progress?: ValidationRunProgress | null;
+  };
   customColumns?: ColumnConfig[];
   excludeFields?: string[];
   includeFields?: string[];
-  customFormatters?: {
-    [key: string]: (value: any, item: any) => React.ReactNode | string;
-  };
+  customFormatters?: { [key: string]: (value: any, item: any) => React.ReactNode | string };
+  /**
+   * Keys whose cell is a bare icon — a globe for the website, the LinkedIn
+   * mark for a profile. Their headers shrink to the initials of the column
+   * name ("LinkedIn URL" becomes "LU") with the full name on hover, so a
+   * column one icon wide stops reserving the width of its own title.
+   *
+   * Hyperlink custom attributes are included automatically; this is for the
+   * fixed columns a grid formats itself.
+   */
+  iconColumns?: string[];
+  /**
+   * Keys that are icon columns only while "Show details" is off — the
+   * validation scores, whose cells are a bare number and an info dot until the
+   * switch expands them into readable text.
+   */
+  compactIconColumns?: string[];
+  /**
+   * A picture to head an icon column with once it has been shortened, keyed by
+   * column key.
+   *
+   * Initials are only readable when the words behind them are already known:
+   * "W" for Website is obvious, "TAM" for Target Audience Match is not. A
+   * column with an icon here shows that icon in place of its initials, and the
+   * written-out name stays on hover either way.
+   */
+  /**
+   * A glyph to set before a heading's text, by column key. The heading still
+   * reads as its own name — the glyph is a way of finding the column again,
+   * not a replacement for the word. A string is taken as an image URL.
+   */
+  headerIcons?: Record<string, React.ReactNode>;
   searchFields?: string[];
   primaryKey?: string;
 
-  // UI customization
   viewMode?: "table" | "detail";
   detailTitle?: string;
   detailDescription?: string;
   onBack?: () => void;
+  backLabel?: string;
   onAddItem?: () => void;
+  onRefresh?: () => void | Promise<void>;
+  /**
+   * Anything the surface wants in the detail header between Refresh and Add
+   * contact — the filter builder's trigger, today. It is a slot rather than a
+   * prop per button because what belongs there is the surface's business, not
+   * the grid's.
+   */
+  headerActions?: React.ReactNode;
+  isRefreshing?: boolean;
   hideSearch?: boolean;
   customHeader?: React.ReactNode;
+  /** Fires with the full column list in display order — position is the sequence. */
   onColumnsChange?: (columns: ColumnConfig[]) => void;
+  revealColumn?: { key: string; requestId: number } | null;
+  onRevealHandled?: () => void;
   columnNameMap?: Record<string, string>;
-  
-  // Column persistence
-  persistedColumnSelection?: string[];
-   onPageSizeChange?: (size: number) => void;
-  
-  // Tab tracking
+
+  /**
+   * Client-level saved layout (visibility + order). Columns it doesn't mention
+   * keep their default visibility and are appended after the saved ones.
+   */
+  persistedColumnLayout?: ColumnPreference[];
+  /** Clears the saved layout. When omitted, "Reset to default" only resets locally. */
+  onResetColumns?: () => void;
+  /**
+   * Columns shown when the client has no saved layout, and what "Reset to
+   * default" restores. Anything outside the list starts hidden. Falls back to a
+   * name/email/company heuristic when not supplied.
+   */
+  defaultVisibleColumns?: string[];
+  onPageSizeChange?: (size: PageSize) => void;
+
   currentTab?: string;
+
+  /**
+   * What can be done with the rows that are ticked.
+   *
+   * These render in the toolbar row itself, which the selection takes over
+   * while anything is ticked — the search, the Columns button and the
+   * pagination are all for choosing rows, and once rows have been chosen they
+   * are in the way of the thing the user is now doing. Grids that pass no
+   * actions keep their toolbar and get the floating bar at the foot instead.
+   */
+  bulkActions?: BulkAction[];
+  /** Called when the selection bar's "Clear" button is pressed */
+  onClearSelection?: () => void;
+
+  /**
+   * When provided, the table can open a row's profile. An extra icon column is
+   * shown only when the "full_name" column is hidden, so there is always a way
+   * to reach the contact profile even if the name column isn't visible.
+   */
+  onOpenProfile?: (row: any) => void;
+  /** Optional fixed first data column, rendered immediately after checkboxes. */
+  leadingColumn?: {
+    header: string;
+    width?: string;
+    render: (row: any) => React.ReactNode;
+  };
 }
+
 type SortDirection = "asc" | "desc";
+interface SortConfig { key: string | null; direction: SortDirection; }
 
-interface SortConfig {
-  key: string | null;
-  direction: SortDirection;
-}
-
+// ---------- Helpers ----------
 const flattenObject = (obj: any) => {
   const flattened: any = { ...obj };
-
   Object.keys(obj).forEach((key) => {
     const value = obj[key];
-
-    if (
-      value &&
-      typeof value === "object" &&
-      !Array.isArray(value)
-    ) {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
       Object.entries(value).forEach(([nestedKey, nestedValue]) => {
         flattened[nestedKey] =
-          nestedValue &&
-          typeof nestedValue === "object" &&
-          !Array.isArray(nestedValue)
+          nestedValue && typeof nestedValue === "object" && !Array.isArray(nestedValue)
             ? JSON.stringify(nestedValue)
             : nestedValue;
       });
       delete flattened[key];
     }
   });
-
   return flattened;
 };
 
-const getSafeRenderableValue = (value: any) => {
-  if (value === null || value === undefined || value === "") {
-    return "-";
-  }
+// Date columns out of an uploaded file are stored as the ISO day the importer
+// normalised them to. Only that exact shape is reformatted, so a reference like
+// "2024-0012" or a note that merely contains a date is left as it is.
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2}):(\d{2}))?$/;
 
-  if (typeof value === "object") {
-    if (Array.isArray(value)) {
-      return value.length > 0 ? value.join(", ") : "-";
-    }
-
-    const keys = Object.keys(value);
-    return keys.length > 0 ? JSON.stringify(value) : "-";
-  }
-
-  return value;
+const formatStoredDate = (value: string): string | null => {
+  const m = ISO_DAY.exec(value);
+  if (!m) return null;
+  const day = userDates.formatUserDateNumbers(Number(m[1]), Number(m[2]), Number(m[3]));
+  if (!m[4]) return day;
+  return `${day}, ${userDates.formatUserClock(Number(m[4]), Number(m[5]))}`;
 };
 
+/**
+ * How much of a cell's text is shown before the rest moves into its tooltip.
+ * Long free text — notes, addresses, a pasted comment — otherwise sets the
+ * width of its whole column and pushes everything else off screen.
+ */
+const MAX_CELL_CHARS = 50;
+
+const clampText = (text: string): React.ReactNode => {
+  if (text.length <= MAX_CELL_CHARS) return text;
+  return <span title={text}>{text.slice(0, MAX_CELL_CHARS).trimEnd()}…</span>;
+};
+
+/**
+ * Clamps whatever a formatter returned. Plain text is clamped outright; an
+ * element — a link, a styled name — is clamped through its own text, keeping
+ * the element's behaviour and any tooltip it set for itself.
+ *
+ * Only the element's immediate text is reached. A formatter that builds a
+ * nested tree is left alone rather than rebuilt blind.
+ */
+const clampNode = (node: React.ReactNode): React.ReactNode => {
+  if (typeof node === "string") return clampText(node);
+  if (!React.isValidElement(node)) return node;
+
+  const text = (node.props as { children?: React.ReactNode }).children;
+  if (typeof text !== "string" || text.length <= MAX_CELL_CHARS) return node;
+
+  const hasOwnTooltip = Boolean((node.props as { title?: string }).title);
+  return React.cloneElement(
+    node,
+    hasOwnTooltip ? {} : ({ title: text } as any),
+    text.slice(0, MAX_CELL_CHARS).trimEnd() + "…",
+  );
+};
+
+const getSafeRenderableValue = (value: any): string => {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "object") {
+    if (Array.isArray(value)) return value.length > 0 ? value.join(", ") : "—";
+    const keys = Object.keys(value);
+    return keys.length > 0 ? JSON.stringify(value) : "—";
+  }
+  return typeof value === "string" ? formatStoredDate(value) ?? value : String(value);
+};
+
+// Avatar initials & palette
+const AVATAR_PALETTE: [string, string][] = [
+  ["#e8f3e9", "#2d7a30"], ["#e6efff", "#1d4ed8"], ["#fff3da", "#b45309"],
+  ["#fce7f3", "#be185d"], ["#f3e8ff", "#6d28d9"], ["#fee2e2", "#b91c1c"],
+  ["#ecfeff", "#0e7490"], ["#f0fdf4", "#15803d"],
+];
+const initialsFor = (row: any): string => {
+  const f = (row.first_name || row.firstName || "").trim();
+  const l = (row.last_name  || row.lastName  || "").trim();
+  if (f || l) return ((f[0] || "") + (l[0] || "")).toUpperCase() || "?";
+  const full = (row.full_name || row.fullName || row.email || "").trim();
+  return full.slice(0, 2).toUpperCase() || "?";
+};
+/**
+ * "Website" -> "W", "LinkedIn URL" -> "LU". Only for icon columns, where the
+ * written-out heading is the widest thing in the column by far.
+ */
+const abbreviateLabel = (label: string): string => {
+  const initials = label
+    .split(/[\s/_-]+/)
+    .filter(Boolean)
+    .map((word) => word[0])
+    .join("")
+    .toUpperCase();
+  return initials || label;
+};
+
+const paletteFor = (id: any): [string, string] => {
+  const n = Number(id) || 0;
+  return AVATAR_PALETTE[Math.abs(n) % AVATAR_PALETTE.length];
+};
+
+const GridRefreshButton: React.FC<{
+  onClick: () => void | Promise<void>;
+  loading: boolean;
+}> = ({ onClick, loading }) => (
+  <button
+    type="button"
+    onClick={() => void onClick()}
+    disabled={loading}
+    className="h-9 w-9 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+    title="Refresh grid"
+    aria-label="Refresh grid"
+  >
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="#3f9f42"
+      className={loading ? "animate-spin" : ""}
+    >
+      <path d="M8 1.5A6.5 6.5 0 001.5 8a.75.75 0 01-1.5 0A8 8 0 0113.5 2.19V1.25a.75.75 0 011.5 0v3a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h1.44A6.479 6.479 0 008 1.5zm7.25 5.75a.75.75 0 01.75.75A8 8 0 012.5 13.81v.94a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75h3a.75.75 0 010 1.5H3.31A6.5 6.5 0 0014.5 8a.75.75 0 01.75-.75z" />
+    </svg>
+  </button>
+);
+
+// ---------- Component ----------
 const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
+  onSortChange,
+  serverSort,
+  customAttributeClientId,
+  customAttributeDefinitions,
   data,
   isLoading,
   search,
@@ -132,998 +340,1377 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   showCheckboxes = false,
   paginated = false,
   currentPage = 1,
-  //pageSize = 20,
+  pageSize: pageSizeProp = 10,
+  serverSidePagination = false,
   onPageChange,
   onPageSizeChange,
   selectedItems,
   onSelectItem,
   totalItems,
-
-  // Dynamic props
   autoGenerateColumns = true,
+  showDetailToggle = false,
+  validationAction,
+  enrichAction,
   customColumns,
   excludeFields = [],
   includeFields = [],
   customFormatters = {},
+  iconColumns,
+  compactIconColumns,
+  headerIcons,
   searchFields = [],
   primaryKey = "id",
-
-  // UI props
   viewMode = "table",
   detailTitle,
   detailDescription,
   onBack,
+  backLabel = "Back",
   onAddItem,
+  onRefresh,
+  headerActions,
+  isRefreshing = false,
   hideSearch = false,
   customHeader,
   onColumnsChange,
+  revealColumn,
+  onRevealHandled,
   columnNameMap,
-  
-  // Persistence props
-  persistedColumnSelection = [],
+  persistedColumnLayout = [],
+  onResetColumns,
+  defaultVisibleColumns,
   currentTab,
+  bulkActions,
+  onClearSelection,
+  onOpenProfile,
+  leadingColumn,
 }) => {
-  const dispatch = useDispatch();
-  const activePanel = useSelector(
-  (state: RootState) => state.panel.activePanel
+  const [loadedAttributes, setLoadedAttributes] = useState<CustomAttributeDefinition[]>([]);
+  const { refreshTrigger } = useAppData();
+  useEffect(() => {
+    setLoadedAttributes([]);
+    if (customAttributeDefinitions || !customAttributeClientId) return;
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/api/crm/custom-fields?clientId=${encodeURIComponent(customAttributeClientId)}`, {
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error("Could not load custom attribute types");
+        return response.json();
+      })
+      .then((fields) => {
+        if (!controller.signal.aborted) setLoadedAttributes(Array.isArray(fields) ? fields : []);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) console.error(error);
+      });
+    return () => controller.abort();
+  }, [customAttributeClientId, customAttributeDefinitions, refreshTrigger]);
+  const hyperlinkAttributeKeys = useMemo(
+    () => getHyperlinkAttributeKeys(customAttributeDefinitions || loadedAttributes),
+    [customAttributeDefinitions, loadedAttributes],
   );
-  const showSettingSidebarpanel =
-    activePanel === "setting-sidebar-panel";
-  const [columns, setColumns] = useState<ColumnConfig[]>([]);
+  const [columns, setColumns]           = useState<ColumnConfig[]>([]);
   const [showColumnPanel, setShowColumnPanel] = useState(false);
-  const [pageSize, setPageSize] = useState<PageSize>(10);
-  const isInitializedRef = useRef(false); // ADD THIS LINE
-  //const [currentPage, setCurrentPage] = useState(1);
+  const [columnSearch, setColumnSearch] = useState("");
+  /**
+   * Which cells write their detail into the column instead of leaving it on
+   * hover. Off by default, and reset per tab like the column panel.
+   */
+  const [detailMode, setDetailMode] = useState<GridDetailMode>("off");
+  const showDetails = detailMode !== "off";
 
-  // Auto-generate columns from data
-  const generateColumnsFromData = useCallback(
-    (dataArray: any[]): ColumnConfig[] => {
-      if (!dataArray || dataArray.length === 0) return [];
+  /**
+   * Every column whose heading may be shortened to initials. A hyperlink
+   * attribute is always drawn as a link icon, so it joins whatever the grid
+   * declared; the compact set drops out as soon as details are switched on and
+   * those cells start carrying text.
+   */
+  const iconColumnsKey = (iconColumns || []).join("|");
+  const compactIconColumnsKey = (compactIconColumns || []).join("|");
+  const iconColumnKeys = useMemo(() => {
+    const keys = new Set<string>(hyperlinkAttributeKeys);
+    const add = (list: string) =>
+      list.split("|").filter(Boolean).forEach((key) => keys.add(normalizeAttributeKey(key)));
+    add(iconColumnsKey);
+    if (!showDetails) add(compactIconColumnsKey);
+    return keys;
+  }, [hyperlinkAttributeKeys, iconColumnsKey, compactIconColumnsKey, showDetails]);
+  const [pageSize, setPageSize]         = useState<PageSize>(pageSizeProp);
+  const [localSortConfig, setSortConfig]     = useState<SortConfig>({ key: null, direction: "asc" });
+  const isInitializedRef                = useRef(false);
+  /** Column order before any saved layout is applied — restored by "Reset to default". */
+  const naturalOrderRef                 = useRef<string[]>([]);
 
-      const sampleItem = dataArray[0];
-      const generatedColumns: ColumnConfig[] = [];
+  // Column reordering (drag & drop in the Columns panel)
+  const [dragKey, setDragKey]           = useState<string | null>(null);
+  const [dragOverKey, setDragOverKey]   = useState<string | null>(null);
 
-      // Add checkbox column if needed
-      if (showCheckboxes) {
-        generatedColumns.push({
-          key: "checkbox",
-          label: "",
-          visible: true,
-          width: "40px",
-          type: "custom",
-          searchable: false,
-          sortable: false,
-        });
-      }
+  // ---------- Column generation ----------
+  const generateColumnsFromData = useCallback((dataArray: any[]): ColumnConfig[] => {
+    const generated: ColumnConfig[] = [];
 
-      // Get all unique keys from all items (in case some items have different fields)
-      const allKeys = new Set<string>();
-      dataArray.slice(0, 10).forEach((item) => {
-        // Check first 10 items for performance
-        Object.keys(item).forEach((key) => allKeys.add(key));
+    if (showCheckboxes) {
+      generated.push({ key: "checkbox", label: "", visible: true, width: "44px", type: "custom", searchable: false, sortable: false });
+    }
+
+    // Schema, saved layout, and every loaded row contribute columns. A field
+    // stays available in the picker even when this page has no value for it.
+    const allKeys = new Set<string>();
+    defaultVisibleColumns?.forEach((key) => allKeys.add(key));
+    Object.keys(columnNameMap || {}).forEach((key) => allKeys.add(key));
+    (customAttributeDefinitions || loadedAttributes).forEach((field) => {
+      const key = field.field_name || field.fieldName || field.field_key || field.fieldKey;
+      if (key) allKeys.add(key);
+    });
+    dataArray.forEach((item) => Object.keys(item).forEach((key) => allKeys.add(key)));
+    persistedColumnLayout.forEach((item) => allKeys.add(item.columnKey));
+
+    Array.from(allKeys).forEach((key) => {
+      if (key === "checkbox" || excludeFields.includes(key)) return;
+      if (includeFields.length > 0 && !includeFields.includes(key)) return;
+
+      const sample = dataArray.find((item) => item[key] !== null && item[key] !== undefined)?.[key];
+      const type = detectColumnType(key, sample);
+      generated.push({
+        key,
+        label: columnNameMap?.[key] || generateLabel(key),
+        visible: getDefaultVisibility(key, type),
+        type,
+        searchable: ["string", "email", "url"].includes(type || "string"),
+        sortable: true,
+        formatter: customFormatters[key] || getDefaultFormatter(type),
       });
+    });
 
-      Array.from(allKeys).forEach((key) => {
-        // Skip if in exclude list
-        if (excludeFields.includes(key)) return;
+    if (!defaultVisibleColumns?.length) return generated;
+    const order = new Map(defaultVisibleColumns.map((key, index) => [key, index]));
+    const rank = (key: string) => key === "checkbox" ? -1 : order.get(key) ?? defaultVisibleColumns.length;
+    return generated.sort((a, b) => rank(a.key) - rank(b.key));
+  }, [showCheckboxes, excludeFields, includeFields, customFormatters, defaultVisibleColumns, columnNameMap, persistedColumnLayout, customAttributeDefinitions, loadedAttributes]); // eslint-disable-line
 
-        // Skip if include list exists and key is not in it
-        if (includeFields.length > 0 && !includeFields.includes(key)) return;
-
-        const sampleValue = sampleItem[key];
-        const columnType = detectColumnType(key, sampleValue);
-        const label = generateLabel(key);
-
-        generatedColumns.push({
-          key,
-          label,
-          visible: getDefaultVisibility(key, columnType),
-          type: columnType,
-          searchable: isSearchableType(columnType),
-          sortable: true,
-          formatter: customFormatters[key] || getDefaultFormatter(columnType),
-        });
-      });
-      const alwaysIncludeKeys = new Set(["first_name", "last_name", "full_name"]);
-      const filteredColumns = generatedColumns.filter((col) => {
-        if (col.key === "checkbox") return true;
-        if (alwaysIncludeKeys.has(col.key)) return true;
-        return dataArray.some((item) => {
-          const value = item[col.key];
-          return (
-            value !== null &&
-            value !== undefined &&
-            value !== "" &&
-            value !== "-"
-          );
-        });
-      });
-      return filteredColumns;
-    },
-    [showCheckboxes, excludeFields, includeFields,customFormatters]
-  );
-
-  // Detect column type based on key name and value
   const detectColumnType = (key: string, value: any): ColumnConfig["type"] => {
-    const keyLower = key.toLowerCase();
-
-    // Boolean detection (value-first to avoid misclassifying flags like hasLinkedInInfo)
-    if (
-      typeof value === "boolean" ||
-      keyLower === "haslinkedininfo" ||
-      keyLower === "hasnotes" ||
-      keyLower.includes("success") ||
-      keyLower.includes("active") ||
-      keyLower.includes("enabled")
-    ) {
-      return "boolean";
-    }
-
-    // URL detection
-    if (
-      keyLower.includes("url") ||
-      keyLower.includes("website") ||
-      keyLower.includes("linkedin")
-    ) {
-      return "url";
-    }
-
-    // Email detection
-    if (keyLower.includes("email")) {
-      return "email";
-    }
-
-    // Date detection
-    if (
-      keyLower.includes("date") ||
-      keyLower.includes("time") ||
-      keyLower.includes("at") ||
-      keyLower.includes("timestamp")
-    ) {
-      return "date";
-    }
-
-    // Number detection
-    if (
-      typeof value === "number" ||
-      keyLower.includes("count") ||
-      keyLower.includes("amount") ||
-      keyLower.includes("id")
-    ) {
-      return "number";
-    }
-
+    const k = key.toLowerCase();
+    if (typeof value === "boolean" || k === "haslinkedininfo" || k === "hasnotes" || k.includes("success") || k.includes("active") || k.includes("enabled")) return "boolean";
+    if (k.includes("url") || k.includes("website") || k.includes("linkedin")) return "url";
+    if (k.includes("email")) return "email";
+    if (k.includes("date") || k.includes("time") || k.includes("at") || k.includes("timestamp")) return "date";
+    if (typeof value === "number" || k.includes("count") || k.includes("amount") || k.includes("id")) return "number";
     return "string";
   };
 
-  // Generate human-readable label from key
   const generateLabel = (key: string): string => {
-    console.log('Generating label for key:', key); // Debug log
-    // Handle specific cases first
-    if (key === 'hasLinkedInInfo') return 'LinkedIn information';
-    if (key === 'hasNotes') return 'Notes';
-    // if (key === 'companyLinkedInURL') return 'Company LinkedIn URL';
-    // if (key === 'company_linkedin_url') return 'Company LinkedIn URL';
-    // if (key === 'companyLinkedinUrl') return 'Company LinkedIn URL';
-    // if (key === 'companyLinkedInUrl') return 'Company LinkedIn URL';
-    
-    // Special handling for LinkedIn URL variations
-    if (key.toLowerCase().includes('linkedin') && key.toLowerCase().includes('url')) {
-      if (key.toLowerCase().includes('company')) {
-        return 'Company LinkedIn URL';
-      }
-      return 'LinkedIn URL';
+    if (key === "hasLinkedInInfo") return "LinkedIn information";
+    if (key === "hasNotes") return "Notes";
+    if (key.toLowerCase().includes("linkedin") && key.toLowerCase().includes("url")) {
+      return key.toLowerCase().includes("company") ? "Company LinkedIn URL" : "LinkedIn URL";
     }
-    
-    return key
-      .replace(/([A-Z])/g, " $1") // Add space before capital letters
-      .replace(/[_-]/g, " ") // Replace underscores and dashes with spaces
-      .replace(/\b\w/g, (l) => l.toUpperCase()) // Capitalize first letter of each word
+    const raw = key.replace(/^custom_/, "").trim();
+
+    // Custom attributes come from the DB already written as readable text
+    // ("DNC reason", "DJ - data status") — show them exactly as stored.
+    if (/\s/.test(raw)) return raw;
+
+    return raw
+      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")     // camelCase  -> camel Case
+      .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")  // DNCReason  -> DNC Reason
+      .replace(/[_-]/g, " ")
+      .replace(/\b[a-z]/g, (l) => l.toUpperCase())
       .trim();
   };
 
-  // Determine default visibility with persistence support
-  const getDefaultVisibility = (
-    key: string,
-    type: ColumnConfig["type"]
-  ): boolean => {
-    const keyLower = key.toLowerCase();
+  // Pure default — the saved layout is applied separately by applyLayout(), so
+  // that "Reset to default" really does fall back to defaults.
+  const getDefaultVisibility = (key: string, _type: ColumnConfig["type"]): boolean => {
+    if (defaultVisibleColumns && defaultVisibleColumns.length > 0)
+      return defaultVisibleColumns.includes(key);
 
-    // Always hide these
-    if (
-      ["body", "html", "content", "description", "notes"].some((hide) =>
-        keyLower.includes(hide)
-      )
-    ) {
-      return false;
-    }
-
-    // If we have persisted selection, use it
-    if (persistedColumnSelection.length > 0) {
-      return persistedColumnSelection.includes(key);
-    }
-
-    // Always show these important fields by default
-    if (
-      ["name", "email", "company", "title", "type", "status", "date"].some(
-        (show) => keyLower.includes(show)
-      )
-    ) {
-      return true;
-    }
-
-    // Show first 8 columns by default
+    const k = key.toLowerCase();
+    if (["body", "html", "content", "description", "notes"].some((h) => k.includes(h))) return false;
+    if (["name", "email", "company", "title", "type", "status", "date"].some((s) => k.includes(s))) return true;
     return true;
   };
 
-  // Check if column type is searchable
-  const isSearchableType = (type: ColumnConfig["type"]): boolean => {
-    return ["string", "email", "url"].includes(type || "string");
-  };
-
-  // Get default formatter for column type
+  // ---------- Default cell formatters ----------
   const getDefaultFormatter = (type: ColumnConfig["type"]) => {
     switch (type) {
       case "date":
         return (value: any) => {
-          if (!value) return "-";
+          if (!value) return <span className="dt-muted">—</span>;
           try {
-            const date = new Date(value);
-            if (isNaN(date.getTime())) return value;
-            return date.toLocaleDateString() + " " + date.toLocaleTimeString();
-          } catch {
-            return value;
-          }
+            // A stored day — "2024-03-15", or that plus a wall clock — is already
+            // in the account's time zone, so it is laid out as it stands. Handing
+            // it to Date would read the bare day as UTC and give back the day
+            // before in a western zone, with a 00:00 the cell never carried.
+            if (typeof value === "string") {
+              const stored = formatStoredDate(value);
+              if (stored) return <span className="dt-num">{stored}</span>;
+            }
+            const d = new Date(value);
+            if (isNaN(d.getTime())) return <span>{value}</span>;
+            return (
+              <span className="dt-num">
+                {userDates.formatUserDateTime(d)}
+              </span>
+            );
+          } catch { return <span>{value}</span>; }
         };
 
       case "boolean":
         return (value: any) => {
-          if (value === true) return "✅";
-          if (value === false) return "❌";
-          if (typeof value === "string") {
-            if (
-              value.toLowerCase().includes("success") ||
-              value.toLowerCase().includes("true")
-            )
-              return "✅";
-            if (
-              value.toLowerCase().includes("fail") ||
-              value.toLowerCase().includes("false")
-            )
-              return "❌";
+          let truthy: boolean | null = null;
+          if (value === true)  truthy = true;
+          else if (value === false) truthy = false;
+          else if (typeof value === "string") {
+            if (/success|true|yes/i.test(value))  truthy = true;
+            else if (/fail|false|no/i.test(value)) truthy = false;
           }
-          return value || "-";
+          if (truthy === null) return <span className="dt-muted">—</span>;
+          return truthy ? (
+            <span className="dt-pill dt-pill-yes">
+              <svg viewBox="0 0 24 24" className="dt-pill-icon">
+                <path fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" d="m5 12 5 5 9-11"/>
+              </svg>
+              Yes
+            </span>
+          ) : (
+            <span className="dt-pill dt-pill-no">
+              <svg viewBox="0 0 24 24" className="dt-pill-icon">
+                <path fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" d="m6 6 12 12M18 6 6 18"/>
+              </svg>
+              No
+            </span>
+          );
         };
 
       case "url":
-        return (value: any, item: any) => {
-          if (!value || value === "-") return "-";
-          if (typeof value !== "string") {
-            return getSafeRenderableValue(value);
-          }
+        return (value: any) => {
+          if (!value || value === "—" || value === "-") return <span className="dt-muted">—</span>;
+          if (typeof value !== "string") return <span>{getSafeRenderableValue(value)}</span>;
           const url = value.startsWith("http") ? value : `https://${value}`;
           return (
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: "#3f9f42", textDecoration: "underline" }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {value.length > 30 ? value.substring(0, 30) + "..." : value}
+            <a href={url} target="_blank" rel="noopener noreferrer" className="dt-link" onClick={(e) => e.stopPropagation()}>
+              {value.length > 30 ? value.substring(0, 30) + "…" : value}
+              <svg viewBox="0 0 24 24" className="dt-link-icon">
+                <path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M7 17 17 7M9 7h8v8"/>
+              </svg>
             </a>
           );
         };
 
       case "email":
         return (value: any) => {
-          if (!value || value === "-") return "-";
+          if (!value || value === "—" || value === "-") return <span className="dt-muted">—</span>;
           return (
-            <a
-              href={`mailto:${value}`}
-              style={{ color: "#3f9f42", textDecoration: "underline" }}
-              onClick={(e) => e.stopPropagation()}
-            >
+            <a href={`mailto:${value}`} className="dt-link" onClick={(e) => e.stopPropagation()}>
               {value}
             </a>
           );
         };
 
       default:
-        return (value: any) => getSafeRenderableValue(value);
+        return (value: any) => {
+          const v = getSafeRenderableValue(value);
+          return v === "—" ? <span className="dt-muted">—</span> : <span>{v}</span>;
+        };
     }
   };
-    const processedData = useMemo(() => {
-  if (!data || data.length === 0) return [];
 
-  return data.map((item) => flattenObject(item));
-}, [data]);
+  // ---------- Processed data ----------
+  const processedData = useMemo(() => {
+    if (!data || data.length === 0) return [];
+    return data.map((item) => flattenObject(item));
+  }, [data]);
 
-  // Initialize columns with persistence support
+  // ---------- Initialize columns ----------
+  const rememberNaturalOrder = (cols: ColumnConfig[]) => {
+    naturalOrderRef.current = cols.map((c) => c.key);
+    return cols;
+  };
+
   useEffect(() => {
-    // Only initialize once when data is available
-    if (!isInitializedRef.current && data.length > 0) {
-      if (customColumns) {
-        // Apply persisted selection to custom columns
-        const columnsWithPersistence = customColumns.map(col => {
-          if (col.key === 'checkbox') return col;
-          if (persistedColumnSelection.length > 0) {
-            return { ...col, visible: persistedColumnSelection.includes(col.key) };
-          }
-          return col;
-        });
-        setColumns(columnsWithPersistence);
-      } else if (autoGenerateColumns) {
-        const generatedColumns = generateColumnsFromData(processedData);
-        setColumns(generatedColumns);
-      }
+    const available = customColumns || (autoGenerateColumns ? generateColumnsFromData(processedData) : []);
+    if (available.length === 0) return;
+
+    if (customColumns) {
       isInitializedRef.current = true;
+      setColumns(applyLayout(rememberNaturalOrder(available), persistedColumnLayout));
+      return;
     }
-    // Update columns when customColumns prop changes
-    else if (customColumns && isInitializedRef.current) {
-      const columnsWithPersistence = customColumns.map(col => {
-        if (col.key === 'checkbox') return col;
-        if (persistedColumnSelection.length > 0) {
-          return { ...col, visible: persistedColumnSelection.includes(col.key) };
-        }
-        return col;
-      });
-      setColumns(columnsWithPersistence);
-    }
-  }, [processedData.length, customColumns, autoGenerateColumns, persistedColumnSelection]); // Added persistedColumnSelection
 
-  // Reset initialization when switching between different data types
+    setColumns((current) => {
+      if (!isInitializedRef.current) {
+        isInitializedRef.current = true;
+        return applyLayout(rememberNaturalOrder(available), persistedColumnLayout);
+      }
+
+      const known = new Set(current.map((column) => column.key));
+      const additions = available.filter((column) => !known.has(column.key));
+      if (additions.length === 0) return current;
+
+      naturalOrderRef.current = [...naturalOrderRef.current, ...additions.map((column) => column.key)];
+      return applyLayout([...current, ...additions], persistedColumnLayout);
+    });
+  }, [processedData, customColumns, autoGenerateColumns, generateColumnsFromData, persistedColumnLayout]);
+
   useEffect(() => {
-    if (data.length === 0) {
-      isInitializedRef.current = false;
+    if (!revealColumn) return;
+
+    const target = columns.find((column) => column.key === revealColumn.key);
+    if (!target) return;
+
+    if (!target.visible) {
+      // A newly revealed validation result belongs after the current columns.
+      const updated = [
+        ...columns.filter((column) => column.key !== revealColumn.key),
+        { ...target, visible: true },
+      ];
+      setColumns(updated);
+      onColumnsChange?.(updated);
     }
-  }, [data.length]);
 
-  // Apply persisted column selection when it changes
+    onRevealHandled?.();
+  }, [revealColumn, columns, onColumnsChange, onRevealHandled]);
+
   useEffect(() => {
-    if (persistedColumnSelection.length > 0 && columns.length > 0) {
-      setColumns(prev => prev.map(col => {
-        if (col.key === 'checkbox') return col;
-        return { ...col, visible: persistedColumnSelection.includes(col.key) };
-      }));
-    }
-  }, [persistedColumnSelection]);
+    setPageSize(pageSizeProp);
+  }, [pageSizeProp]);
 
-  // Close column panel when parent tab changes
+  // The layout can land after the columns are built (it is fetched separately).
   useEffect(() => {
-    setShowColumnPanel(false);
-  }, [currentTab]);
+    if (persistedColumnLayout.length === 0) return;
+    setColumns((prev) => (prev.length > 0 ? applyLayout(prev, persistedColumnLayout) : prev));
+  }, [persistedColumnLayout]); // eslint-disable-line
 
+  useEffect(() => { setShowColumnPanel(false); setDetailMode("off"); }, [currentTab]);
 
-
-  // Dynamic filtering
-  const getFilteredData = () => {
+  // ---------- Search ----------
+  const filteredData = useMemo(() => {
+    if (serverSidePagination) return processedData;
     if (!search.trim()) return processedData;
+    const q = search.toLowerCase();
+    const fields = searchFields.length > 0
+      ? searchFields
+      : columns.filter((c) => c.searchable !== false).map((c) => c.key);
+    return processedData.filter((item) =>
+      fields.some((f) => {
+        const v = item[f];
+        return v != null && String(v).toLowerCase().includes(q);
+      })
+    );
+  }, [processedData, search, searchFields, columns, serverSidePagination]);
 
-    const searchLower = search.toLowerCase();
-    const fieldsToSearch =
-      searchFields.length > 0
-        ? searchFields
-        : columns
-          .filter((col) => col.searchable !== false)
-          .map((col) => col.key);
+  // ---------- Column reordering ----------
+  /** Moves `fromKey` into the slot currently held by `toKey` and persists the new sequence. */
+  const moveColumn = (fromKey: string, toKey: string) => {
+    if (!fromKey || !toKey || fromKey === toKey) return;
 
-    const filtered = processedData.filter((item) => {
-      return fieldsToSearch.some((field) => {
-        const value = item[field];
-        if (value === null || value === undefined) return false;
-        return String(value).toLowerCase().includes(searchLower);
-      });
-    });
+    const movedColumn = columns.find((c) => c.key === fromKey);
+    const targetColumn = columns.find((c) => c.key === toKey);
+    if (!movedColumn || !targetColumn || movedColumn.visible !== targetColumn.visible) return;
 
-    console.log("Search Debug:", {
-      searchTerm: search,
-      originalCount: data.length,
-      filteredCount: filtered.length,
-    });
+    // The picker groups selected columns first. Reorder within that group while
+    // leaving the other group's saved order untouched.
+    const group = columns.filter((c) => c.key !== "checkbox" && c.visible === movedColumn.visible);
+    const from = group.findIndex((c) => c.key === fromKey);
+    const to   = group.findIndex((c) => c.key === toKey);
+    if (from < 0 || to < 0) return;
 
-    return filtered;
+    const [moved] = group.splice(from, 1);
+    group.splice(to, 0, moved);
+    const list = columns.map((c) => c.key !== "checkbox" && c.visible === movedColumn.visible
+      ? group.shift()!
+      : c);
+
+    setColumns(list);
+    onColumnsChange?.(list);
   };
 
-  // Get value with formatting
-  const getFormattedValue = (
-    item: any,
-    column: ColumnConfig,
-    index?: number
-  ): React.ReactNode => {
+  const toggleColumn = (columnKey: string) => {
+    const column = columns.find((c) => c.key === columnKey);
+    if (!column) return;
+
+    // Newly selected columns go after the existing selected columns. Keep
+    // their order as-is until the user explicitly drags a column.
+    const updated = column.visible
+      ? columns.map((c) => c.key === columnKey ? { ...c, visible: false } : c)
+      : [
+          ...columns.filter((c) => c.key === "checkbox" || (c.visible && c.key !== columnKey)),
+          { ...column, visible: true },
+          ...columns.filter((c) => !c.visible && c.key !== columnKey),
+        ];
+
+    setColumns(updated);
+    onColumnsChange?.(updated);
+  };
+
+  const sortConfig = serverSort || localSortConfig;
+  // ---------- Sort ----------
+  const handleSort = (columnKey: string) => {
+    const next = { key: columnKey, direction: sortConfig.key === columnKey && sortConfig.direction === "asc" ? "desc" as const : "asc" as const };
+    setSortConfig(next);
+    onSortChange?.(next);
+    onPageChange(1);
+  };
+
+  const sortedData = useMemo(() => {
+    // Server-paginated contact pages already arrive in global sort order.
+    if ((serverSidePagination && onSortChange) || !sortConfig.key) return filteredData;
+    const k = sortConfig.key;
+    return [...filteredData].sort((a, b) => {
+      const va = a?.[k], vb = b?.[k];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      if (typeof va === "number" && typeof vb === "number")
+        return sortConfig.direction === "asc" ? va - vb : vb - va;
+      const da = Date.parse(va), db = Date.parse(vb);
+      if (/(date|time|_at$|At$)/i.test(k) && !isNaN(da) && !isNaN(db))
+        return sortConfig.direction === "asc" ? da - db : db - da;
+      const sa = String(va).toLowerCase(), sb = String(vb).toLowerCase();
+      return sortConfig.direction === "asc" ? sa.localeCompare(sb) : sb.localeCompare(sa);
+    });
+  }, [filteredData, sortConfig, serverSidePagination, onSortChange]);
+
+  const totalRecords = serverSidePagination && typeof totalItems === "number"
+    ? totalItems
+    : filteredData.length;
+  const totalPages = pageSize === "All" ? 1 : Math.max(1, Math.ceil(totalRecords / (pageSize as number)));
+  const displayData = serverSidePagination || !paginated || pageSize === "All"
+    ? sortedData
+    : sortedData.slice((currentPage - 1) * (pageSize as number), currentPage * (pageSize as number));
+
+  const visibleColumns = columns.filter((c) => c.visible);
+
+  /**
+   * Which cells a validation or enrichment run rewrote, per row.
+   *
+   * Worked out once per page of data rather than per render: reading them
+   * means parsing up to five JSON blobs off every row, and the grid
+   * re-renders on every sort, search keystroke and column toggle. Keyed by
+   * the row object, which sorting and paging pass through untouched.
+   */
+  const enrichedByRow = useMemo(() => {
+    const byRow = new WeakMap<object, Record<string, EnrichedCell>>();
+    processedData.forEach((row: any) => {
+      if (row && typeof row === "object") byRow.set(row, enrichedCellsForRow(row));
+    });
+    return byRow;
+  }, [processedData]);
+
+  // ---------- Twin horizontal scrollbars ----------
+  // A wide column set is otherwise only scrollable from the bottom of the
+  // grid, which on a full page of rows is off screen. The strip above the
+  // header scrolls the same box, and is left out entirely when the table fits.
+  const topScrollRef  = useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableRef      = useRef<HTMLTableElement | null>(null);
+  const scrollSourceRef = useRef<"top" | "body" | null>(null);
+  const [topScrollWidth, setTopScrollWidth] = useState(0);
+  /**
+   * Icon headings are only worth shortening when the grid has run out of room.
+   * With columns to spare the full name reads better, so it stays.
+   */
+  const [abbreviateIcons, setAbbreviateIcons] = useState(false);
+
+  useEffect(() => {
+    const body = bodyScrollRef.current;
+    const table = tableRef.current;
+    if (!body || !table) { setTopScrollWidth(0); return; }
+
+    const measure = () => {
+      /**
+       * Whether to shorten the icon headings is decided from the width the
+       * grid wants with every heading written out — never from the width it
+       * has while already shortened. Measuring the shortened grid would find
+       * that it now fits, write the headings back out, overflow again, and
+       * flip between the two on every frame.
+       */
+      const previousWidth = table.style.width;
+      table.classList.add("dt-table--measuring");
+      table.style.width = "max-content";
+      const naturalWidth = table.offsetWidth;
+      table.style.width = previousWidth;
+      table.classList.remove("dt-table--measuring");
+
+      // The extra pixel keeps sub-pixel table widths from flickering either in.
+      setAbbreviateIcons(naturalWidth > body.clientWidth + 1);
+
+      const width = table.scrollWidth;
+      setTopScrollWidth(width > body.clientWidth + 1 ? width : 0);
+    };
+    measure();
+
+    if (typeof ResizeObserver === "undefined") return;
+    // Only the scroll box is watched: measuring resizes the table itself, and
+    // an observer on it would report that as a change and loop.
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+    // abbreviateIcons is a dependency so the bar's width is re-read once the
+    // headings have actually changed length.
+  }, [visibleColumns.length, displayData.length, showDetails, viewMode, isLoading, abbreviateIcons]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /**
+   * Each bar drives the other. The source flag stops the mirrored scroll from
+   * echoing back and fighting a drag mid-flight.
+   */
+  const syncScroll = (source: "top" | "body") => () => {
+    const from = source === "top" ? topScrollRef.current : bodyScrollRef.current;
+    const to   = source === "top" ? bodyScrollRef.current : topScrollRef.current;
+    if (!from || !to) return;
+    if (scrollSourceRef.current && scrollSourceRef.current !== source) {
+      scrollSourceRef.current = null;
+      return;
+    }
+    scrollSourceRef.current = source;
+    to.scrollLeft = from.scrollLeft;
+  };
+  const columnSearchTerm = columnSearch.trim().toLocaleLowerCase();
+  const panelColumns = [
+    ...columns.filter((c) => c.key !== "checkbox" && c.visible),
+    ...columns.filter((c) => c.key !== "checkbox" && !c.visible),
+  ].filter((c) => `${columnNameMap?.[c.key] || c.label} ${c.key}`.toLocaleLowerCase().includes(columnSearchTerm));
+
+  // Show a dedicated profile-link column only when the "Full name" column is
+  // hidden — otherwise the name itself is the link to the profile.
+  const fullNameVisible = columns.some((c) => c.key === "full_name" && c.visible);
+  const showProfileCol = !!onOpenProfile && !fullNameVisible && !leadingColumn;
+  const totalColSpan = visibleColumns.length + (showProfileCol ? 1 : 0) + (leadingColumn ? 1 : 0);
+
+  const leadingHeaderCell = leadingColumn ? (
+    <th key="__leading__" style={{ width: leadingColumn.width || "64px" }}>
+      <span className="dt-th-label">{leadingColumn.header}</span>
+    </th>
+  ) : null;
+
+  const renderLeadingBodyCell = (item: any) =>
+    leadingColumn ? <td key="__leading__">{leadingColumn.render(item)}</td> : null;
+
+  // Profile-link column cells. Rendered as the first data column (immediately
+  // after the selection checkbox) so there is always a leading way to reach the
+  // contact profile when the "Full name" column is hidden.
+  const profileHeaderCell = showProfileCol ? (
+    <th key="__profile__" style={{ width: "70px" }}>
+      <span className="dt-th-label">Profile</span>
+    </th>
+  ) : null;
+
+  const renderProfileBodyCell = (item: any) =>
+    showProfileCol ? (
+      <td key="__profile__">
+        <button
+          type="button"
+          title="Open contact profile"
+          onClick={(e) => { e.stopPropagation(); onOpenProfile!(item); }}
+          style={{
+            background: "none",
+            border: "none",
+            padding: 4,
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="#3f9f42"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <circle cx="12" cy="8" r="3.2" />
+            <path d="M5.5 19a6.5 6.5 0 0 1 13 0" />
+          </svg>
+        </button>
+      </td>
+    ) : null;
+
+  // ---------- Cell rendering ----------
+  const getFormattedValue = (item: any, column: ColumnConfig, index?: number): React.ReactNode => {
     if (column.key === "checkbox") {
+      const id = item[primaryKey]?.toString();
       return (
         <input
           type="checkbox"
-          checked={selectedItems?.has(item[primaryKey]?.toString()) || false}
-          onChange={() => onSelectItem?.(item[primaryKey]?.toString())}
+          className="dt-checkbox"
+          checked={!!selectedItems?.has(id)}
+          onChange={() => onSelectItem?.(id)}
+          onClick={(e) => e.stopPropagation()}
         />
       );
     }
 
+    // "id" is a row counter by default. A grid that passes its own formatter
+    // for it means the real key instead — the contact grids show the contact
+    // id, which clients match against the records in their CRM.
+    if (column.key === "id" && typeof index === "number" && !customFormatters.id) {
+      return pageSize === "All" ? index + 1 : (currentPage - 1) * (pageSize as number) + index + 1;
+    }
+
     const rawValue = item[column.key];
-
-    // Show index-based numbering for ID column
-    if (column.key === "id" && typeof index === "number") {
-      if (pageSize === "All") {
-    return index + 1;
-  }
-      return (currentPage - 1) * pageSize + index + 1;
+    if (hyperlinkAttributeKeys.has(normalizeAttributeKey(column.key))) {
+      const href = getAttributeHyperlink(rawValue);
+      if (!href) return <span className="dt-muted">—</span>;
+      return (
+        <a href={href} target="_blank" rel="noopener noreferrer"
+          title={String(rawValue)} aria-label={`Open ${column.label}`}
+          style={{ display: "inline-flex", color: "#3f9f42", textDecoration: "none" }}
+          onClick={(event) => event.stopPropagation()}>
+          <Link size={16} aria-hidden="true" />
+        </a>
+      );
     }
-
-    // First try custom formatters from props
-    if (customFormatters[column.key]) {
-      return customFormatters[column.key](rawValue, item);
-    }
-
-    // Then try column's own formatter
-    if (column.formatter) {
-      return column.formatter(rawValue, item);
-    }
-
-    return getSafeRenderableValue(rawValue);
+    if (customFormatters[column.key]) return clampNode(customFormatters[column.key](rawValue, item));
+    if (column.formatter) return clampNode(column.formatter(rawValue, item));
+    const v = getSafeRenderableValue(rawValue);
+    return v === "—" ? <span className="dt-muted">—</span> : clampText(v);
   };
 
-  // Filter and paginate data
-  const filteredData = getFilteredData();
-  // const displayData = paginated
-  //   ? filteredData.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-  //   : filteredData;
-    //for grid sorting cloumns
-const [sortConfig, setSortConfig] = useState<SortConfig>({
-  key: null,
-  direction: "asc",
-});
-const handleSort = (columnKey: string) => {
-  let direction: SortDirection = "asc";
-
-  if (sortConfig.key === columnKey && sortConfig.direction === "asc") {
-    direction = "desc";
-  }
-
-  setSortConfig({ key: columnKey, direction });
-};
-const sortedData = [...filteredData].sort((a, b) => {
-  if (!sortConfig.key) return 0;
-
-  const key = sortConfig.key as string;
-  const valA = a?.[key];
-  const valB = b?.[key];
-
-  // Handle null / undefined
-  if (valA == null && valB == null) return 0;
-  if (valA == null) return 1;
-  if (valB == null) return -1;
-
-  // 🔢 Number sorting
-  if (typeof valA === "number" && typeof valB === "number") {
-    return sortConfig.direction === "asc"
-      ? valA - valB
-      : valB - valA;
-  }
-
-  // 📅 Date sorting
-  const dateA = Date.parse(valA);
-  const dateB = Date.parse(valB);
-  if (!isNaN(dateA) && !isNaN(dateB)) {
-    return sortConfig.direction === "asc"
-      ? dateA - dateB
-      : dateB - dateA;
-  }
-
-  // 🔤 STRING SORTING (CASE-INSENSITIVE ✅)
-  const strA = String(valA).toLowerCase();
-  const strB = String(valB).toLowerCase();
-
-  return sortConfig.direction === "asc"
-    ? strA.localeCompare(strB)
-    : strB.localeCompare(strA);
-});
-
-// const pagedData = paginated
-//   ? sortedData.slice((currentPage - 1) * pageSize, currentPage * pageSize)
-//   : sortedData;
-
-const displayData =
-    !paginated || pageSize === "All"
-      ? sortedData
-      : sortedData.slice(
-          (currentPage - 1) * pageSize,
-          currentPage * pageSize
-        );
-  const visibleColumns = columns.filter((col) => col.visible);
-  const totalPages = pageSize === "All"?1:Math.ceil(filteredData.length / pageSize);
-
-  // Toggle column visibility with persistence support
-  const toggleColumnVisibility = (columnKey: string) => {
-    const updatedColumns = columns.map((col) =>
-      col.key === columnKey ? { ...col, visible: !col.visible } : col
+  // Avatar name cell (used only when no customFormatter overrides the column)
+  const renderNameCell = (item: any): React.ReactNode => {
+    const [bg, fg] = paletteFor(item[primaryKey]);
+    const ini  = initialsFor(item);
+    const name = ((item.full_name || `${item.first_name || ""} ${item.last_name || ""}`).trim()) || item.email || "—";
+    return (
+      <div className="dt-name">
+        <div className="dt-avatar" style={{ background: bg, color: fg }}>{ini}</div>
+        <div className="dt-name__text">
+          <div className="dt-name__primary">{name}</div>
+          {item.job_title && (
+            <div className="dt-name__secondary">{item.job_title}</div>
+          )}
+        </div>
+      </div>
     );
-    setColumns(updatedColumns);
-    if (onColumnsChange) {
-      onColumnsChange(updatedColumns);
-    }
   };
 
-  // Handle select all
-  // Simplest solution - Replace the entire handleSelectAll function with this:
+  // ---------- Select all ----------
+  const pageIds    = displayData.map((i) => i[primaryKey]?.toString()).filter(Boolean) as string[];
+  const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedItems?.has(id));
+  const someSelected = pageIds.some((id) => selectedItems?.has(id));
+
+  /**
+   * Ticks or clears the rows on the page in front of the user, and nothing
+   * else.
+   *
+   * Selection carries across pages, so paging through and ticking each page
+   * builds a selection up rather than replacing it, and a few rows picked on
+   * page 1 survive a trip to page 2. Reaching every row in one click is what
+   * the "All" page size is for — that way what the header checkbox covers is
+   * always exactly what is on screen, rather than silently including rows the
+   * user has never seen.
+   */
   const handleSelectAll = (checked: boolean) => {
     if (!onSelectItem) return;
-
-    const allIds = filteredData
-      .map((item) => item[primaryKey]?.toString())
-      .filter(Boolean);
-
-    console.log("Select All Debug:", {
-      checked,
-      filteredDataLength: filteredData.length,
-      allDataLength: data.length,
-      searchTerm: search,
-      idsToSelect: allIds.length,
-    });
-
-    // Use Promise.resolve to break out of React's batch update
-    allIds.forEach((id) => {
-      Promise.resolve().then(() => {
-        if (checked && !selectedItems?.has(id)) {
-          onSelectItem(id);
-        } else if (!checked && selectedItems?.has(id)) {
-          onSelectItem(id);
-        }
-      });
+    pageIds.forEach((id) => {
+      const has = selectedItems?.has(id);
+      if (checked && !has) onSelectItem(id);
+      else if (!checked && has) onSelectItem(id);
     });
   };
 
+  const selectedCount = selectedItems?.size ?? 0;
 
+  /**
+   * Whether the selection takes over the toolbar row.
+   *
+   * Only for grids that gave the bar something to do. On a grid with no bulk
+   * actions the bar would be a count and a Clear link that had swallowed the
+   * search box, so those keep the toolbar and the floating bar at the foot.
+   */
+  const hasInlineSelectionBar =
+    selectedCount > 0 &&
+    ((bulkActions?.length ?? 0) > 0 || !!validationAction || !!enrichAction);
 
+  const clearSelection = () => {
+    if (onClearSelection) {
+      onClearSelection();
+      return;
+    }
+    Array.from(selectedItems ?? []).forEach((id) => onSelectItem?.(id));
+  };
+
+  // ---------- Floating bulk bar ----------
+  const renderBulkBar = () => {
+    // Never both: the inline bar already carries the count and the Clear.
+    if (hasInlineSelectionBar) return null;
+    if (!selectedItems || selectedItems.size === 0) return null;
+    const ids     = Array.from(selectedItems);
+    const actions = bulkActions || [];
+    return (
+      <div className="dt-bulkbar">
+        <div className="dt-bulkbar__inner">
+          <div className="dt-bulkbar__count">
+            <span className="dt-bulkbar__num">{selectedItems.size}</span>
+            <span>{selectedItems.size === 1 ? "selected" : "selected"}</span>
+          </div>
+          {actions.length > 0 && <div className="dt-bulkbar__sep" />}
+          {actions.map((a) => (
+            <button
+              key={a.key}
+              onClick={() => a.onClick(ids)}
+              className={`dt-bulkbar__btn${a.danger ? " is-danger" : ""}`}
+            >
+              {a.icon}
+              {a.label}
+            </button>
+          ))}
+          <div className="dt-bulkbar__sep" />
+          <button onClick={clearSelection} className="dt-bulkbar__clear">
+            <svg viewBox="0 0 24 24" width="14" height="14">
+              <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" d="m6 6 12 12M18 6 6 18"/>
+            </svg>
+            Clear
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  // ---------- Render ----------
   return (
-    <>
-      {/* Detail View Header */}
+    <GridDetailModeProvider value={detailMode}>
+      {/* Detail view header */}
       {viewMode === "detail" && (
-        <>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              marginBottom: 20,
-              gap: 16,
-            }}
-          >
-            {onBack && (
-              <button
-                className="button primary"
-                onClick={onBack}
-                style={{
-                  background: "#3f9f42",
-                  color: "#fff",
-                  border: "none",
-                  padding: "8px 16px",
-                  borderRadius: "12px",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  fontWeight: 600,
-                }}
-              >
-                ← Back
+        <div className="dt-detail-header">
+          {onBack && (
+            <button
+              onClick={onBack}
+              style={{
+                ...lessPriorityButtonStyle,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="14" height="14">
+                <path fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M15 6l-6 6 6 6"/>
+              </svg>
+              {backLabel}
+            </button>
+          )}
+          <div className="dt-detail-header__info">
+            <div className="dt-detail-header__top">
+              {detailTitle && <h2 className="dt-detail-title">{detailTitle}</h2>}
+              {typeof totalItems === "number" && (
+                <span className="dt-count-pill">{totalItems.toLocaleString()} contacts</span>
+              )}
+            </div>
+            {detailDescription && (
+              <p className="dt-detail-desc">{detailDescription}</p>
+            )}
+          </div>
+          <div className="dt-detail-actions dt-detail-actions--desktop">
+            {onRefresh && (
+              <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
+            )}
+            {headerActions}
+            {onAddItem && (
+              <button className="dt-btn-default" onClick={onAddItem}>
+                <svg viewBox="0 0 24 24" width="14" height="14">
+                  <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" d="M12 5v14M5 12h14"/>
+                </svg>
+                Add contact
               </button>
             )}
-            {detailTitle && <h2 style={{ margin: 0 }}>{detailTitle}</h2>}
-            <div style={{ marginLeft: "auto", display: "flex", gap: 12 }}>
-              {onAddItem && (
-                <button
-                  className="button primary"
-                  onClick={onAddItem}
-                  style={{
-                    background: "#3f9f42",
-                    color: "#fff",
-                    border: "none",
-                    padding: "8px 16px",
-                    borderRadius: "12px",
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px"
-                  }}
-                >
-                  <span style={{ fontSize: "18px" }}>+</span>
-                  Add contact
-                </button>
-              )}
+          </div>
+        </div>
+      )}
+
+      <div className="dt-custom-header-row">
+        <div className="dt-custom-header-content">{customHeader}</div>
+        {viewMode === "detail" && (onRefresh || onAddItem || headerActions) && (
+          <div className="dt-detail-actions dt-detail-actions--mobile">
+            {onRefresh && (
+              <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
+            )}
+            {headerActions}
+            {onAddItem && (
+              <button className="dt-btn-default" onClick={onAddItem}>
+                <svg viewBox="0 0 24 24" width="14" height="14">
+                  <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" d="M12 5v14M5 12h14"/>
+                </svg>
+                Add contact
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Selection bar — stands in for the toolbar while rows are ticked. */}
+      {hasInlineSelectionBar && (
+        <div className="dt-selbar">
+          <span className="dt-selbar__count">
+            <span className="dt-selbar__num">{selectedCount}</span>
+            selected
+          </span>
+
+          <button type="button" className="dt-selbar__clear" onClick={clearSelection}>
+            Clear
+          </button>
+
+          <span className="dt-selbar__sep" aria-hidden="true" />
+
+          {/* The two run panels keep their own buttons rather than becoming
+              plain actions: they double as the progress bar of a run that is
+              still going, which a bare label cannot do. */}
+          {validationAction && (
+            <ValidateContactsButton
+              label="Validate"
+              onClick={validationAction.onClick}
+              progress={validationAction.progress}
+              title="Validation checks"
+            />
+          )}
+          {enrichAction && (
+            <ValidateContactsButton
+              mode="enrich"
+              onClick={enrichAction.onClick}
+              progress={enrichAction.progress}
+              title="Find missing emails, or fill and check any column with AI"
+            />
+          )}
+
+          {(bulkActions ?? [])
+            .filter((action) => !action.danger)
+            .map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="dt-selbar__btn"
+                onClick={() => action.onClick(Array.from(selectedItems ?? []))}
+                disabled={action.disabled}
+                title={action.title || action.label}
+              >
+                {action.icon}
+                {action.label}
+              </button>
+            ))}
+
+          <span className="dt-selbar__spacer" />
+
+          {(bulkActions ?? [])
+            .filter((action) => action.danger)
+            .map((action) => (
+              <button
+                key={action.key}
+                type="button"
+                className="dt-selbar__btn is-danger"
+                onClick={() => action.onClick(Array.from(selectedItems ?? []))}
+                disabled={action.disabled}
+                title={action.title || action.label}
+              >
+                {action.icon}
+                {action.label}
+              </button>
+            ))}
+        </div>
+      )}
+
+      {/* Toolbar */}
+      {!hideSearch && !hasInlineSelectionBar && (
+        <div className="dt-toolbar">
+          <div className="dt-toolbar__left">
+            <div className="dt-search">
+              <svg viewBox="0 0 24 24" className="dt-search__icon">
+                <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="1.7"/>
+                <path stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" d="m20 20-3.5-3.5"/>
+              </svg>
+              <input
+                type="text"
+                placeholder="Search…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <div className="dt-result-count">
+              <span className="dt-result-count__num">{totalRecords.toLocaleString()}</span>
+              <span>{totalRecords === 1 ? "item" : "items"}</span>
+              {search && !serverSidePagination && <span className="dt-muted">· filtered from {processedData.length.toLocaleString()}</span>}
             </div>
           </div>
 
-          {detailDescription && (
-            <div style={{ marginBottom: 16, color: "#555" }}>
-              {detailDescription}
+          <div className="dt-toolbar__right">
+            {/* Validation + detail switch read as one control, so they share a frame. */}
+            {(validationAction || enrichAction || showDetailToggle) && (
+              <div className="dt-action-group">
+                {validationAction && (
+                  <ValidateContactsButton
+                    onClick={validationAction.onClick}
+                    progress={validationAction.progress}
+                    disabled={validationAction.selectedCount === 0}
+                    title={
+                      validationAction.selectedCount === 0
+                        ? "Select contact(s) to use validation checks"
+                        : "Validation checks"
+                    }
+                  />
+                )}
+                {enrichAction && (
+                  <ValidateContactsButton
+                    mode="enrich"
+                    onClick={enrichAction.onClick}
+                    progress={enrichAction.progress}
+                    disabled={enrichAction.selectedCount === 0}
+                    title={
+                      enrichAction.selectedCount === 0
+                        ? "Select contact(s) to enrich"
+                        : "Find missing emails, or fill and check any column with AI"
+                    }
+                  />
+                )}
+                {/* Inline-detail picker */}
+                {showDetailToggle && (
+                  <label
+                    className={`dt-btn-tertiary dt-detail-select${showDetails ? " is-on" : ""}`}
+                    title="Write each score's comments, sources and suggested corrections into the column instead of leaving them on hover."
+                  >
+                    Details
+                    <select
+                      value={detailMode}
+                      onChange={(e) => setDetailMode(e.target.value as GridDetailMode)}
+                      aria-label="Which scores show their detail in the column"
+                    >
+                      <option value="off">Off</option>
+                      <option value="all">All</option>
+                      <option value="updated">Updated</option>
+                      <option value="incomplete">Not 100%</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+            )}
+
+            {/* Columns button */}
+            <button className="dt-btn-tertiary" onClick={() => { setColumnSearch(""); setShowColumnPanel(true); }}>
+              <svg viewBox="0 0 24 24" width="14" height="14">
+                <rect x="3" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7"/>
+                <rect x="11" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7"/>
+                <rect x="19" y="4" width="2" height="16" rx="1" fill="currentColor"/>
+              </svg>
+              Columns
+              <span className="dt-muted dt-num">
+                {visibleColumns.filter((c) => c.key !== "checkbox").length}/{columns.filter((c) => c.key !== "checkbox").length}
+              </span>
+            </button>
+
+            {/* Inline pagination */}
+            <div className="dt-pagination-inline">
+              <PaginationControls
+                currentPage={currentPage}
+                totalPages={totalPages}
+                pageSize={pageSize}
+                totalRecords={totalRecords}
+                setCurrentPage={onPageChange}
+                setPageSize={(s: any) => {
+                  setPageSize(s);
+                  onPageSizeChange?.(s);
+                }}
+                showPageSizeDropdown={!serverSidePagination || Boolean(onPageSizeChange)}
+                pageSizeOptions={serverSidePagination ? [10, 20, 30, 40, 50, 100, 200, "All"] : undefined}
+                pageLabel="Page:"
+              />
             </div>
-          )}
-        </>
+          </div>
+        </div>
       )}
 
-      {/* Custom Header */}
-      {customHeader}
-
-      {/* Search and Info Bar */}
-      {!hideSearch && (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            marginBottom: 12,
-            gap: 12,
-
-          }}
-        >
-          <input
-            type="text"
-            className="search-input"
-            style={{ minWidth: 300,marginBottom:"-23px" }}
-            placeholder="Search..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          {totalItems !== undefined && (
-            <span style={{ fontWeight: 500,marginBottom:"-23px" }}>Total: {totalItems} items</span>
-          )}
+      {/* Table card */}
+      <div className="dt-card">
+        {topScrollWidth > 0 && (
           <div
-            style={{
-              marginLeft: "auto",
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
+            className="dt-scroll-top"
+            ref={(node) => {
+              topScrollRef.current = node;
+              // The bar appears mid-session; start it where the grid already is.
+              if (node && bodyScrollRef.current) node.scrollLeft = bodyScrollRef.current.scrollLeft;
             }}
+            onScroll={syncScroll("top")}
+            aria-hidden="true"
           >
+            <div className="dt-scroll-top__spacer" style={{ width: topScrollWidth }} />
+          </div>
+        )}
+        <div className="dt-scroll" ref={bodyScrollRef} onScroll={syncScroll("body")}>
+          <table
+            ref={tableRef}
+            className={`dt-table${showDetails ? " dt-table--details" : ""}${abbreviateIcons ? " dt-table--abbr" : ""}`}
+          >
+            <thead>
+              <tr>
+                {leadingColumn && !showCheckboxes && leadingHeaderCell}
+                {showProfileCol && !showCheckboxes && profileHeaderCell}
+                {visibleColumns.map((column) => {
+                  const isSorted = sortConfig.key === column.key;
+                  const sortable = column.key !== "checkbox" && column.sortable !== false;
+                  const fullLabel = columnNameMap?.[column.key] || column.label;
+                  const isIconColumn = iconColumnKeys.has(normalizeAttributeKey(column.key));
+                  const headerIcon =
+                    headerIcons?.[column.key] ??
+                    headerIcons?.[normalizeAttributeKey(column.key)];
+                  const headerCell = (
+                    <th
+                      key={column.key}
+                      onClick={() => sortable && handleSort(column.key)}
+                      style={{ width: column.width, cursor: sortable ? "pointer" : "default" }}
+                      className={column.key === "checkbox" ? "dt-th-check" : ""}
+                    >
+                      {column.key === "checkbox" ? (
+                        <input
+                          type="checkbox"
+                          className="dt-checkbox"
+                          checked={allSelected}
+                          ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected; }}
+                          onChange={(e) => handleSelectAll(e.target.checked)}
+                        />
+                      ) : (
+                        <span
+                          className={`dt-th-label${headerIcon ? " dt-th-label--stacked" : ""}`}
+                        >
+                          {headerIcon && (
+                            <span className="dt-th-icon" aria-hidden="true">
+                              {typeof headerIcon === "string" ? (
+                                <img src={headerIcon} alt="" />
+                              ) : (
+                                headerIcon
+                              )}
+                            </span>
+                          )}
+                          {isIconColumn ? (
+                            <abbr className="dt-th-abbr dt-th-text" title={fullLabel}>
+                              <span className="dt-th-abbr__short">
+                                {abbreviateLabel(fullLabel)}
+                              </span>
+                              <span className="dt-th-abbr__full">{fullLabel}</span>
+                            </abbr>
+                          ) : (
+                            <span className="dt-th-text">{fullLabel}</span>
+                          )}
+                          {sortable && (
+                            <svg viewBox="0 0 24 24" className={`dt-sort-icon${isSorted ? " is-active" : ""}`}>
+                              {isSorted && sortConfig.direction === "asc" ? (
+                                <path fill="currentColor" d="M12 6l5 7H7z"/>
+                              ) : isSorted ? (
+                                <path fill="currentColor" d="M12 18l-5-7h10z"/>
+                              ) : (
+                                <path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M7 4v16m0 0-3-3m3 3 3-3M17 4v16m0-16 3 3m-3-3-3 3"/>
+                              )}
+                            </svg>
+                          )}
+                        </span>
+                      )}
+                    </th>
+                  );
+                  if (column.key === "checkbox" && (leadingColumn || showProfileCol)) {
+                    return (
+                      <React.Fragment key={column.key}>
+                        {headerCell}
+                        {leadingHeaderCell}
+                        {profileHeaderCell}
+                      </React.Fragment>
+                    );
+                  }
+                  return headerCell;
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {isLoading ? (
+                <tr>
+                  <td colSpan={totalColSpan} className="dt-state-cell">
+                    <div className="dt-loading">
+                      <span className="dt-spinner" />
+                      Loading…
+                    </div>
+                  </td>
+                </tr>
+              ) : displayData.length === 0 ? (
+                <tr>
+                  <td colSpan={totalColSpan} className="dt-state-cell">
+                    <div className="dt-empty">
+                      <div className="dt-empty__icon">
+                        <svg viewBox="0 0 24 24" width="22" height="22">
+                          <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="1.7"/>
+                          <path stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" d="m20 20-3.5-3.5"/>
+                        </svg>
+                      </div>
+                      <div className="dt-empty__title">
+                        {search ? "No items match your search" : "No items found"}
+                      </div>
+                      <div className="dt-empty__sub">
+                        {search ? "Try a different search term." : "Add items to see them here."}
+                      </div>
+                      {search && (
+                        <button className="dt-empty__clear" onClick={() => setSearch("")}>
+                          Clear search
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                displayData.map((item, index) => {
+                  const id         = item[primaryKey]?.toString();
+                  const isSelected = !!selectedItems?.has(id);
+                  // Which of this row's cells a validation or enrichment run
+                  // rewrote, so they can be told apart from what was uploaded.
+                  const enriched   = enrichedByRow.get(item) ?? {};
+                  return (
+                    <tr key={id || index} className={isSelected ? "is-selected" : ""}>
+                      {leadingColumn && !showCheckboxes && renderLeadingBodyCell(item)}
+                      {showProfileCol && !showCheckboxes && renderProfileBodyCell(item)}
+                      {visibleColumns.map((column) => {
+                        const isNameCol = ["name", "full_name", "first_name"].includes(column.key);
+                        const hasCustomFormatter = !!customFormatters[column.key];
+                        // Tinted when a check rewrote this cell. Keyed in lower
+                        // case because a generated column keeps whatever
+                        // casing the row carried.
+                        const mark = column.key === "checkbox"
+                          ? undefined
+                          : enriched[column.key.toLowerCase()];
+                        const content = isNameCol && !hasCustomFormatter
+                          ? renderNameCell(item)
+                          : getFormattedValue(item, column, index);
+                        const bodyCell = (
+                          <td
+                            key={column.key}
+                            className={[
+                              column.key === "checkbox" ? "dt-td-check" : "",
+                              mark ? "dt-td--enriched" : "",
+                            ].filter(Boolean).join(" ")}
+                          >
+                            {mark
+                              ? <EnrichedValueCell mark={mark}>{content}</EnrichedValueCell>
+                              : content}
+                          </td>
+                        );
+                        if (column.key === "checkbox" && (leadingColumn || showProfileCol)) {
+                          return (
+                            <React.Fragment key={column.key}>
+                              {bodyCell}
+                              {renderLeadingBodyCell(item)}
+                              {renderProfileBodyCell(item)}
+                            </React.Fragment>
+                          );
+                        }
+                        return bodyCell;
+                      })}
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Bottom pagination */}
+        {paginated && totalRecords > 0 && (
+          <div className="dt-pagination-bottom">
             <PaginationControls
               currentPage={currentPage}
               totalPages={totalPages}
               pageSize={pageSize}
-              totalRecords={filteredData.length}
-              setCurrentPage={onPageChange}
-              setPageSize={setPageSize}
-              showPageSizeDropdown={true}
+              totalRecords={totalRecords}
+                setCurrentPage={onPageChange}
+                setPageSize={(s: any) => {
+                  setPageSize(s);
+                  onPageSizeChange?.(s);
+                }}
+                showPageSizeDropdown={!serverSidePagination || Boolean(onPageSizeChange)}
+                pageSizeOptions={serverSidePagination ? [10, 20, 30, 40, 50, 100, 200, "All"] : undefined}
               pageLabel="Page:"
             />
-            <button
-              className="button secondary"
-              onClick={() => setShowColumnPanel(!showColumnPanel)}
-              style={{ transform: "translateY(13px)" }}
-            >
-              Columns
-            </button>
           </div>
-          {showCheckboxes && selectedItems && selectedItems.size > 0 && (
-            <span style={{ color: "#186bf3" }}>
-              {filteredData.every((item) =>
-                selectedItems.has(item[primaryKey]?.toString())
-              )
-                ? `${filteredData.length} selected`
-                : `${selectedItems.size} selected`}
-            </span>
-          )}
-          {/* Pagination */}
-          {/* <div className="pagination-info ml-[124px] mt-[-13px]">
-           <PaginationControls
-            currentPage={currentPage}
-            totalPages={totalPages}
-            pageSize={pageSize}
-            totalRecords={filteredData.length}
-            setCurrentPage={setCurrentPage}
-          />
-          </div> */}
-          {/* {paginated &&
-            filteredData.length > 0 &&
-            typeof onPageChange === "function" && (
-              <div className="pagination-wrapper d-flex justify-between align-center ml-auto">
-                <div className="pagination-info mr-2">
-                  Showing {(currentPage - 1) * pageSize + 1} to{" "}
-                  {Math.min(currentPage * pageSize, filteredData.length)} of{" "}
-                  {filteredData.length} items
-                </div>
-                <div className="pagination-controls d-flex align-center gap-10 ">
-                  <button
-                    className="secondary-button flex justify-center items-center !px-[10px] h-[35px]"
-                    onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-                    disabled={currentPage === 1}
-                  >
-                    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAADsQAAA7EB9YPtSQAAABl0RVh0U29mdHdhcmUAd3d3Lmlua3NjYXBlLm9yZ5vuPBoAAAPESURBVHic7d1NjF1zGMfx75jW0ExIKxUTJBovqYqXBYJKWhpiQSJY0CYiNlQssGFpWbEhNsJGLIgNXWgtpAsskFAJiZd4l8pU0CKNlk6nFv9MoiEzz+H875P7P99Pcnaz+CXPM/fOnN+5/wuSJEmSJEmSJEmSJEmSJEmSJEmSxs9kdoAxNwmsBzYBpwPfAUdSE2lkzgY+BI7+7foKuDgzlEbjQmCWY4e/cO0BpvOiqbYrgH38+/AXrtvT0nV0XHaAMbMJeB1YucTPrR1Bll64AHE3AzuIvbz/UDmLRuxO4DCLv+wvXL8Aq3Niqob7gXliwz8I3JATUzU8TGzwR4EDwHU5MdW3CeBx4sPfB1yZklS9mwSeIT78WeCilKTq3fHAS8SH/w1wbkZQ9W8FsJP48D8BzkhJqt5NA7uID/89/FevGauAd4gP/w3gpJSk6t0M8BHx4e8ATkxJqt6tAb4gPvwXgeUpSdW7C4DviQ//aexNmnEZ8BPx4T9JuTGkBmwEfiM+/G0pKVXFTZSyJjL4eeCBnJiqYQvxOncOuCslpaq4j/KkbmT4h4BbcmKqBuvcgbLOHbBJ4Fniw7fObUjXOvdr4JyUpOrdCuA14sP/GOvcZpwMvEV8+Na5DTkV2E18+Na5Dela576KdW4z1gBfEh++dW5DrHMHrGuduw3r3GZcg3XuYF1NKWsigz8CbM2JqVo+IDb8P4HNSRlVyWpiwz9IefBDQePyl3E05xxlCdSg6A2fQ5TTPNSYaynv75ElOEw51UONuRH4ndgSzAMP5sRUTRuAX/FewKBdCvxIfAmewruBzVlHOZUzugTPA8tSkqqarh/w3A5MpSRVNTP889Dmxa5deJZvc1YBbxNfgjcpj5GpIdOUc3yjS/A+5XEyNWQKeIX4EnwKnJmSVNUsA54jvgTfAudlBFU9E5SDHaJLsBe4JCWpqpkAHiO+BPuBq1KSqqqunxC+PiemarqX+BkBfwC35cRUTXcQr5PngLtzYqqmrnXyQzkxVdMGrJMH77/UyePy/KSCzsc6efDOAj4nvgTbgRMygqqe07BOHryVdKuT36VU0GpI1zp5N9bJzZkCXia+BNbJDbJOFhPAE8SXwDq5UY8SX4L9wPqUlKrqEeJLcIDypRRqzFbidfLPwCk5MVXTZuJ18j1JGTuz4Ih7AbiVcv7AUmYqZ1GijSx9UtmWrHAajcXOKpzFs4gHYR3wGccOfw9weWaorvzM/P+znPKWsJbym7+T8siZJEmSJEmSJEmSJEmSJEmSJEmSJFX0Fy3JG1adekoFAAAAAElFTkSuQmCC" alt="Previous" style={{
-                      width: '20px',
-                      height: '20px',
-                      objectFit: 'contain',
-                      marginRight: '2px',
-                      marginLeft: '-7px'
-                    }}></img>
-                    Prevs
-                  </button>
-                  <span>
-                    Page {currentPage} of {totalPages}
-                  </span>
-                  <button
-                    className="secondary-button !h-[35px] !py-[10px] !px-[10px] flex justify-center items-center"
-                    onClick={() =>
-                      onPageChange(Math.min(totalPages, currentPage + 1))
-                    }
-                    disabled={currentPage >= totalPages}
-                  >
-
-                    Next
-                    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAADsQAAA7EB9YPtSQAAABl0RVh0U29mdHdhcmUAd3d3Lmlua3NjYXBlLm9yZ5vuPBoAAAPMSURBVHic7d1JiBwFFMbx/0xGJ5C4JG5xTVAxCiKiUcQtIAEXvBmDycGDiMkp4IZevelBRIzgRRH14MEdRFRUiOIGyhiNRoWEaHBFE3fiMu2hCRgxzquhXz+q+v+DOs0cPniPXuqrqgZJkiRJkiRJkiRJkiRJkiRJkiRJ7TOnOsAsHA2sBpYB+wE7auNomK4DfgN6/zieBQ6qDKXhOB/4i72Hv+d4BzisLpqG4X7+e/h7jg+BY8rSKd1G/n8BesA24MSqgG00Xh2ggS8D/7MEeBU4LTeKKlwETDPzq0AP+B44pyamMt1MbAF6wE/AipqYyrSOfX8b+PexG7iiJqYyrQF+J7YEfwLX1MRUpsuBX4ktwTRwfU1MZVoO/ED8c8HtNTGVaRnwLfEluAcYK0mqNKfQL4WiS/AQMFGSVGmWAJ8SX4KngMmKoMqzCNhEfAleAuaXJFWaBcAbxJfgTWBhSVKlmQ+8SHwJ3gUOL0mqNJPAk8SXYAtwbElSpZkAHiS+BNuBkyqCKs8YcDfxJfgKOL0kqdKMAXcQX4KdwLklSZXqFuJL8DNwcU1MZWpaJ6+sialMq7FOHnlN6+QbamIq03Ksk0febOrkNl1NrQDrZM2qTp5bEVR5rJPVuE5+C+vkzmlaJ78PHFmSVGkmgSeIL4F1cgdZJ4tx4D7iS7CDFr0dtPEZQcPWo/8Ymrn0n1IykwPpv308lxlKNW4l9iqwuSpgU57SbCb6nX86NYWGbhzYQPxzwJ01MZVhgv65/+jwtwGHliTVwO0PPEZ8+FuBE0qSauDmAc8TH/5m4KiSpBq4BcDrxIf/NnBISVIN3BHAFPHhvwIcUJJUA7cY+IT48J/BawI642Tgc+LDfwSvCuqMM4BviA//XjyJ1hkXALuID98rgzvkMprdG3BTTUxluIpmdwddWxNTGa4G/iA2/N3AqpqYyrCe+FPHfwEuqYmpDE1uD99F7AIQtcAYcBfx4X8HnF2SVAM3B3iA+PC/AE4tSaqBmwQeJz78rcDxJUk1cPOAF4gP/wOsczvDOneELQLeIz78l7HO7YzFNKtzn8Y6tzOa1rkPY53bGWfSrM7dgHVuZ1yID3oaWU3r3BtrYiqDde4IW0uzx71eWRNTGaxzR9htxD/s7QTOq4mpDJcSH/7X+KMPnRO9SXM7sLQooxJtZObhfwwcVxWwjdp0NmzLDH+fon9S6LMhZFGBs9j3lbyvAQfXRdOwrAF+ZO/hP0r/4g/NQht/Rn0hsIL+tX5TwEe1cSRJkiRJkiRJkiRJkiRJkiRJkiRp2P4GBGMa775ZD4wAAAAASUVORK5CYII=" alt="Next"
-                      style={{
-                        width: '20px',
-                        height: '20px',
-                        objectFit: 'contain',
-                        marginLeft: '2px',
-                        marginRight: '-7px'
-                      }}
-
-                    ></img>
-                  </button>
-                </div>
-              </div>
-            )} */}
-        </div>
-      )}
-
-      {/* Main Content with Sidebar */}
-      <div style={{ position: "relative", width: "100%", minWidth: 0 }}>
-
-        {/* Table Content */}
-        <div
-          style={{
-            flex: 1,
-            width: "100%",
-            minWidth: 0,
-          }}
-        >
-          <div
-            className="contacts-table-wrapper "
-            style={{
-              width: "100%",
-              maxWidth: "100%",
-              overflowX: "auto",
-              overflowY: "hidden",
-            }}
-          >
-            <table
-              className="contacts-table"
-              style={{
-                minWidth: "100%",
-                width: "max-content",
-              }}
-            >
-              <thead>
-                <tr>
-                  {visibleColumns.map((column) => (
-                    <th key={column.key}  onClick={() => column.key !== "checkbox" && handleSort(column.key)}
-    style={{ cursor: column.key !== "checkbox" ? "pointer" : "default", width: column.width, maxWidth: "275px", overflow: "hidden", wordBreak: "break-word", whiteSpace: "normal" }}>
-                      {column.key === "checkbox" ? (
-                        <input
-                          type="checkbox"
-                          checked={
-                            filteredData.length > 0 &&
-                            filteredData.every((item) =>
-                              selectedItems?.has(item[primaryKey]?.toString())
-                            )
-                          }
-                          onChange={(e) => handleSelectAll(e.target.checked)}
-                        />
-                      ) : (
-                        // First check columnNameMap, then fallback to column.label
-                        columnNameMap?.[column.key] || column.label
-                      )}
-                      {sortConfig.key === column.key ? (sortConfig.direction === "asc" ? " ▲" : " ▼") : ""}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {isLoading ? (
-                  <tr>
-                    <td colSpan={visibleColumns.length} className="text-center">
-                      Loading...
-                    </td>
-                  </tr>
-                ) : displayData.length === 0 ? (
-                  <tr>
-                    <td colSpan={visibleColumns.length} className="text-center">
-                      {search
-                        ? "No items found matching your search."
-                        : "No items found."}
-                    </td>
-                  </tr>
-                ) : (
-                  displayData.map((item, index) => (
-                    <tr
-                      key={item[primaryKey]}
-                      className={
-                        selectedItems?.has(item[primaryKey]?.toString())
-                          ? "selected"
-                          : ""
-                      }
-                    >
-                      {visibleColumns.map((column) => (
-                        <td key={column.key} style={{ maxWidth: "275px", overflow: "hidden", wordBreak: "break-word", whiteSpace: "normal" }}>
-                          {getFormattedValue(item, column, index)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pagination */}
-          {/* {paginated &&
-            filteredData.length > 0 &&
-            typeof onPageChange === "function" && (
-              <div className="pagination-wrapper d-flex justify-between align-center mt-20">
-                <div className="pagination-info">
-                  Showing {(currentPage - 1) * pageSize + 1} to{" "}
-                  {Math.min(currentPage * pageSize, filteredData.length)} of{" "}
-                  {filteredData.length} items
-                </div>
-                <div className="pagination-controls d-flex align-center gap-10 ">
-                  <button
-                    className="secondary-button flex justify-center items-center !px-[10px] h-[35px]"
-                    onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-                    disabled={currentPage === 1}
-                  >
-                    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAADsQAAA7EB9YPtSQAAABl0RVh0U29mdHdhcmUAd3d3Lmlua3NjYXBlLm9yZ5vuPBoAAAPESURBVHic7d1NjF1zGMfx75jW0ExIKxUTJBovqYqXBYJKWhpiQSJY0CYiNlQssGFpWbEhNsJGLIgNXWgtpAsskFAJiZd4l8pU0CKNlk6nFv9MoiEzz+H875P7P99Pcnaz+CXPM/fOnN+5/wuSJEmSJEmSJEmSJEmSJEmSJEmSxs9kdoAxNwmsBzYBpwPfAUdSE2lkzgY+BI7+7foKuDgzlEbjQmCWY4e/cO0BpvOiqbYrgH38+/AXrtvT0nV0XHaAMbMJeB1YucTPrR1Bll64AHE3AzuIvbz/UDmLRuxO4DCLv+wvXL8Aq3Niqob7gXliwz8I3JATUzU8TGzwR4EDwHU5MdW3CeBx4sPfB1yZklS9mwSeIT78WeCilKTq3fHAS8SH/w1wbkZQ9W8FsJP48D8BzkhJqt5NA7uID/89/FevGauAd4gP/w3gpJSk6t0M8BHx4e8ATkxJqt6tAb4gPvwXgeUpSdW7C4DviQ//aexNmnEZ8BPx4T9JuTGkBmwEfiM+/G0pKVXFTZSyJjL4eeCBnJiqYQvxOncOuCslpaq4j/KkbmT4h4BbcmKqBuvcgbLOHbBJ4Fniw7fObUjXOvdr4JyUpOrdCuA14sP/GOvcZpwMvEV8+Na5DTkV2E18+Na5Dela576KdW4z1gBfEh++dW5DrHMHrGuduw3r3GZcg3XuYF1NKWsigz8CbM2JqVo+IDb8P4HNSRlVyWpiwz9IefBDQePyl3E05xxlCdSg6A2fQ5TTPNSYaynv75ElOEw51UONuRH4ndgSzAMP5sRUTRuAX/FewKBdCvxIfAmewruBzVlHOZUzugTPA8tSkqqarh/w3A5MpSRVNTP889Dmxa5deJZvc1YBbxNfgjcpj5GpIdOUc3yjS/A+5XEyNWQKeIX4EnwKnJmSVNUsA54jvgTfAudlBFU9E5SDHaJLsBe4JCWpqpkAHiO+BPuBq1KSqqqunxC+PiemarqX+BkBfwC35cRUTXcQr5PngLtzYqqmrnXyQzkxVdMGrJMH77/UyePy/KSCzsc6efDOAj4nvgTbgRMygqqe07BOHryVdKuT36VU0GpI1zp5N9bJzZkCXia+BNbJDbJOFhPAE8SXwDq5UY8SX4L9wPqUlKrqEeJLcIDypRRqzFbidfLPwCk5MVXTZuJ18j1JGTuz4Ih7AbiVcv7AUmYqZ1GijSx9UtmWrHAajcXOKpzFs4gHYR3wGccOfw9weWaorvzM/P+znPKWsJbym7+T8siZJEmSJEmSJEmSJEmSJEmSJEmSJFX0Fy3JG1adekoFAAAAAElFTkSuQmCC" alt="Previous" style={{
-                      width: '20px',
-                      height: '20px',
-                      objectFit: 'contain',
-                      marginRight: '2px',
-                      marginLeft: '-7px'
-                    }}></img>
-                    Prev
-                  </button>
-                  <span>
-                    Page {currentPage} of {totalPages}
-                  </span>
-                  <button
-                    className="secondary-button !h-[35px] !py-[10px] !px-[10px] flex justify-center items-center"
-                    onClick={() =>
-                      onPageChange(Math.min(totalPages, currentPage + 1))
-                    }
-                    disabled={currentPage >= totalPages}
-                  >
-
-                    Next
-                    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAABHNCSVQICAgIfAhkiAAAAAlwSFlzAAADsQAAA7EB9YPtSQAAABl0RVh0U29mdHdhcmUAd3d3Lmlua3NjYXBlLm9yZ5vuPBoAAAPMSURBVHic7d1JiBwFFMbx/0xGJ5C4JG5xTVAxCiKiUcQtIAEXvBmDycGDiMkp4IZevelBRIzgRRH14MEdRFRUiOIGyhiNRoWEaHBFE3fiMu2hCRgxzquhXz+q+v+DOs0cPniPXuqrqgZJkiRJkiRJkiRJkiRJkiRJkiRJ7TOnOsAsHA2sBpYB+wE7auNomK4DfgN6/zieBQ6qDKXhOB/4i72Hv+d4BzisLpqG4X7+e/h7jg+BY8rSKd1G/n8BesA24MSqgG00Xh2ggS8D/7MEeBU4LTeKKlwETDPzq0AP+B44pyamMt1MbAF6wE/AipqYyrSOfX8b+PexG7iiJqYyrQF+J7YEfwLX1MRUpsuBX4ktwTRwfU1MZVoO/ED8c8HtNTGVaRnwLfEluAcYK0mqNKfQL4WiS/AQMFGSVGmWAJ8SX4KngMmKoMqzCNhEfAleAuaXJFWaBcAbxJfgTWBhSVKlmQ+8SHwJ3gUOL0mqNJPAk8SXYAtwbElSpZkAHiS+BNuBkyqCKs8YcDfxJfgKOL0kqdKMAXcQX4KdwLklSZXqFuJL8DNwcU1MZWpaJ6+sialMq7FOHnlN6+QbamIq03Ksk0febOrkNl1NrQDrZM2qTp5bEVR5rJPVuE5+C+vkzmlaJ78PHFmSVGkmgSeIL4F1cgdZJ4tx4D7iS7CDFr0dtPEZQcPWo/8Ymrn0n1IykwPpv308lxlKNW4l9iqwuSpgU57SbCb6nX86NYWGbhzYQPxzwJ01MZVhgv65/+jwtwGHliTVwO0PPEZ8+FuBE0qSauDmAc8TH/5m4KiSpBq4BcDrxIf/NnBISVIN3BHAFPHhvwIcUJJUA7cY+IT48J/BawI642Tgc+LDfwSvCuqMM4BviA//XjyJ1hkXALuID98rgzvkMprdG3BTTUxluIpmdwddWxNTGa4G/iA2/N3AqpqYyrCe+FPHfwEuqYmpDE1uD99F7AIQtcAYcBfx4X8HnF2SVAM3B3iA+PC/AE4tSaqBmwQeJz78rcDxJUk1cPOAF4gP/wOsczvDOneELQLeIz78l7HO7YzFNKtzn8Y6tzOa1rkPY53bGWfSrM7dgHVuZ1yID3oaWU3r3BtrYiqDde4IW0uzx71eWRNTGaxzR9htxD/s7QTOq4mpDJcSH/7X+KMPnRO9SXM7sLQooxJtZObhfwwcVxWwjdp0NmzLDH+fon9S6LMhZFGBs9j3lbyvAQfXRdOwrAF+ZO/hP0r/4g/NQht/Rn0hsIL+tX5TwEe1cSRJkiRJkiRJkiRJkiRJkiRJkiRp2P4GBGMa775ZD4wAAAAASUVORK5CYII=" alt="Next"
-                      style={{
-                        width: '20px',
-                        height: '20px',
-                        objectFit: 'contain',
-                        marginLeft: '2px',
-                        marginRight: '-7px'
-                      }}
-
-                    ></img>
-                  </button>
-                </div>
-              </div>
-            )} */}
-          <PaginationControls
-            currentPage={currentPage}
-            totalPages={totalPages}
-            pageSize={pageSize}
-            totalRecords={filteredData.length}
-            setCurrentPage={onPageChange}
-             setPageSize={setPageSize}
-             showPageSizeDropdown={true}
-             pageLabel="Page:"
-          />
-        </div>
-
-        {/* Column Settings Sidebar Panel */}
-        <CommonSidePanel
-          isOpen={showColumnPanel}
-          onClose={() => setShowColumnPanel(false)}
-          title="Columns"
-          width={320}
-          children={
-            <div
-              className="justify-start"
-              style={{ display: "flex", flexDirection: "column", gap: "12px" }}
-            >
-              {columns
-                .filter((col) => col.key !== "checkbox")
-                .map((column) => (
-                  <label
-                    key={column.key}
-                    className="items-start"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      padding: "10px 12px",
-                      border: "1px solid #e0e0e0",
-                      borderRadius: "6px",
-                      cursor: "pointer",
-                      fontSize: "14px",
-                      backgroundColor: column.visible ? "#f0f7ff" : "#f9f9f9",
-                      transition: "background-color 0.2s ease",
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={column.visible}
-                      onChange={() => toggleColumnVisibility(column.key)}
-                      style={{
-                        marginRight: "12px",
-                        transform: "scale(1.2)",
-                      }}
-                    />
-                    <div style={{ flex: 1 }}>
-                      <span
-                        style={{
-                          fontWeight: column.visible ? "500" : "400",
-                          color: column.visible ? "#333" : "#666",
-                          display: "block",
-                        }}
-                      >
-                        {columnNameMap?.[column.key] || column.label}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: "12px",
-                          color: "#888",
-                          textTransform: "capitalize",
-                        }}
-                      >
-                        {/* {column.type} • {column.key} */}
-                      </span>
-                    </div>
-                    {column.visible && (
-                      <span
-                        style={{
-                          color: "#28a745",
-                          fontSize: "12px",
-                        }}
-                      >
-                        ✓
-                      </span>
-                    )}
-                  </label>
-                ))}
-            </div>
-          }
-          footerContent={
-            <div
-              style={{
-                padding: "12px",
-                background: "#f8f9fa",
-                borderRadius: "6px",
-                fontSize: "14px",
-                color: "#666",
-                width: "100%",
-              }}
-            >
-              <div>
-                Total columns:{" "}
-                {columns.filter((c) => c.key !== "checkbox").length}
-              </div>
-              <div>
-                Visible:{" "}
-                {
-                  columns.filter((c) => c.visible && c.key !== "checkbox")
-                    .length
-                }
-              </div>
-              <div>
-                Hidden:{" "}
-                {
-                  columns.filter((c) => !c.visible && c.key !== "checkbox")
-                    .length
-                }
-              </div>
-            </div>
-          }
-        />
+        )}
       </div>
-    </>
+
+      {/* Keep the fixed bar outside scrolling table containers. */}
+      {typeof document !== "undefined" && createPortal(renderBulkBar(), document.body)}
+
+      {/* Column visibility side panel */}
+      <CommonSidePanel
+        isOpen={showColumnPanel}
+        onClose={() => setShowColumnPanel(false)}
+        title="Columns"
+        width={360}
+        children={
+          <div className="dt-cols-panel">
+            <input
+              className="dt-cols-panel__search"
+              type="search"
+              value={columnSearch}
+              onChange={(e) => setColumnSearch(e.target.value)}
+              placeholder="Search columns"
+              aria-label="Search columns"
+            />
+            <div className="dt-cols-panel__actions">
+              <button
+                className="dt-link-btn"
+                onClick={() => {
+                  const updated = [
+                    ...columns.filter((c) => c.key === "checkbox" || c.visible),
+                    ...columns.filter((c) => c.key !== "checkbox" && !c.visible).map((c) => ({ ...c, visible: true })),
+                  ];
+                  setColumns(updated);
+                  onColumnsChange?.(updated);
+                }}
+              >
+                Select all
+              </button>
+              <span className="dt-muted">·</span>
+              <button
+                className="dt-link-btn dt-link-btn--muted"
+                onClick={() => {
+                  // Restore the original sequence as well as default visibility.
+                  const natural = naturalOrderRef.current;
+                  const ordered = natural.length > 0
+                    ? [...columns].sort((a, b) => natural.indexOf(a.key) - natural.indexOf(b.key))
+                    : columns;
+
+                  const updated = ordered.map((c) =>
+                    c.key === "checkbox" ? c : { ...c, visible: getDefaultVisibility(c.key, c.type) }
+                  );
+
+                  setColumns(updated);
+
+                  // onResetColumns clears the stored layout; falling back to
+                  // onColumnsChange would just save the defaults straight back.
+                  if (onResetColumns) onResetColumns();
+                  else onColumnsChange?.(updated);
+                }}
+              >
+                Reset to default
+              </button>
+            </div>
+
+            <p className="dt-cols-panel__hint">
+              Drag the handle to change the column order. Your layout is saved for
+              everyone on this account and applies to every list and segment.
+            </p>
+
+            <div className="dt-cols-panel__list">
+              {panelColumns.map((column) => (
+                <div
+                  key={column.key}
+                  className={
+                    "dt-col-row" +
+                    (column.visible ? " is-on" : "") +
+                    (dragKey === column.key ? " is-dragging" : "") +
+                    (dragOverKey === column.key && dragKey !== column.key ? " is-drop-target" : "")
+                  }
+                  draggable
+                  onDragStart={(e) => {
+                    setDragKey(column.key);
+                    e.dataTransfer.effectAllowed = "move";
+                    // Firefox only starts a drag when data is set.
+                    e.dataTransfer.setData("text/plain", column.key);
+                  }}
+                  onDragOver={(e) => {
+                    if (columns.find((c) => c.key === dragKey)?.visible !== column.visible) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverKey !== column.key) setDragOverKey(column.key);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = dragKey || e.dataTransfer.getData("text/plain");
+                    moveColumn(from, column.key);
+                    setDragKey(null);
+                    setDragOverKey(null);
+                  }}
+                  onDragEnd={() => { setDragKey(null); setDragOverKey(null); }}
+                  onClick={() => toggleColumn(column.key)}
+                >
+                  <span
+                    className="dt-col-row__grip"
+                    aria-hidden="true"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12">
+                      <circle cx="5.5" cy="3"  r="1.35" fill="currentColor"/>
+                      <circle cx="10.5" cy="3"  r="1.35" fill="currentColor"/>
+                      <circle cx="5.5" cy="8"  r="1.35" fill="currentColor"/>
+                      <circle cx="10.5" cy="8"  r="1.35" fill="currentColor"/>
+                      <circle cx="5.5" cy="13" r="1.35" fill="currentColor"/>
+                      <circle cx="10.5" cy="13" r="1.35" fill="currentColor"/>
+                    </svg>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="dt-checkbox"
+                    checked={column.visible}
+                    aria-label={columnNameMap?.[column.key] || column.label}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleColumn(column.key)}
+                  />
+                  <div className="dt-col-row__text">
+                    <div className="dt-col-row__label">
+                      {columnNameMap?.[column.key] || column.label}
+                    </div>
+                    <div className="dt-col-row__type">{column.type || "text"}</div>
+                  </div>
+                  {column.visible && (
+                    <svg viewBox="0 0 24 24" className="dt-col-row__check">
+                      <path fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" d="m5 12 5 5 9-11"/>
+                    </svg>
+                  )}
+                </div>
+              ))}
+              {columnSearchTerm && panelColumns.length === 0 && <p className="dt-cols-panel__empty">No columns found.</p>}
+            </div>
+          </div>
+        }
+        footerContent={
+          <div className="dt-cols-footer">
+            <div>
+              Visible: <strong>{columns.filter((c) => c.visible && c.key !== "checkbox").length}</strong>
+            </div>
+            <div>
+              Hidden: <strong>{columns.filter((c) => !c.visible && c.key !== "checkbox").length}</strong>
+            </div>
+          </div>
+        }
+      />
+    </GridDetailModeProvider>
   );
 };
+
+// ---------- Internal helper ----------
+/**
+ * Applies a saved client layout to a column list: visibility from the layout,
+ * order from the layout's position. Columns the layout has never seen (a new
+ * custom attribute, a newly returned field) keep their default visibility and
+ * are appended after the saved ones. The selection checkbox always leads.
+ */
+function applyLayout(cols: ColumnConfig[], layout: ColumnPreference[]): ColumnConfig[] {
+  if (!layout || layout.length === 0) return cols;
+
+  const positionByKey = new Map<string, ColumnPreference>();
+  layout.forEach((pref, index) => {
+    positionByKey.set(pref.columnKey, { ...pref, sortOrder: index });
+  });
+
+  const checkbox: ColumnConfig[] = [];
+  const saved: ColumnConfig[]    = [];
+  const appended: ColumnConfig[] = [];
+
+  cols.forEach((col) => {
+    if (col.key === "checkbox") { checkbox.push(col); return; }
+
+    const pref = positionByKey.get(col.key);
+    if (pref) saved.push({ ...col, visible: pref.isVisible });
+    else appended.push(col);
+  });
+
+  saved.sort(
+    (a, b) => (positionByKey.get(a.key)!.sortOrder) - (positionByKey.get(b.key)!.sortOrder)
+  );
+
+  return [...checkbox, ...saved, ...appended];
+}
 
 export default DynamicContactsTable;

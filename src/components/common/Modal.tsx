@@ -27,12 +27,23 @@ const Modal: React.FC<ModalProps> = ({
         className={`modal-content ${
           !size || dynamicSize.width ? "" : size // only apply class if not numeric
         }`}
-        style={dynamicSize}
+        style={{ ...dynamicSize, position: "relative" }}
       >
         {children}
          {buttonLabel && (
           <button
-            className="absolute top-31 right-20 bg-green-600 text-white px-4 py-1 rounded-md hover:bg-green-700"
+            type="button"
+            className="absolute top-3 right-10"
+            style={{
+              padding: "10px 24px",
+              background: "#f8fafc",
+              color: "#374151",
+              border: "1px solid #d1d5db",
+              borderRadius: 6,
+              cursor: "pointer",
+              fontSize: 14,
+              fontWeight: 500,
+            }}
             onClick={closeModal}
           >
             {buttonLabel}
