@@ -21,6 +21,7 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
   const [selected, setSelected] = useState<string[]>([]);
   const [format, setFormat] = useState<DownloadFormat>("xlsx");
   const [search, setSearch] = useState("");
+  const [columnTab, setColumnTab] = useState<"system" | "custom">("system");
   const exportContacts = useMemo(() => contactScope === "chosen"
     ? contacts.filter((contact) => chosenIds?.includes(String(contact.id))) : contacts, [contactScope, contacts, chosenIds]);
   const populated = useMemo(() => columns.filter((column) => exportContacts.some((contact) => {
@@ -31,10 +32,12 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
     : mode === "all" ? columns.map((column) => column.key) : selected;
 
   useEffect(() => {
-    if (isOpen) { setContactScope("all"); setMode("populated"); setSelected([]); setFormat("xlsx"); setSearch(""); }
+    if (isOpen) { setContactScope("all"); setMode("populated"); setSelected([]); setFormat("xlsx"); setSearch(""); setColumnTab("system"); }
   }, [isOpen]);
 
-  const visibleColumns = columns.filter((column) => column.header.toLowerCase().includes(search.toLowerCase()));
+  const visibleColumns = columns.filter((column) =>
+    column.key.startsWith("custom_") === (columnTab === "custom") &&
+    column.header.toLowerCase().includes(search.toLowerCase()));
   return <CommonSidePanel isOpen={isOpen} onClose={onClose} title="Download contacts" width={520}
     footerContent={<>
       <span className="text-sm font-medium">{loading ? "Loading contacts..." : `${exportContacts.length.toLocaleString()} contacts · ${activeKeys.length} columns`}</span>
@@ -61,6 +64,14 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
       <p className="mt-1 text-xs text-gray-500">{columns.length - populated.length} completely empty columns will be excluded.</p> :
       mode === "all" ? <p className="mt-1 text-xs text-gray-500">Empty columns will also be included.</p> :
       <div className="mt-3 rounded-lg border border-gray-200 p-3">
+        <div className="mb-3 flex border-b border-gray-200" role="tablist" aria-label="Column types">
+          {(["system", "custom"] as const).map((tab) => <button key={tab} type="button" role="tab"
+            aria-selected={columnTab === tab} onClick={() => { setColumnTab(tab); setSearch(""); }}
+            className={`flex-1 border-b-2 pb-2 text-sm font-semibold ${columnTab === tab
+              ? "border-[#238552] text-[#238552]" : "border-transparent text-gray-500 hover:text-[#238552]"}`}>
+            {tab === "system" ? "System columns" : "Custom columns"}
+          </button>)}
+        </div>
         <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search columns..."
           className="mb-2 w-full rounded border border-gray-300 p-2 text-sm" />
         <div className="mb-2 flex gap-4 text-xs text-[#238552]">
@@ -68,16 +79,17 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
           <button type="button" onClick={() => setSelected(columns.map((column) => column.key))}>Select all</button>
           <button type="button" onClick={() => setSelected([])}>Clear</button>
         </div>
-        <div className="max-h-64 overflow-y-auto border-t border-gray-100 pt-2">
-          {visibleColumns.map((column) => <label key={column.key} className="flex items-center gap-2 py-1 text-sm">
+        <div className="max-h-64 overflow-y-auto overscroll-contain border-t border-gray-100 pt-2 pb-4">
+          {visibleColumns.map((column) => <label key={column.key} className="flex min-h-8 items-center gap-2 py-1 text-sm">
             <input type="checkbox" checked={selected.includes(column.key)} onChange={(event) => setSelected((current) => event.target.checked
               ? [...current, column.key] : current.filter((key) => key !== column.key))} />
-            <span className="flex-1">{column.header}</span>
-            <span className="text-xs text-gray-500">{exportContacts.length ? Math.round(100 * exportContacts.filter((contact) => {
+            <span className="min-w-0 flex-1 break-words">{column.header}</span>
+            <span className="shrink-0 text-xs text-gray-500">{exportContacts.length ? Math.round(100 * exportContacts.filter((contact) => {
               const value = column.getValue ? column.getValue(contact) : contact[column.key];
               return value !== null && value !== undefined && value !== "";
             }).length / exportContacts.length) : 0}%</span>
           </label>)}
+          {visibleColumns.length === 0 && <p className="py-2 text-sm text-gray-500">No columns found.</p>}
         </div>
       </div>}
     <fieldset className="mt-5 flex gap-6 text-sm">
