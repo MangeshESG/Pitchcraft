@@ -1018,11 +1018,11 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   const selectedCount = selectedItems?.size ?? 0;
 
   /**
-   * Whether the selection takes over the toolbar row.
+   * Whether selected rows have an inline action bar.
    *
    * Only for grids that gave the bar something to do. On a grid with no bulk
-   * actions the bar would be a count and a Clear link that had swallowed the
-   * search box, so those keep the toolbar and the floating bar at the foot.
+   * actions the bar would be only a count and Clear link, so those use the
+   * floating bar at the foot.
    */
   const hasInlineSelectionBar =
     selectedCount > 0 &&
@@ -1145,7 +1145,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
         )}
       </div>
 
-      {/* Selection bar — stands in for the toolbar while rows are ticked. */}
+      {/* Selection actions stay separate from the toolbar and pagination. */}
       {hasInlineSelectionBar && (
         <div className="dt-selbar">
           <span className="dt-selbar__count">
@@ -1215,8 +1215,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
         </div>
       )}
 
-      {/* Toolbar */}
-      {!hideSearch && !hasInlineSelectionBar && (
+      {/* Keep search, columns and pagination available while contacts are selected. */}
+      {!hideSearch && (
         <div className="dt-toolbar">
           <div className="dt-toolbar__left">
             <div className="dt-search">

@@ -543,9 +543,7 @@
 
 /* ============ SELECTION BAR ============ */
 /*
- * Takes the toolbar's place while rows are ticked, so the actions sit on the
- * row the user is already looking at rather than in a strip of their own above
- * the grid with the toolbar still underneath it.
+ * Shows selected-row actions while the toolbar and pagination remain available.
  */
 .dt-selbar {
   display: flex; align-items: center; flex-wrap: wrap;

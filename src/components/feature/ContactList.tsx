@@ -9,7 +9,6 @@ import {
   BulkEditActionIcon,
   CloneActionIcon,
   DeleteActionIcon,
-  DownloadActionIcon,
   SegmentActionIcon,
   UnsubscribeActionIcon,
 } from "./contactBulkActionIcons";
@@ -2565,16 +2564,6 @@ const formatTimeIST = formatUserTime;
     }
 
     actions.push({
-      key: "download",
-      label: "Download",
-      icon: <DownloadActionIcon />,
-      onClick: (ids) => {
-        if (viewMode === "detail" && selectedDataFileForView) handleDownloadList(selectedDataFileForView, ids);
-        else if (segmentViewMode === "detail" && selectedSegmentForView) handleDownloadSegment(selectedSegmentForView, ids);
-      },
-    });
-
-    actions.push({
       key: "delete",
       label: "Delete",
       icon: <DeleteActionIcon />,
@@ -3186,6 +3175,12 @@ const filterFields: any = useMemo(() => {
                   onRefresh={() => {
                     if (selectedDataFileForView) {
                       return fetchDetailContacts("list", selectedDataFileForView);
+                    }
+                  }}
+                  onDownload={() => {
+                    if (selectedDataFileForView) {
+                      handleDownloadList(selectedDataFileForView,
+                        detailSelectedContacts.size ? Array.from(detailSelectedContacts) : undefined);
                     }
                   }}
                   isRefreshing={isLoadingDetail}
@@ -4099,6 +4094,12 @@ const filterFields: any = useMemo(() => {
                   onRefresh={() => {
                     if (selectedSegmentForView) {
                       return fetchDetailContacts("segment", selectedSegmentForView);
+                    }
+                  }}
+                  onDownload={() => {
+                    if (selectedSegmentForView) {
+                      handleDownloadSegment(selectedSegmentForView,
+                        detailSelectedContacts.size ? Array.from(detailSelectedContacts) : undefined);
                     }
                   }}
                   isRefreshing={isLoadingDetail}
