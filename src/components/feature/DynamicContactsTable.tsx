@@ -1195,8 +1195,6 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
               </button>
             ))}
 
-          <span className="dt-selbar__spacer" />
-
           {(bulkActions ?? [])
             .filter((action) => action.danger)
             .map((action) => (
@@ -1212,11 +1210,38 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                 {action.label}
               </button>
             ))}
+
+          <span className="dt-selbar__spacer" />
+          <button type="button" className="dt-btn-tertiary" onClick={() => { setColumnSearch(""); setShowColumnPanel(true); }}>
+            <svg viewBox="0 0 24 24" width="14" height="14">
+              <rect x="3" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <rect x="11" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <rect x="19" y="4" width="2" height="16" rx="1" fill="currentColor" />
+            </svg>
+            Columns
+            <span className="dt-muted dt-num">
+              {visibleColumns.filter((column) => column.key !== "checkbox").length}/{columns.filter((column) => column.key !== "checkbox").length}
+            </span>
+          </button>
+          {paginated && totalRecords > 0 && <div className="dt-selbar__pagination">
+            <PaginationControls
+              currentPage={currentPage}
+              totalPages={totalPages}
+              pageSize={pageSize}
+              totalRecords={totalRecords}
+              setCurrentPage={onPageChange}
+              setPageSize={(size: any) => { setPageSize(size); onPageSizeChange?.(size); }}
+              showPageSizeDropdown={!serverSidePagination || Boolean(onPageSizeChange)}
+              pageSizeOptions={serverSidePagination ? [10, 20, 30, 40, 50, 100, 200, "All"] : undefined}
+              pageLabel="Page:"
+              showInfo={false}
+            />
+          </div>}
         </div>
       )}
 
-      {/* Keep search, columns and pagination available while contacts are selected. */}
-      {!hideSearch && (
+      {/* The normal toolbar returns when the selection is cleared. */}
+      {!hideSearch && !hasInlineSelectionBar && (
         <div className="dt-toolbar">
           <div className="dt-toolbar__left">
             <div className="dt-search">
