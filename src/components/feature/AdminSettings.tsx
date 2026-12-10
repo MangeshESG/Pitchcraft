@@ -4,6 +4,7 @@ import AiModelSettings from "./AiModelSettings";
 import SecuritySettings from "./SecuritySettings";
 import PromptSettings from "./PromptSettings";
 import ValidationSettings from "./ValidationSettings";
+import EmailPatternSettings from "./EmailPatternSettings";
 import AdminAccountSettings from "./AdminAccountSettings";
 import AdminCreditSettings from "./AdminCreditSettings";
 import { fetchIsSuperAdmin } from "../../utils/superAdminRequest";
@@ -25,6 +26,7 @@ type AdminTab =
   | "AiModels"
   | "Prompts"
   | "Validation"
+  | "EmailPatterns"
   | "Security"
   | "Accounts"
   | "Credits";
@@ -63,6 +65,12 @@ const TABS: { key: AdminTab; label: string; description: string }[] = [
     label: "Validation",
     description:
       "Tuning for the Audience Assurance checks. These settings apply to every client and take effect on the next run.",
+  },
+  {
+    key: "EmailPatterns",
+    label: "Email patterns",
+    description:
+      "What the known email pattern stage has learned about each company's email format, and the controls to correct it.",
   },
   {
     key: "Accounts",
@@ -140,6 +148,7 @@ const AdminSettings: React.FC<AdminSettingsProps> = ({ selectedClient }) => {
           {adminSubTab === "AiModels" && <AiModelSettings />}
           {adminSubTab === "Prompts" && <PromptSettings />}
           {adminSubTab === "Validation" && <ValidationSettings />}
+          {adminSubTab === "EmailPatterns" && <EmailPatternSettings />}
           {adminSubTab === "Security" && <SecuritySettings />}
           {adminSubTab === "Accounts" && isSuperAdmin && <AdminAccountSettings />}
           {adminSubTab === "Credits" && isSuperAdmin && <AdminCreditSettings />}

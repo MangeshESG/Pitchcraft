@@ -774,6 +774,8 @@ export const runValidation = async (request: {
    * presets existed, and what the extension still gets by never sending it.
    */
   stages?: string[];
+  /** Email check only: the preset's branching flow, when it has one. */
+  flow?: import("./emailEnrichment").EmailFlow | null;
   requestedBy?: string;
 }): Promise<ValidationJob> => {
   const json = await postJson(

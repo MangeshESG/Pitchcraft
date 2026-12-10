@@ -30,6 +30,7 @@ import {
 } from "../../../api/contactValidation";
 import {
   EmailEnrichmentPreset,
+  EmailFlow,
   EmailStage,
   deleteEmailPreset,
   fetchEmailPresets,
@@ -38,6 +39,8 @@ import {
   setDefaultEmailPreset,
 } from "../../../api/emailEnrichment";
 import { DEFAULT_CHECK_BY_MODE, RunMode, modeForCheck } from "./checkGroups";
+import EmailFlowEditor from "./EmailFlowEditor";
+import { checkFlow, flowFromStages, flowStageKeys } from "./emailFlow";
 
 interface ValidationRunPanelProps {
   isOpen: boolean;
@@ -274,6 +277,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [emailEditorDescription, setEmailEditorDescription] = useState("");
   const [emailEditorIsSystem, setEmailEditorIsSystem] = useState(false);
   const [emailEditorStages, setEmailEditorStages] = useState<string[]>([]);
+  /**
+   * "flow" edits the preset as a branching flow of boxes and arrows; "list"
+   * as the plain ordered list. Saving in list mode saves no flow, so a preset
+   * switched back to a list runs as one.
+   */
+  const [emailEditorMode, setEmailEditorMode] = useState<"flow" | "list">("flow");
+  const [emailEditorFlow, setEmailEditorFlow] = useState<EmailFlow | null>(null);
 
   // Dragging a stage to a new place in the pipeline. Two keys rather than
   // indices: the rows are keyed by stage and the list is re-derived on every
@@ -953,6 +963,8 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         // Only the email check has stages. Sending them with any other run
         // would be recorded against a check that never reads them.
         stages: checkType === "email_verification" ? stagesForRun : undefined,
+        // A flow preset's branches travel with the run, copied like the list.
+        flow: checkType === "email_verification" ? activeEmailPreset?.flow ?? null : undefined,
       });
 
       setJob(started);
@@ -1007,6 +1019,15 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     // A new preset starts with every stage on: that is the search at its most
     // thorough, and switching stages off is the deliberate act.
     setEmailEditorStages(preset?.stages ?? emailStages.map((stage) => stage.key));
+
+    // A preset saved as a flow opens as one. A new preset starts as a flow too,
+    // drawn from every stage in the default order; an existing list preset
+    // opens as its list, and the Flow switch turns it into a flow.
+    setEmailEditorFlow(
+      preset?.flow ??
+        (preset ? null : flowFromStages(emailStages.map((stage) => stage.key), emailStages))
+    );
+    setEmailEditorMode(preset && !preset.flow ? "list" : "flow");
     setEmailEditorError(null);
     setEmailEditorReturn(from);
     setEmailPresetNotice(null);
@@ -1080,7 +1101,16 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       return;
     }
 
-    if (emailEditorStages.length === 0) {
+    const savingFlow = emailEditorMode === "flow" ? emailEditorFlow : null;
+
+    if (savingFlow) {
+      const flowCheck = checkFlow(savingFlow, emailStages);
+
+      if (flowCheck.errors.length > 0) {
+        setEmailEditorError(flowCheck.errors.join(" "));
+        return;
+      }
+    } else if (emailEditorStages.length === 0) {
       setEmailEditorError("Choose at least one stage. A preset with none could never find an address.");
       return;
     }
@@ -1096,7 +1126,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         name,
         description,
         isSystem: isAdmin ? emailEditorIsSystem : false,
-        stages: emailEditorStages,
+        // A flow's stage list is whatever its boxes use; the server works it
+        // out again and keeps the two in step.
+        stages: savingFlow ? flowStageKeys(savingFlow) : emailEditorStages,
+        flow: savingFlow,
         // Which preset is the default is a separate decision, and saving a
         // reworded one must not quietly take it away.
         isDefault: edited?.isDefault ?? false,
@@ -3547,9 +3580,28 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               </p>
             )}
 
+            {activeEmailPreset?.flow && (
+              <p
+                style={{
+                  margin: 0,
+                  padding: "9px 12px",
+                  borderRadius: 9,
+                  border: "1px solid #d8e6d4",
+                  background: "#f3f8f1",
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  color: "#2b4a2e",
+                }}
+              >
+                This preset runs as a <strong>branching flow</strong>: each stage's result
+                decides which stage runs next. Edit the preset to see the flow.
+              </p>
+            )}
+
             <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
-              The search stages run in this order and stop at the first that finds an
-              address it is confident in, so a contact rarely costs all of them. One
+              {activeEmailPreset?.flow
+                ? "The flow decides which stages a contact goes through, so most contacts cost only a few of them."
+                : "The search stages run in this order and stop at the first that finds an address it is confident in, so a contact rarely costs all of them."} One
               credit is charged per address found; a contact nobody can find costs
               nothing, and checking an address costs no credit of its own.
             </p>
@@ -3727,8 +3779,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           {emailEditorId ? "Edit preset" : "New preset"}
         </h3>
         <span style={{ fontSize: 12, color: "#56625a" }}>
-          The stages always run in order and stop at the first that finds an address.
-          Switching one off is how you trade thoroughness for cost.
+          {emailEditorMode === "flow"
+            ? "Each stage has two exits: one for when it finds an address and one for when it does not. Point each exit at the next stage, or at an ending."
+            : "The stages always run in order and stop at the first that finds an address. Switching one off is how you trade thoroughness for cost."}
         </span>
       </div>
 
@@ -3826,6 +3879,70 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         </div>
       </div>
 
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div
+          role="group"
+          aria-label="How to edit the stages"
+          style={{ display: "flex", padding: 3, background: "#eef2ec", borderRadius: 10 }}
+        >
+          {(["flow", "list"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={emailEditorMode === mode}
+              onClick={() => {
+                if (mode === emailEditorMode) return;
+
+                if (mode === "flow") {
+                  // Drawn from the list as it stands, unless a flow was already
+                  // being edited in this session.
+                  setEmailEditorFlow(
+                    (current) => current ?? flowFromStages(emailEditorStages, emailStages)
+                  );
+                } else if (emailEditorFlow) {
+                  setEmailEditorStages(flowStageKeys(emailEditorFlow));
+                }
+
+                setEmailEditorMode(mode);
+              }}
+              style={{
+                height: 32,
+                padding: "0 14px",
+                border: "none",
+                borderRadius: 8,
+                background: emailEditorMode === mode ? "#ffffff" : "transparent",
+                boxShadow: emailEditorMode === mode ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                fontFamily: "inherit",
+                fontSize: 13,
+                fontWeight: emailEditorMode === mode ? 600 : 400,
+                color: emailEditorMode === mode ? "#1f2a1f" : "#4c5a4f",
+                cursor: "pointer",
+              }}
+            >
+              {mode === "flow" ? "Flow" : "List"}
+            </button>
+          ))}
+        </div>
+
+        <span style={{ fontSize: 12, color: "#56625a" }}>
+          {emailEditorMode === "flow"
+            ? "Saved as a flow: each stage's result decides what runs next."
+            : emailEditorFlow
+              ? "Saving as a list drops the flow's branches and runs its stages in order."
+              : "Saved as a list: stages run in order."}
+        </span>
+      </div>
+
+      {emailEditorMode === "flow" && emailEditorFlow && (
+        <EmailFlowEditor
+          flow={emailEditorFlow}
+          stages={emailStages}
+          onChange={setEmailEditorFlow}
+          disabled={isSavingEmailPreset}
+        />
+      )}
+
+      {emailEditorMode === "list" && (
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         <div
           style={{
@@ -3914,6 +4031,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           </p>
         )}
       </div>
+      )}
 
       {emailEditorError && (
         <div
