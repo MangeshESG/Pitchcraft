@@ -39,6 +39,37 @@ export interface EmailStage {
   needsEmail: boolean;
 }
 
+/** What a box in a flow is. */
+export type EmailFlowNodeType = "stage" | "end_found" | "end_none";
+
+/**
+ * One box of a branching flow. A stage box has two exits: `onYes` when the
+ * stage found (or, for verification, passed) an address, `onNo` when it did
+ * not, was skipped, or failed. An exit left empty ends the search with the
+ * best address found so far.
+ */
+export interface EmailFlowNode {
+  id: string;
+  type: EmailFlowNodeType;
+  /** A stage key; only on a stage box. */
+  stage?: string | null;
+  onYes?: string | null;
+  onNo?: string | null;
+  x: number;
+  y: number;
+}
+
+/** A preset drawn as a branching flow rather than a list. */
+export interface EmailFlow {
+  version: number;
+  /** The id of the first stage box. */
+  start: string;
+  nodes: EmailFlowNode[];
+  /** Where the Start marker is drawn. */
+  startX: number;
+  startY: number;
+}
+
 export interface EmailEnrichmentPreset {
   id: number;
   clientId: number | null;
@@ -53,6 +84,11 @@ export interface EmailEnrichmentPreset {
    * pipeline.
    */
   stages: string[];
+  /**
+   * The branching flow, when the preset is drawn as one. The run then follows
+   * it and `stages` lists the stages it uses. Null for a plain list preset.
+   */
+  flow: EmailFlow | null;
 }
 
 const readJson = async (res: Response, fallback: string) => {
@@ -94,6 +130,7 @@ const toPreset = (raw: any): EmailEnrichmentPreset => ({
   isSystem: !!raw?.isSystem,
   isDefault: !!raw?.isDefault,
   stages: Array.isArray(raw?.stages) ? raw.stages : [],
+  flow: raw?.flow && Array.isArray(raw.flow.nodes) ? (raw.flow as EmailFlow) : null,
 });
 
 /**
@@ -142,6 +179,8 @@ export const saveEmailPreset = async (
     isSystem?: boolean;
     isDefault?: boolean;
     stages: string[];
+    /** Send a flow to save the preset as one; null saves it as a plain list. */
+    flow?: EmailFlow | null;
     updatedBy?: string | null;
   }
 ): Promise<EmailEnrichmentPreset> => {
@@ -154,6 +193,7 @@ export const saveEmailPreset = async (
       description: preset.description ?? null,
       isSystem: !!preset.isSystem,
       isDefault: !!preset.isDefault,
+      flow: preset.flow ?? null,
     },
     "The preset could not be saved"
   );
