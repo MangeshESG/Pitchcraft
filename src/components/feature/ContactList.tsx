@@ -65,6 +65,7 @@ import { faEdit,faTrashAlt,faCircleXmark ,faFileLines   } from "@fortawesome/fre
 import { closePanel, openPanel } from "../../slices/panelSlice";
 import { defaultButtonStyle, lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import useColumnPreferences from "../../hooks/useColumnPreferences";
+import type { ColumnSnapshot } from "../../api/columnPreferences";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
 import ValidateContactsButton from "./validation/ValidateContactsButton";
 import {
@@ -1323,6 +1324,8 @@ const formatTimeIST = formatUserTime;
   const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
   /** Same arrangement for the segment detail's builder. */
   const [isSegmentFilterOpen, setIsSegmentFilterOpen] = useState(false);
+  const [listColumns, setListColumns] = useState<ColumnSnapshot[]>([]);
+  const [segmentColumns, setSegmentColumns] = useState<ColumnSnapshot[]>([]);
 
   // Add view mode states
   const [viewMode, setViewMode] = useState<"list" | "detail">("list");
@@ -2980,6 +2983,7 @@ const filterFields: any = useMemo(() => {
                     ...VALIDATION_EXCLUDED_FIELDS,
                   ]} // Hide large/unwanted fields
                   onColumnsChange={listColumnPreferences.saveLayout}
+                  onColumnsSnapshotChange={setListColumns}
                   onResetColumns={listColumnPreferences.resetLayout}
                   persistedColumnLayout={listColumnPreferences.layout}
                   defaultVisibleColumns={defaultVisibleColumns}
@@ -3208,6 +3212,7 @@ const filterFields: any = useMemo(() => {
                           }
                           data={allDetailContacts}
                           fields={filterFields}
+                          availableColumns={listColumns.filter((column) => column.visible)}
                           onFiltered={(data) => {
                             setDetailContacts(data);
                             setDetailTotalContacts(data.length);
@@ -3225,6 +3230,8 @@ const filterFields: any = useMemo(() => {
                           clientId={effectiveUserId}
                           saveViewConfig={{
                             clientId: effectiveUserId,
+                            sourceColumns: listColumns,
+                            customFieldIdByName,
                             dataFileIds:
                               selectedDataFileForView?.id === -1
                                 ? []
@@ -3907,6 +3914,7 @@ const filterFields: any = useMemo(() => {
                     ...VALIDATION_EXCLUDED_FIELDS,
                   ]}
                   onColumnsChange={segmentColumnPreferences.saveLayout}
+                  onColumnsSnapshotChange={setSegmentColumns}
                   onResetColumns={segmentColumnPreferences.resetLayout}
                   persistedColumnLayout={segmentColumnPreferences.layout}
                   defaultVisibleColumns={defaultVisibleColumns}
@@ -4126,6 +4134,7 @@ const filterFields: any = useMemo(() => {
                           }
                           data={allDetailContacts}
                           fields={filterFields}
+                          availableColumns={segmentColumns.filter((column) => column.visible)}
                           onFiltered={(data) => {
                             setDetailContacts(data);
                             setDetailTotalContacts(data.length);
@@ -4143,6 +4152,8 @@ const filterFields: any = useMemo(() => {
                           clientId={effectiveUserId}
                           saveViewConfig={{
                             clientId: effectiveUserId,
+                            sourceColumns: segmentColumns,
+                            customFieldIdByName,
                             dataFileIds: [],
                             segmentIds: selectedSegmentForView
                               ? [selectedSegmentForView.id]

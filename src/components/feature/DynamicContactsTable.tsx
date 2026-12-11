@@ -9,7 +9,7 @@ import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCel
 import EnrichedValueCell from "./validation/EnrichedValueCell";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
-import type { ColumnPreference } from "../../api/columnPreferences";
+import type { ColumnPreference, ColumnSnapshot } from "../../api/columnPreferences";
 import "./DynamicContactsTable.css";
 import API_BASE_URL from "../../config";
 import { useAppData } from "../../contexts/AppDataContext";
@@ -145,6 +145,7 @@ interface DynamicContactsTableProps {
   customHeader?: React.ReactNode;
   /** Fires with the full column list in display order — position is the sequence. */
   onColumnsChange?: (columns: ColumnConfig[]) => void;
+  onColumnsSnapshotChange?: (columns: ColumnSnapshot[]) => void;
   revealColumn?: { key: string; requestId: number } | null;
   onRevealHandled?: () => void;
   columnNameMap?: Record<string, string>;
@@ -374,6 +375,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   hideSearch = false,
   customHeader,
   onColumnsChange,
+  onColumnsSnapshotChange,
   revealColumn,
   onRevealHandled,
   columnNameMap,
@@ -782,6 +784,11 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     : sortedData.slice((currentPage - 1) * (pageSize as number), currentPage * (pageSize as number));
 
   const visibleColumns = columns.filter((c) => c.visible);
+
+  useEffect(() => {
+    onColumnsSnapshotChange?.(columns.filter((column) => column.key !== "checkbox")
+      .map(({ key, label, visible, type }) => ({ key, label, visible, type })));
+  }, [columns, onColumnsSnapshotChange]);
 
   /**
    * Which cells a validation or enrichment run rewrote, per row.
