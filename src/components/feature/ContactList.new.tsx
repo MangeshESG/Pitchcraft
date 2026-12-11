@@ -447,7 +447,9 @@ export const ContactsListsRows: React.FC<RowsProps> = (p) => (
           </a>
           <div className="ct-row__id">{file.isSystem ? "System" : `#${file.id === -1 ? "ALL" : file.id}`}</div>
           <div className="ct-row__count">
-            {(file.contactCount || file.contacts?.length || 0).toLocaleString()}
+            {p.favoriteType === "view" && file.contactCount == null
+              ? "…"
+              : (file.contactCount || file.contacts?.length || 0).toLocaleString()}
           </div>
           <div className="ct-row__date">{p.formatDate(file.created_at)}</div>
           <div className="ct-row__desc">{file.description || "—"}</div>

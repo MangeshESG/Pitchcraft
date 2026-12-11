@@ -186,8 +186,8 @@ const ValidationErrorModal: React.FC<ValidationErrorModalProps> = ({
         }}>
           <p style={{ margin: 0, fontSize: '14px', color: '#155724' }}>
             <strong>What happens next?</strong><br />
-            • Rows with errors will be skipped during import<br />
-            • Only valid rows will be processed<br />
+            • Rows with malformed email addresses will still be imported<br />
+            • Correct their addresses before sending email<br />
             • You can continue or go back to fix the data
           </p>
         </div>
@@ -229,7 +229,7 @@ const ValidationErrorModal: React.FC<ValidationErrorModalProps> = ({
                 fontWeight: 600
               }}
             >
-              Continue with valid data
+              Continue with all data
             </button>
           )}
           <button

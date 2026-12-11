@@ -15,6 +15,13 @@ export interface ColumnPreference {
   isCustomField?: boolean;
 }
 
+export interface ColumnSnapshot {
+  key: string;
+  label: string;
+  visible: boolean;
+  type?: string;
+}
+
 export interface ColumnPreferencesResponse {
   hasSavedLayout: boolean;
   columns: ColumnPreference[];
@@ -59,6 +66,22 @@ export const saveColumnPreferences = async (
     }),
   });
   if (!res.ok) throw new Error(`Failed to save column layout (${res.status})`);
+};
+
+export const copyColumnsToView = async (
+  clientId: string | number,
+  viewId: number,
+  sourceColumns: ColumnSnapshot[],
+  customFieldIdByName: Record<string, number> = {}
+): Promise<void> => {
+  if (!sourceColumns.length) return;
+  await saveColumnPreferences(clientId, sourceColumns.map((column, index) => ({
+    columnKey: column.key,
+    label: column.label,
+    isVisible: column.visible,
+    sortOrder: index,
+    customFieldId: customFieldIdByName[column.key] ?? null,
+  })), { scopeType: "view", scopeId: viewId });
 };
 
 export const resetColumnPreferences = async (

@@ -633,7 +633,6 @@ useEffect(() => {
     const validPreview: ProcessedContact[] = [];
     const detailedErrors: Array<{row: number, field: string, value: string, message: string}> = [];
     let validCount = 0;
-    let invalidCount = 0;
 
     const totalRows = excelData.length;
 
@@ -642,7 +641,6 @@ useEffect(() => {
         sourceRowNumber: rowIndex + 2,
         customFields: {}
       };
-      let isValid = true;
 
       Object.entries(columnMappings).forEach(([column, field]) => {
       if (!field) return;
@@ -678,10 +676,8 @@ useEffect(() => {
         mappedRow.full_name = combinedName;
       }
 
-      // Nothing has to identify the person: a row with no email, name or
-      // LinkedIn URL is imported as it stands, and Audience Assurance can
-      // discover an address later from a LinkedIn profile or a company domain.
-      // Only an address that is present and malformed is rejected.
+      // Keep the row even when its email is missing or malformed. The warning
+      // lets the user correct an address later without losing the contact.
       if (mappedRow.email && !isValidEmail(mappedRow.email)) {
         detailedErrors.push({
           row: rowIndex + 2,
@@ -689,17 +685,12 @@ useEffect(() => {
           value: mappedRow.email,
           message: 'Invalid email format'
         });
-        isValid = false;
       }
 
-      if (isValid) {
-        validCount++;
-        allValidData.push(mappedRow);
-        if (validPreview.length < 5) {
-          validPreview.push(mappedRow);
-        }
-      } else {
-        invalidCount++;
+      validCount++;
+      allValidData.push(mappedRow);
+      if (validPreview.length < 5) {
+        validPreview.push(mappedRow);
       }
     });
 
@@ -708,15 +699,11 @@ useEffect(() => {
     setProcessingStats({
       total: totalRows,
       valid: validCount,
-      invalid: invalidCount,
+      invalid: 0,
     });
     setValidatedData(allValidData);
 
-    if (validCount === 0 && detailedErrors.length > 0) {
-      setShowValidationModal(true);
-    } else {
-      setCurrentStep(3);
-    }
+    setCurrentStep(3);
   };
 
   // Process and save data
@@ -726,12 +713,10 @@ useEffect(() => {
       return;
     }
 
-    const contactsToUpload = validatedData.filter(
-      (contact: any) => !contact.email || isValidEmail(contact.email)
-    );
+    const contactsToUpload = validatedData;
 
     if (contactsToUpload.length === 0) {
-      setErrors(["No valid contacts found. Please fix the invalid email rows before saving."]);
+      setErrors(["No contacts found to import."]);
       setCurrentStep(3);
       return;
     }
@@ -1335,7 +1320,7 @@ useEffect(() => {
                     </thead>
                     <tbody>
                       {previewData.map((r, i) => {
-                        // A blank address is fine now; only a malformed one is not.
+                        // A malformed address is shown as a warning, not skipped.
                         const ok = !r.email || isValidEmail(r.email);
                         return (
                           <tr
@@ -1403,8 +1388,8 @@ useEffect(() => {
                   >
                     <span className="flex items-center gap-2">
                       <FI.info className="w-4 h-4" /> {validationErrors.length} row
-                      {validationErrors.length > 1 ? "s" : ""} will be skipped: the
-                      email address is malformed.
+                      {validationErrors.length > 1 ? "s" : ""} will be imported with a
+                      malformed email address. Correct it before sending email.
                     </span>
                     <button
                       onClick={() => setShowValidationModal(true)}

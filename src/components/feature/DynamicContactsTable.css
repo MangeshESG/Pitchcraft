@@ -543,12 +543,10 @@
 
 /* ============ SELECTION BAR ============ */
 /*
- * Takes the toolbar's place while rows are ticked, so the actions sit on the
- * row the user is already looking at rather than in a strip of their own above
- * the grid with the toolbar still underneath it.
+ * Keeps selected-row actions, Columns and page controls on one row.
  */
 .dt-selbar {
-  display: flex; align-items: center; flex-wrap: wrap;
+  display: flex; align-items: center; flex-wrap: nowrap; overflow-x: auto;
   gap: 6px;
   min-height: 54px;
   margin-bottom: 12px;
@@ -584,8 +582,9 @@
   width: 1px; height: 24px; margin: 0 6px;
   background: #cfe0d1;
 }
-/* Pushes the destructive actions to the far end, away from the rest. */
+/* Keep Columns and page controls at the right without separating Delete from Clone. */
 .dt-selbar__spacer { flex: 1 1 auto; min-width: 8px; }
+.dt-selbar__pagination { flex: 0 0 auto; }
 
 .dt-selbar__btn {
   height: 38px; padding: 0 12px;
@@ -609,7 +608,6 @@
 .dt-selbar .dt-btn-tertiary { background: #fff; }
 
 @media (max-width: 720px) {
-  .dt-selbar__spacer { display: none; }
   .dt-selbar__btn { padding: 0 10px; }
 }
 

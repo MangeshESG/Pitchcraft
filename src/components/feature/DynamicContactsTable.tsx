@@ -9,7 +9,7 @@ import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCel
 import EnrichedValueCell from "./validation/EnrichedValueCell";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
-import type { ColumnPreference } from "../../api/columnPreferences";
+import type { ColumnPreference, ColumnSnapshot } from "../../api/columnPreferences";
 import "./DynamicContactsTable.css";
 import API_BASE_URL from "../../config";
 import { useAppData } from "../../contexts/AppDataContext";
@@ -145,6 +145,7 @@ interface DynamicContactsTableProps {
   customHeader?: React.ReactNode;
   /** Fires with the full column list in display order — position is the sequence. */
   onColumnsChange?: (columns: ColumnConfig[]) => void;
+  onColumnsSnapshotChange?: (columns: ColumnSnapshot[]) => void;
   revealColumn?: { key: string; requestId: number } | null;
   onRevealHandled?: () => void;
   columnNameMap?: Record<string, string>;
@@ -374,6 +375,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   hideSearch = false,
   customHeader,
   onColumnsChange,
+  onColumnsSnapshotChange,
   revealColumn,
   onRevealHandled,
   columnNameMap,
@@ -783,6 +785,11 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
   const visibleColumns = columns.filter((c) => c.visible);
 
+  useEffect(() => {
+    onColumnsSnapshotChange?.(columns.filter((column) => column.key !== "checkbox")
+      .map(({ key, label, visible, type }) => ({ key, label, visible, type })));
+  }, [columns, onColumnsSnapshotChange]);
+
   /**
    * Which cells a validation or enrichment run rewrote, per row.
    *
@@ -1018,11 +1025,11 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   const selectedCount = selectedItems?.size ?? 0;
 
   /**
-   * Whether the selection takes over the toolbar row.
+   * Whether selected rows have an inline action bar.
    *
    * Only for grids that gave the bar something to do. On a grid with no bulk
-   * actions the bar would be a count and a Clear link that had swallowed the
-   * search box, so those keep the toolbar and the floating bar at the foot.
+   * actions the bar would be only a count and Clear link, so those use the
+   * floating bar at the foot.
    */
   const hasInlineSelectionBar =
     selectedCount > 0 &&
@@ -1145,7 +1152,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
         )}
       </div>
 
-      {/* Selection bar — stands in for the toolbar while rows are ticked. */}
+      {/* Selection actions stay separate from the toolbar and pagination. */}
       {hasInlineSelectionBar && (
         <div className="dt-selbar">
           <span className="dt-selbar__count">
@@ -1195,8 +1202,6 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
               </button>
             ))}
 
-          <span className="dt-selbar__spacer" />
-
           {(bulkActions ?? [])
             .filter((action) => action.danger)
             .map((action) => (
@@ -1212,10 +1217,37 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                 {action.label}
               </button>
             ))}
+
+          <span className="dt-selbar__spacer" />
+          <button type="button" className="dt-btn-tertiary" onClick={() => { setColumnSearch(""); setShowColumnPanel(true); }}>
+            <svg viewBox="0 0 24 24" width="14" height="14">
+              <rect x="3" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <rect x="11" y="4" width="6" height="16" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <rect x="19" y="4" width="2" height="16" rx="1" fill="currentColor" />
+            </svg>
+            Columns
+            <span className="dt-muted dt-num">
+              {visibleColumns.filter((column) => column.key !== "checkbox").length}/{columns.filter((column) => column.key !== "checkbox").length}
+            </span>
+          </button>
+          {paginated && totalRecords > 0 && <div className="dt-selbar__pagination">
+            <PaginationControls
+              currentPage={currentPage}
+              totalPages={totalPages}
+              pageSize={pageSize}
+              totalRecords={totalRecords}
+              setCurrentPage={onPageChange}
+              setPageSize={(size: any) => { setPageSize(size); onPageSizeChange?.(size); }}
+              showPageSizeDropdown={!serverSidePagination || Boolean(onPageSizeChange)}
+              pageSizeOptions={serverSidePagination ? [10, 20, 30, 40, 50, 100, 200, "All"] : undefined}
+              pageLabel="Page:"
+              showInfo={false}
+            />
+          </div>}
         </div>
       )}
 
-      {/* Toolbar */}
+      {/* The normal toolbar returns when the selection is cleared. */}
       {!hideSearch && !hasInlineSelectionBar && (
         <div className="dt-toolbar">
           <div className="dt-toolbar__left">

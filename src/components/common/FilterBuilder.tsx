@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./FilterBuilder.css";
 import API_BASE_URL from "../../config";
+import { copyColumnsToView, type ColumnSnapshot } from "../../api/columnPreferences";
 import type {
   FieldType,
   FilterCondition,
@@ -66,7 +67,7 @@ export interface ViewEditorConfig {
   onCreateNew?: (payload: ViewEditorPayload) => void;
 }
 
-type FieldCategoryKey = "system" | "custom" | "email" | "validation";
+type FieldCategoryKey = "available" | "system" | "custom" | "email" | "validation";
 
 interface FieldCategory {
   key: FieldCategoryKey;
@@ -77,6 +78,7 @@ interface FieldCategory {
 export interface Props<T> {
   data: T[];
   fields: FieldOption[];
+  availableColumns?: { key: string; label: string; type?: string }[];
   onFiltered: (data: T[]) => void;
   initialFiltersJson?: string;
   onFiltersJsonChange?: (filtersJson: string, conditions: FilterCondition[]) => void;
@@ -105,6 +107,8 @@ export interface Props<T> {
   viewEditor?: ViewEditorConfig;
   saveViewConfig?: {
     clientId: string | number;
+    sourceColumns?: ColumnSnapshot[];
+    customFieldIdByName?: Record<string, number>;
     dataFileIds?: number[];
     segmentIds?: number[];
     useAllDataFiles?: boolean;
@@ -373,6 +377,7 @@ const isCompleteCondition = (condition: FilterCondition) =>
 function FilterBuilder<T extends Record<string, any>>({
   data,
   fields,
+  availableColumns = [],
   onFiltered,
   initialFiltersJson,
   onFiltersJsonChange,
@@ -479,9 +484,15 @@ function FilterBuilder<T extends Record<string, any>>({
   }, [isSourcePickerOpen]);
 
   const sortedFields = useMemo(() => sortByLabelAsc(fields), [fields]);
+  const availableFields = useMemo(() => availableColumns
+    .filter((column) => column.key && column.key !== "checkbox")
+    .map((column) => fields.find((field) => field.key === column.key || field.key === `custom_${column.key}`)
+      ?? { key: column.key, label: column.label, type: column.type === "number" || column.type === "date" || column.type === "boolean"
+        ? column.type : "text" } as FieldOption), [availableColumns, fields]);
   const fieldCategories = useMemo(
-    () => getFieldCategories(sortedFields),
-    [sortedFields]
+    () => [...(availableFields.length ? [{ key: "available" as const, label: "Visible columns", fields: availableFields }] : []),
+      ...getFieldCategories(sortedFields)],
+    [sortedFields, availableFields]
   );
   const sortedFieldOptions = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -731,7 +742,8 @@ function FilterBuilder<T extends Record<string, any>>({
     );
   };
 
-  const getField = (key: string) => fields.find((field) => field.key === key);
+  const getField = (key: string) => fields.find((field) => field.key === key)
+    ?? availableFields.find((field) => field.key === key);
 
   const openFieldPicker = (
     groupId: string,
@@ -740,7 +752,7 @@ function FilterBuilder<T extends Record<string, any>>({
   ) => {
     const selectedField = selectedFieldKey ? getField(selectedFieldKey) : undefined;
     const fallbackCategory = selectedField
-      ? getFieldCategory(selectedField)
+      ? availableFields.some((field) => field.key === selectedField.key) ? "available" : getFieldCategory(selectedField)
       : fieldCategories[0]?.key || "system";
 
     setActiveFieldPicker({ groupId, conditionId });
@@ -997,6 +1009,13 @@ function FilterBuilder<T extends Record<string, any>>({
           useAllDataFiles: saveViewConfig.useAllDataFiles,
           excludedDataFileIds: saveViewConfig.excludedDataFileIds,
         });
+        try {
+          await copyColumnsToView(saveViewConfig.clientId, Number(savedView.id),
+            saveViewConfig.sourceColumns || [], saveViewConfig.customFieldIdByName);
+        } catch (error) {
+          console.error("View column layout could not be copied:", error);
+          saveViewConfig.onError?.("View created, but its column layout could not be copied.");
+        }
       }
 
       setViewName("");

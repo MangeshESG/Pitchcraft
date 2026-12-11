@@ -11,6 +11,7 @@ import {
   UnsubscribeActionIcon,
 } from "./contactBulkActionIcons";
 import useColumnPreferences from "../../hooks/useColumnPreferences";
+import { copyColumnsToView, type ColumnSnapshot } from "../../api/columnPreferences";
 import PaginationControls from "./PaginationControls";
 import FilterBuilder from "../common/FilterBuilder";
 import type { ViewEditorPayload } from "../common/FilterBuilder";
@@ -91,6 +92,8 @@ interface ContactFieldOption {
 
 interface ViewSummary {
   id: number;
+  sort_key?: string | null;
+  sort_direction?: "asc" | "desc" | null;
   isSystem?: boolean;
   category_id?: number | null;
   name: string;
@@ -108,6 +111,11 @@ interface ViewMeta {
 }
 
 interface ViewItem extends ViewSummary, ViewMeta {}
+
+const sortForView = (view: ViewItem) => ({
+  key: view.sort_key || null,
+  direction: view.sort_direction === "desc" ? "desc" as const : "asc" as const,
+});
 
 const pendingViewRequests = new Map<string, Promise<any[]>>();
 export const fetchClientViews = (clientId: string | number): Promise<any[]> => {
@@ -771,6 +779,7 @@ const ContactViews: React.FC<ContactViewsProps> = ({
    * in different components, so the state they share has to sit above both.
    */
   const [isDetailFilterOpen, setIsDetailFilterOpen] = useState(false);
+  const [viewColumns, setViewColumns] = useState<ColumnSnapshot[]>([]);
   const [viewActionsAnchor, setViewActionsAnchor] = useState<string | null>(null);
   const [downloadingViewId, setDownloadingViewId] = useState<number | null>(null);
   const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
@@ -1410,7 +1419,7 @@ const handleDeleteContacts = () => {
       );
       setViewContactCounts((previous) => {
         const next = { ...previous };
-        merged.filter((view) => view.isSystem).forEach((view) => {
+        merged.forEach((view) => {
           if (view.contactCount !== undefined) next[view.id] = view.contactCount;
         });
         // Returning the same object keeps the pager from re-rendering when the
@@ -1594,6 +1603,7 @@ const handleDeleteContacts = () => {
         setViewSearchQuery("");
         setViewCurrentPage(1);
         setViewMetaMissing(false);
+        setContactSort(sortForView(persistedView));
         setSelectedView(persistedView);
         setViewMode("detail");
         onViewModeChange?.("detail");
@@ -2184,7 +2194,7 @@ const handleDeleteContacts = () => {
         // An unsaved filter's count belongs to the pager only - writing it to
         // the cache would relabel the view in the list with a count its saved
         // filters do not produce.
-        if (filtersJsonOverride == null) {
+        if (filtersJsonOverride == null && !viewSearchQuery.trim()) {
           setDraftFilteredTotal(null);
           updateViewCountCache(view.id, contactCount);
         } else {
@@ -2428,6 +2438,7 @@ const handleDeleteContacts = () => {
     setViewActionsAnchor(null);
     setEditorAutoExpand(expandEditor);
     setIsDetailFilterOpen(expandEditor);
+    setContactSort(sortForView(view));
     setSelectedView(view);
     setViewMode("detail");
     onViewModeChange?.("detail");
@@ -2551,6 +2562,8 @@ const handleDeleteContacts = () => {
           segmentIds: payload.segmentIds,
           useAllDataFiles,
           excludedDataFileIds,
+          sortKey: contactSort.key,
+          sortDirection: contactSort.key ? contactSort.direction : null,
         }),
       });
 
@@ -2570,6 +2583,12 @@ const handleDeleteContacts = () => {
           excludedDataFileIds,
         };
         saveViewMetaMap(clientId, metaMap);
+        try {
+          await copyColumnsToView(clientId, Number(savedView.id), viewColumns, customFieldIdByName);
+        } catch (error) {
+          console.error("View column layout could not be copied:", error);
+          showContactMessage("View created, but its column layout could not be copied.", "error");
+        }
       }
 
       await fetchViews();
@@ -2632,6 +2651,7 @@ const handleDeleteContacts = () => {
           onCollapsedChange={(collapsed) => setIsDetailFilterOpen(!collapsed)}
           data={baseViewContacts}
           fields={normalizedFilterFields}
+          availableColumns={viewColumns.filter((column) => column.visible)}
           clientId={clientId}
           initialFiltersJson={selectedView.filtersJson}
           onFiltered={(filteredData) => {
@@ -2838,7 +2858,26 @@ const handleDeleteContacts = () => {
               paginated={true}
               serverSidePagination={true}
               serverSort={contactSort}
-              onSortChange={(sort) => { setContactSort(sort); setViewCurrentPage(1); }}
+              onSortChange={(sort) => {
+                setContactSort(sort);
+                setViewCurrentPage(1);
+                if (!selectedView || selectedView.isSystem) return;
+                void fetch(`${API_BASE_URL}/api/Crm/view-sort`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    clientId: Number(clientId), viewId: selectedView.id,
+                    sortKey: sort.key, sortDirection: sort.direction,
+                  }),
+                }).then((response) => {
+                  if (!response.ok) throw new Error(`Failed to save view sort (${response.status})`);
+                  setViews((previous) => previous.map((view) => view.id === selectedView.id
+                    ? { ...view, sort_key: sort.key, sort_direction: sort.direction } : view));
+                }).catch((error) => {
+                  console.error("View sort could not be saved:", error);
+                  showContactMessage("View sort could not be saved.", "error");
+                });
+              }}
               currentPage={viewCurrentPage}
               pageSize={viewPageSize}
               onPageChange={setViewCurrentPage}
@@ -2881,6 +2920,7 @@ const handleDeleteContacts = () => {
                 ...VALIDATION_EXCLUDED_FIELDS,
               ]}
               onColumnsChange={onColumnsChange}
+              onColumnsSnapshotChange={setViewColumns}
               onResetColumns={onResetColumns}
               currentTab={currentTab}
               persistedColumnLayout={persistedColumnLayout}
