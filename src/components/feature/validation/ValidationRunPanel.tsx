@@ -4318,6 +4318,33 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             renderRunStat(job.failedCount, "Could not be processed", "muted")}
         </div>
 
+        {/* A supplier account problem (out of credits, bad key, rate limit)
+            is not the contact's fault and not a "no email found": say which
+            stage needs looking at. The server names the supplier to admins. */}
+        {(job.healthWarnings?.length ?? 0) > 0 && (
+          <div
+            role="alert"
+            style={{
+              marginTop: 10,
+              padding: "9px 12px",
+              borderRadius: 9,
+              border: "1px solid #f0c2bd",
+              background: "#fdf1ef",
+              color: "#8a2a1f",
+              fontSize: 12,
+              lineHeight: 1.5,
+            }}
+          >
+            {job.healthWarnings!.map((warning) => (
+              <div key={warning.stage}>
+                <strong>{warning.message}.</strong>{" "}
+                {warning.count} contact{warning.count === 1 ? "" : "s"} could not be checked
+                {warning.detail ? ` because ${warning.detail}` : ""}.
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* The pipeline, for the one check that has one. Each stage only ever
             sees the contacts the stage in front of it could not place, so the
             figures fall away down the row — which is the useful thing to see:
@@ -4453,6 +4480,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                               : "Passed to next stage",
                         stage.passedOn,
                       ],
+                      ...((stage.healthErrors ?? 0) > 0
+                        ? [["Could not check", stage.healthErrors ?? 0]]
+                        : []),
                     ].map(([text, value]) => (
                       <div
                         key={String(text)}
@@ -4469,6 +4499,40 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                         <span style={{ color: "#1f2a1f", fontWeight: 600 }}>{value}</span>
                       </div>
                     ))}
+
+                    {/* "Not deliverable" covers very different answers: a
+                        catch-all domain that accepts everything, a mail server
+                        that would not say, and a mailbox that is not there. */}
+                    {isVerifier && stage.passedOn > 0 && (
+                      <div style={{ marginTop: 2, fontSize: 10.5, lineHeight: 1.45, color: "#6b766b" }}>
+                        Risky / catch-all {stage.risky ?? 0} · Unknown {stage.unknown ?? 0} · Invalid{" "}
+                        {stage.undeliverable ?? 0}
+                      </div>
+                    )}
+
+                    {isAdmin && stage.lastDetail && (
+                      <div
+                        title={stage.lastDetail}
+                        style={{
+                          marginTop: 4,
+                          fontSize: 10.5,
+                          lineHeight: 1.4,
+                          color: "#56625a",
+                          overflow: "hidden",
+                          display: "-webkit-box",
+                          WebkitLineClamp: 3,
+                          WebkitBoxOrient: "vertical",
+                        }}
+                      >
+                        Last: {stage.lastDetail}
+                      </div>
+                    )}
+
+                    {stage.healthMessage && (
+                      <div style={{ marginTop: 4, fontSize: 11, lineHeight: 1.4, color: "#a3321f" }}>
+                        {stage.healthMessage}
+                      </div>
+                    )}
                   </div>
                 );
               })}

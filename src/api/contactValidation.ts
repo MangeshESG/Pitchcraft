@@ -117,6 +117,18 @@ export type ValidationJobStatus =
   | "cancelled";
 
 /** One stage of an email run, as the panel's pipeline reads it. */
+/** A stage that could not run because of its supplier account. */
+export interface StageHealthWarning {
+  stage: string;
+  /** Contacts it could not check. */
+  count: number;
+  issue?: string | null;
+  /** "Please check health of Email verification", supplier in brackets for an admin. */
+  message: string;
+  /** What went wrong with the account. Admins only. */
+  detail?: string | null;
+}
+
 export interface EmailStageProgress {
   stage: string;
   /**
@@ -126,6 +138,17 @@ export interface EmailStageProgress {
   node?: string | null;
   /** A flow run: what leads into this box, e.g. "1 · Known email pattern (found)". */
   after?: string | null;
+  /** Contacts it could not check because of its supplier account (credits, key, limits). */
+  healthErrors?: number;
+  healthIssue?: string | null;
+  /** "Please check health of Email verification" (supplier in brackets for an admin). */
+  healthMessage?: string | null;
+  /** Verification: "not deliverable" split into risky (catch-all), unknown and undeliverable. */
+  risky?: number;
+  unknown?: number;
+  undeliverable?: number;
+  /** What the latest contact through this stage got told. Admins only. */
+  lastDetail?: string | null;
   /**
    * Its 1-based position in this run. Presets reorder the pipeline, so this is
    * not the stage's position in the catalogue.
@@ -192,6 +215,8 @@ export interface ValidationJob {
   stageProgress: EmailStageProgress[];
   /** True when the run followed the preset's branching flow rather than its stage list. */
   usesFlow?: boolean;
+  /** Stages that hit a supplier account problem (out of credits, bad key, rate limit). */
+  healthWarnings?: StageHealthWarning[];
   /** The four outcomes an email run is read by. */
   newEmailCount: number;
   updatedEmailCount: number;
