@@ -40,7 +40,14 @@ import {
 } from "../../../api/emailEnrichment";
 import { DEFAULT_CHECK_BY_MODE, RunMode, modeForCheck } from "./checkGroups";
 import EmailFlowEditor from "./EmailFlowEditor";
-import { checkFlow, flowFromStages, flowStageKeys } from "./emailFlow";
+import {
+  checkFlow,
+  flowFromStages,
+  flowStageKeys,
+  flowVerifyEachFind,
+  horizontalLayout,
+  syncFlowWithStages,
+} from "./emailFlow";
 
 interface ValidationRunPanelProps {
   isOpen: boolean;
@@ -965,6 +972,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         stages: checkType === "email_verification" ? stagesForRun : undefined,
         // A flow preset's branches travel with the run, copied like the list.
         flow: checkType === "email_verification" ? activeEmailPreset?.flow ?? null : undefined,
+        // And the preset itself, so the server runs what is saved, not what
+        // this panel happened to have loaded.
+        emailPresetId: checkType === "email_verification" ? activeEmailPreset?.id ?? null : undefined,
       });
 
       setJob(started);
@@ -1020,12 +1030,17 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     // thorough, and switching stages off is the deliberate act.
     setEmailEditorStages(preset?.stages ?? emailStages.map((stage) => stage.key));
 
-    // A preset saved as a flow opens as one. A new preset starts as a flow too,
-    // drawn from every stage in the default order; an existing list preset
+    // A preset saved as a flow opens as one. A new preset starts as a flow
+    // that tries each source in turn and verifies every find; an existing list preset
     // opens as its list, and the Flow switch turns it into a flow.
     setEmailEditorFlow(
-      preset?.flow ??
-        (preset ? null : flowFromStages(emailStages.map((stage) => stage.key), emailStages))
+      (preset?.flow ? horizontalLayout(preset.flow) : null) ??
+        (preset
+          ? null
+          : flowVerifyEachFind(
+              emailStages.filter((stage) => stage.kind === "finder").map((stage) => stage.key),
+              emailStages
+            ))
     );
     setEmailEditorMode(preset && !preset.flow ? "list" : "flow");
     setEmailEditorError(null);
@@ -1246,6 +1261,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   /** The email search is the only check with stages, and so with stage presets. */
   const needsEmailPreset = mode === "enrich" && checkType === "email_verification";
   const emailPresetSection: SavedItemView = needsEmailPreset ? emailPresetView : "choose";
+
+  // The flow editor needs room to draw, so the panel goes full screen while it is open.
+  const flowEditorOpen =
+    emailPresetSection === "editor" && emailEditorMode === "flow" && !!emailEditorFlow;
 
   /** Target Audience Match is the only check that scores against a brief. */
   const needsBrief = mode === "validate" && checkType === "contact_fit";
@@ -3896,8 +3915,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 if (mode === "flow") {
                   // Drawn from the list as it stands, unless a flow was already
                   // being edited in this session.
-                  setEmailEditorFlow(
-                    (current) => current ?? flowFromStages(emailEditorStages, emailStages)
+                  // A flow already drawn keeps its shape, but follows the
+                  // ticks made in the List view: unticked stages leave it and
+                  // newly ticked ones are added, ready to be connected.
+                  setEmailEditorFlow((current) =>
+                    current
+                      ? syncFlowWithStages(current, emailEditorStages)
+                      : flowFromStages(emailEditorStages, emailStages)
                   );
                 } else if (emailEditorFlow) {
                   setEmailEditorStages(flowStageKeys(emailEditorFlow));
@@ -3939,6 +3963,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           stages={emailStages}
           onChange={setEmailEditorFlow}
           disabled={isSavingEmailPreset}
+          canvasHeight="max(560px, calc(100vh - 330px))"
         />
       )}
 
@@ -4310,6 +4335,11 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             >
               <span style={{ fontSize: 12, fontWeight: 600, color: "#1f2a1f" }}>
                 Progress by stage
+                <span style={{ marginLeft: 8, fontWeight: 400, color: "#56625a" }}>
+                  {job.usesFlow
+                    ? "· Followed the preset's flow. A stage counts only the contacts its arrows sent to it."
+                    : "· Ran the stages in order."}
+                </span>
               </span>
 
               <span style={{ fontSize: 11, color: "#56625a" }}>
@@ -4358,7 +4388,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 // found" rather than a hand-off. Measured against the finders
                 // only: a verifier after it is not somewhere a contact can be
                 // passed to, it is a check on what was already found.
-                const isLast = !job.stageProgress.some(
+                // In a flow the arrows decide where a miss goes, so there is no
+                // "last" box: say what happened, not where it went.
+                const isFlowBox = !!stage.node;
+                const isLast = !isFlowBox && !job.stageProgress.some(
                   (other) =>
                     other.number > stage.number &&
                     (other.kind ?? emailStages.find((known) => known.key === other.stage)?.kind) !==
@@ -4367,7 +4400,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
                 return (
                   <div
-                    key={stage.stage}
+                    key={stage.node ?? stage.stage}
                     style={{
                       padding: "9px 11px",
                       borderRadius: 9,
@@ -4384,8 +4417,14 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                         marginBottom: 2,
                       }}
                     >
-                      Stage {stage.number} · {label}
+                      {isFlowBox ? "Box" : "Stage"} {stage.number} · {label}
                     </div>
+
+                    {isFlowBox && stage.after && (
+                      <div style={{ fontSize: 10.5, color: "#6b766b", lineHeight: 1.4 }}>
+                        After {stage.after}
+                      </div>
+                    )}
 
                     {/* Only while there is something to say. A permanent
                         "0 in progress" on every stage would be four lines of
@@ -4407,9 +4446,11 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                       [
                         isVerifier
                           ? "Not deliverable"
-                          : isLast
-                            ? "No email found"
-                            : "Passed to next stage",
+                          : isFlowBox
+                            ? "Not found"
+                            : isLast
+                              ? "No email found"
+                              : "Passed to next stage",
                         stage.passedOn,
                       ],
                     ].map(([text, value]) => (
@@ -4658,7 +4699,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       // Twice the old 520: the settings and the column picker now stand side
       // by side instead of one below the other, so neither has to be scrolled
       // past to reach the other.
-      width="min(1040px, 100vw)"
+      // The flow editor needs room to draw, so the panel goes full screen
+      // while a preset is being edited as a flow.
+      width={flowEditorOpen ? "100vw" : "min(1040px, 100vw)"}
       bodyPadding="24px 28px"
       footerContent={
         // The footer is a column so the run can sit above the buttons and stay

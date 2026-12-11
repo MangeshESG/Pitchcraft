@@ -38,6 +38,8 @@ import {
   STAGE_BOX,
   checkFlow,
   exitLabels,
+  flowFinderOrder,
+  flowVerifyEachFind,
   isEnding,
   newNodeId,
   stageNumbers,
@@ -60,7 +62,6 @@ type StageBoxData = {
   cost: string;
   yes: string;
   no: string;
-  isFirst: boolean;
 };
 
 type EndBoxData = { found: boolean };
@@ -72,13 +73,24 @@ const handleStyle = (color: string, dashed: boolean): React.CSSProperties => ({
   border: `2px ${dashed ? "dashed" : "solid"} ${color}`,
 });
 
+/** An exit's name, just outside the box's right edge, above its handle. */
+const exitTag: React.CSSProperties = {
+  position: "absolute",
+  left: "calc(100% + 8px)",
+  transform: "translateY(-115%)",
+  fontSize: 10.5,
+  fontWeight: 600,
+  whiteSpace: "nowrap",
+  pointerEvents: "none",
+};
+
 const StageBox = ({ data, selected }: NodeProps<Node<StageBoxData>>) => (
   <div
     style={{
       width: STAGE_BOX.width,
       minHeight: STAGE_BOX.height,
       boxSizing: "border-box",
-      padding: "8px 12px 14px",
+      padding: "8px 12px",
       borderRadius: 12,
       background: "#ffffff",
       border: selected ? `2px solid ${GREEN}` : "1px solid #cfd9cb",
@@ -89,7 +101,7 @@ const StageBox = ({ data, selected }: NodeProps<Node<StageBoxData>>) => (
       color: "#1f2a1f",
     }}
   >
-    <Handle type="target" position={Position.Top} style={{ background: "#9aa59c", width: 10, height: 10 }} />
+    <Handle type="target" position={Position.Left} style={{ background: "#9aa59c", width: 10, height: 10 }} />
 
     <div
       style={{
@@ -100,46 +112,26 @@ const StageBox = ({ data, selected }: NodeProps<Node<StageBoxData>>) => (
       }}
     >
       {data.number} · {data.kind === "verifier" ? "CHECKS" : "FINDS"}
-      {data.isFirst && (
-        <span style={{ marginLeft: 6, color: "#ffffff", background: "#1f2a1f", borderRadius: 6, padding: "1px 6px" }}>
-          FIRST
-        </span>
-      )}
     </div>
     <div style={{ fontSize: 13.5, fontWeight: 600, lineHeight: "19px" }}>{data.label}</div>
     <div style={{ fontSize: 11.5, color: "#56625a" }}>{data.cost}</div>
 
-    {/* The exits' names, under the handles they belong to. */}
-    <div
-      style={{
-        position: "absolute",
-        left: 0,
-        right: 0,
-        bottom: -20,
-        display: "flex",
-        justifyContent: "space-between",
-        padding: "0 12px",
-        fontSize: 10.5,
-        fontWeight: 600,
-        pointerEvents: "none",
-      }}
-    >
-      <span style={{ color: "#1b5e20" }}>{data.yes}</span>
-      <span style={{ color: "#4d564f" }}>{data.no}</span>
-    </div>
+    {/* The exits' names, beside the handles they belong to. */}
+    <span style={{ ...exitTag, top: "30%", color: "#1b5e20" }}>{data.yes}</span>
+    <span style={{ ...exitTag, top: "70%", color: "#4d564f" }}>{data.no}</span>
 
     <Handle
       id="yes"
       type="source"
-      position={Position.Bottom}
-      style={{ ...handleStyle(GREEN, false), left: "25%" }}
+      position={Position.Right}
+      style={{ ...handleStyle(GREEN, false), top: "30%" }}
       title={`${data.yes}: drag to the next box`}
     />
     <Handle
       id="no"
       type="source"
-      position={Position.Bottom}
-      style={{ ...handleStyle(GREY, true), left: "75%" }}
+      position={Position.Right}
+      style={{ ...handleStyle(GREY, true), top: "70%" }}
       title={`${data.no}: drag to the next box`}
     />
   </div>
@@ -163,7 +155,7 @@ const EndBox = ({ data, selected }: NodeProps<Node<EndBoxData>>) => (
       boxShadow: selected ? "0 0 0 4px rgba(46,125,50,0.18)" : "none",
     }}
   >
-    <Handle type="target" position={Position.Top} style={{ background: "#9aa59c", width: 10, height: 10 }} />
+    <Handle type="target" position={Position.Left} style={{ background: "#9aa59c", width: 10, height: 10 }} />
     {data.found ? "Use this address" : "No email found"}
   </div>
 );
@@ -184,7 +176,7 @@ const StartBox = () => (
     }}
   >
     Start
-    <Handle id="start" type="source" position={Position.Bottom} style={handleStyle("#1f2a1f", false)} />
+    <Handle id="start" type="source" position={Position.Right} style={handleStyle("#1f2a1f", false)} />
   </div>
 );
 
@@ -197,9 +189,11 @@ interface EmailFlowEditorProps {
   stages: EmailStage[];
   onChange: (flow: EmailFlow) => void;
   disabled?: boolean;
+  /** The canvas's height; taller when the panel is full screen. */
+  canvasHeight?: number | string;
 }
 
-const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
+const Editor = ({ flow, stages, onChange, disabled, canvasHeight = 560 }: EmailFlowEditorProps) => {
   const { screenToFlowPosition, fitView } = useReactFlow();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -251,7 +245,6 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
                   : "Paid source",
               yes: labels.yes,
               no: labels.no,
-              isFirst: flow.start === node.id,
             } as StageBoxData,
           };
         }
@@ -446,8 +439,9 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
       const id = newNodeId(ending ? "e" : "n", flow);
 
       // Without a drop position, put it below everything already drawn.
-      const lowest = flow.nodes.reduce((max, node) => Math.max(max, node.y), flow.startY);
-      const at = position ?? { x: flow.startX - STAGE_BOX.width / 2 + 50, y: lowest + 150 };
+      // Without a drop position, put it to the right of everything drawn.
+      const rightmost = flow.nodes.reduce((max, node) => Math.max(max, node.x), flow.startX);
+      const at = position ?? { x: rightmost + 300, y: flow.startY - 20 };
 
       const node: EmailFlowNode = ending
         ? { id, type: kind as "end_found" | "end_none", x: at.x, y: at.y }
@@ -478,6 +472,36 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
     [addBox, screenToFlowPosition]
   );
 
+  // Each stage in the order it is numbered, with where its exits lead: the
+  // flow read as text, for checking the sequence at a glance.
+  const runOrder = useMemo(() => {
+    const byId = new Map(flow.nodes.map((node) => [node.id, node]));
+    const target = (id?: string | null) => {
+      const node = id ? byId.get(id) : undefined;
+      return node ? boxName(node) : "end (best address so far)";
+    };
+
+    return flow.nodes
+      .filter((node) => node.type === "stage" && numbers.has(node.id))
+      .sort((a, b) => numbers.get(a.id)! - numbers.get(b.id)!)
+      .map((node) => {
+        const labels = exitLabels(byKey.get(node.stage ?? ""));
+        return {
+          id: node.id,
+          name: boxName(node),
+          exits: [
+            { label: labels.yes, to: target(node.onYes), yes: true },
+            { label: labels.no, to: target(node.onNo), yes: false },
+          ],
+        };
+      });
+  }, [flow, numbers, byKey, boxName]);
+
+  // The verification stage, for the one-click "verify what this found" button.
+  const verifierStage = stages.find((stage) => stage.kind === "verifier");
+  const verifierKey = verifierStage?.key;
+  const verifierLabel = verifierStage?.label ?? "verification";
+
   const selected = flow.nodes.find((node) => node.id === selectedId) ?? null;
   const selectedStage = selected?.type === "stage" ? byKey.get(selected.stage ?? "") : undefined;
 
@@ -493,10 +517,44 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
   /** Points an exit at a new ending, creating the ending under the stage. */
   const exitToNewEnding = (source: EmailFlowNode, exit: "yes" | "no", type: "end_found" | "end_none") => {
     const id = newNodeId("e", flow);
-    const offset = exit === "yes" ? -120 : 140;
-    const ending: EmailFlowNode = { id, type, x: source.x + offset, y: source.y + 150 };
+    const ending: EmailFlowNode = {
+      id,
+      type,
+      x: source.x + 300,
+      y: source.y + (exit === "yes" ? -90 : 120),
+    };
 
     onChange(setExit({ ...flow, nodes: [...flow.nodes, ending] }, source.id, exit, id));
+  };
+
+  /**
+   * Puts a new stage on an exit. If the exit already led somewhere, the new
+   * stage is slotted in between: its own exit of the same kind carries on to
+   * where the old arrow went. So "Found → Use this address" with a
+   * verification added on Found becomes "Found → Verification → Valid → Use
+   * this address", and the "Not valid" exit is left for you to point.
+   */
+  const exitToNewStage = (source: EmailFlowNode, exit: "yes" | "no", stageKey: string) => {
+    const id = newNodeId("n", flow);
+    const oldTarget = exit === "yes" ? source.onYes : source.onNo;
+
+    const node: EmailFlowNode = {
+      id,
+      type: "stage",
+      stage: stageKey,
+      onYes: exit === "yes" ? oldTarget ?? null : null,
+      onNo: exit === "no" ? oldTarget ?? null : null,
+      x: source.x + 300,
+      y: source.y + (exit === "yes" ? -110 : 110),
+    };
+
+    // Whatever was after the new box moves right a column to make room.
+    const shifted = oldTarget
+      ? flow.nodes.map((n) => (n.id === oldTarget ? { ...n, x: Math.max(n.x, node.x + 300) } : n))
+      : flow.nodes;
+
+    onChange(setExit({ ...flow, nodes: [...shifted, node] }, source.id, exit, id));
+    setSelectedId(id);
   };
 
   const removeSelected = () => {
@@ -528,6 +586,7 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
             const v = event.target.value;
             if (v === "__new_found") exitToNewEnding(selected, exit, "end_found");
             else if (v === "__new_none") exitToNewEnding(selected, exit, "end_none");
+            else if (v.startsWith("__add:")) exitToNewStage(selected, exit, v.slice("__add:".length));
             else onChange(setExit(flow, selected.id, exit, v || null));
           }}
           style={{
@@ -547,8 +606,15 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
               {boxName(node)}
             </option>
           ))}
-          <option value="__new_found">+ New “Use this address” ending</option>
-          <option value="__new_none">+ New “No email found” ending</option>
+          <optgroup label="Add a new box here">
+            {stages.map((stage) => (
+              <option key={stage.key} value={`__add:${stage.key}`}>
+                + {stage.label}
+              </option>
+            ))}
+            <option value="__new_found">+ “Use this address” ending</option>
+            <option value="__new_none">+ “No email found” ending</option>
+          </optgroup>
         </select>
       </div>
     );
@@ -602,6 +668,32 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
         <button
           type="button"
           disabled={disabled}
+          title="Rebuild the flow so each source's address is verified, and a failed check moves on to the next source"
+          onClick={() => {
+            const finders = flowFinderOrder(flow, stages);
+            const order = finders.length
+              ? finders
+              : stages.filter((stage) => stage.kind === "finder").map((stage) => stage.key);
+
+            if (
+              flow.nodes.length > 0 &&
+              !window.confirm(
+                "Replace this flow with: each source in turn, its address verified, and a failed check moving on to the next source? Cancel on the preset still discards it."
+              )
+            )
+              return;
+
+            onChange(flowVerifyEachFind(order, stages));
+            setSelectedId(null);
+            window.setTimeout(() => fitView({ padding: 0.15, duration: 250 }), 50);
+          }}
+          style={toolButton}
+        >
+          Verify every find
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
           onClick={() => {
             onChange(tidyFlow(flow));
             window.setTimeout(() => fitView({ padding: 0.15, duration: 250 }), 50);
@@ -635,7 +727,7 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
           style={{
             flex: "1 1 420px",
             minWidth: 0,
-            height: 560,
+            height: canvasHeight,
             position: "relative",
             border: "1px solid #dfe6dc",
             borderRadius: 14,
@@ -681,7 +773,7 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
                 right: 10,
                 zIndex: 5,
                 width: 270,
-                maxHeight: 536,
+                maxHeight: "calc(100% - 20px)",
                 overflowY: "auto",
                 boxSizing: "border-box",
                 padding: 14,
@@ -725,16 +817,32 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
                   </div>
                   {exitSelect("yes")}
                   {exitSelect("no")}
+                  {verifierKey && selectedStage?.kind !== "verifier" && (() => {
+                    const after = flow.nodes.find((n) => n.id === selected.onYes);
+                    if (after?.stage === verifierKey) return null;
+
+                    return (
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => exitToNewStage(selected, "yes", verifierKey)}
+                        style={{
+                          ...toolButton,
+                          height: 36,
+                          borderColor: "#2e5e8a",
+                          color: "#2e5e8a",
+                          fontWeight: 600,
+                        }}
+                      >
+                        + Add {verifierLabel} after “{exitLabels(selectedStage).yes}”
+                      </button>
+                    );
+                  })()}
                   <span style={{ fontSize: 11.5, lineHeight: 1.45, color: "#56625a" }}>
-                    A stage that is skipped or fails (for example, no LinkedIn URL) takes the “
+                    Pick “+ a stage” to add a new box on that exit. A stage that is skipped or fails (for example, no LinkedIn URL) takes the “
                     {exitLabels(selectedStage).no}” exit.
                   </span>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    {flow.start !== selected.id && (
-                      <button type="button" disabled={disabled} onClick={() => onChange({ ...flow, start: selected.id })} style={toolButton}>
-                        Run this first
-                      </button>
-                    )}
                     <button
                       type="button"
                       disabled={disabled}
@@ -803,7 +911,22 @@ const Editor = ({ flow, stages, onChange, disabled }: EmailFlowEditorProps) => {
           gap: 6,
         }}
       >
-        <span style={{ fontSize: 12.5, fontWeight: 600, color: "#26392b" }}>Flow check</span>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: "#26392b" }}>Run order</span>
+        <span style={{ fontSize: 11.5, color: "#56625a" }}>
+          Follows the arrows from Start. To change what runs first, drag the arrow out of Start onto another box.
+        </span>
+        {runOrder.map((row) => (
+          <span key={row.id} style={{ fontSize: 12, lineHeight: 1.5, color: "#1f2a1f" }}>
+            <b style={{ fontWeight: 600 }}>{row.name}</b>
+            {row.exits.map((e) => (
+              <span key={e.label} style={{ color: e.yes ? "#1b5e20" : "#4d564f" }}>
+                {"  ·  "}
+                {e.label} → {e.to}
+              </span>
+            ))}
+          </span>
+        ))}
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: "#26392b", marginTop: 6 }}>Flow check</span>
         {check.errors.map((text) => (
           <span key={text} style={{ fontSize: 12, lineHeight: 1.45, color: "#b42318" }}>
             ✕ {text}

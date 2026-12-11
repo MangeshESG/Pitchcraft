@@ -120,6 +120,13 @@ export type ValidationJobStatus =
 export interface EmailStageProgress {
   stage: string;
   /**
+   * A flow run counts per box, since one stage can be several boxes (an
+   * Email verification after each source). The box id; absent on a list run.
+   */
+  node?: string | null;
+  /** A flow run: what leads into this box, e.g. "1 · Known email pattern (found)". */
+  after?: string | null;
+  /**
    * Its 1-based position in this run. Presets reorder the pipeline, so this is
    * not the stage's position in the catalogue.
    */
@@ -183,6 +190,8 @@ export interface ValidationJob {
    */
   stages: string[];
   stageProgress: EmailStageProgress[];
+  /** True when the run followed the preset's branching flow rather than its stage list. */
+  usesFlow?: boolean;
   /** The four outcomes an email run is read by. */
   newEmailCount: number;
   updatedEmailCount: number;
@@ -776,6 +785,8 @@ export const runValidation = async (request: {
   stages?: string[];
   /** Email check only: the preset's branching flow, when it has one. */
   flow?: import("./emailEnrichment").EmailFlow | null;
+  /** Email check only: the preset the run uses. The server reads its saved flow from it. */
+  emailPresetId?: number | null;
   requestedBy?: string;
 }): Promise<ValidationJob> => {
   const json = await postJson(

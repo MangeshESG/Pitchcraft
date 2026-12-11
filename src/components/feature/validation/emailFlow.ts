@@ -299,68 +299,239 @@ export const tidyFlow = (flow: EmailFlow): EmailFlow => {
   const stray = flow.nodes.filter((node) => !depth.has(node.id)).map((node) => node.id);
   if (stray.length > 0) rows.set(lastRow, stray);
 
-  const columnGap = 250;
-  const rowGap = 150;
-  const top = 110;
-  const centreX = new Map<string, number>();
+  // Left to right: each column is one step further from Start. Within a
+  // column a box sits level with the boxes that lead into it, a little above
+  // a parent whose "found" exit it is and a little below one whose "not
+  // found" exit it is; then the column is spread so no two boxes overlap.
+  const columnGap = 300;
+  const rowGap = 130;
+  const left = 160;
+  const centreY = new Map<string, number>();
 
-  // Row by row, each box goes under the boxes that lead into it: a little to
-  // the left of a parent whose "found" exit it is, a little to the right of
-  // one whose "not found" exit it is. Then the row is spread out so no two
-  // boxes overlap, keeping it centred where the boxes wanted to be.
   const parents = new Map<string, { id: string; exit: "yes" | "no" }[]>();
   for (const node of flow.nodes) {
     if (node.onYes) parents.set(node.onYes, [...(parents.get(node.onYes) ?? []), { id: node.id, exit: "yes" }]);
     if (node.onNo) parents.set(node.onNo, [...(parents.get(node.onNo) ?? []), { id: node.id, exit: "no" }]);
   }
 
-  const rowKeys = Array.from(rows.keys()).sort((a, b) => a - b);
+  const columnKeys = Array.from(rows.keys()).sort((a, b) => a - b);
 
-  for (const row of rowKeys) {
-    const ids = rows.get(row)!;
+  for (const column of columnKeys) {
+    const ids = rows.get(column)!;
 
     const wanted = ids.map((id, index) => {
-      const from = (parents.get(id) ?? []).filter((p) => centreX.has(p.id));
-      const x = from.length
-        ? from.reduce((sum, p) => sum + centreX.get(p.id)! + (p.exit === "yes" ? -0.5 : 0.5) * columnGap, 0) / from.length
-        : (index - (ids.length - 1) / 2) * columnGap;
-      return { id, x };
+      const from = (parents.get(id) ?? []).filter((p) => centreY.has(p.id));
+      const y = from.length
+        ? from.reduce((sum, p) => sum + centreY.get(p.id)! + (p.exit === "yes" ? -0.5 : 0.5) * rowGap, 0) / from.length
+        : (index - (ids.length - 1) / 2) * rowGap;
+      return { id, y };
     });
 
-    wanted.sort((a, b) => a.x - b.x);
+    wanted.sort((a, b) => a.y - b.y);
 
-    const placed = wanted.map((w) => w.x);
-    for (let i = 1; i < placed.length; i++) {
-      placed[i] = Math.max(placed[i], placed[i - 1] + columnGap);
-    }
+    const placed = wanted.map((w) => w.y);
+    for (let i = 1; i < placed.length; i++) placed[i] = Math.max(placed[i], placed[i - 1] + rowGap);
 
     const shift =
-      wanted.reduce((sum, w) => sum + w.x, 0) / wanted.length -
-      placed.reduce((sum, x) => sum + x, 0) / placed.length;
+      wanted.reduce((sum, w) => sum + w.y, 0) / wanted.length -
+      placed.reduce((sum, y) => sum + y, 0) / placed.length;
 
-    wanted.forEach((w, i) => centreX.set(w.id, placed[i] + shift));
+    wanted.forEach((w, i) => centreY.set(w.id, placed[i] + shift));
   }
 
-  // Start sits above the first stage.
-  const startCentre = centreX.get(flow.start) ?? 0;
+  const startCentre = centreY.get(flow.start) ?? 0;
   const position = new Map<string, { x: number; y: number }>();
 
-  rows.forEach((ids, row) => {
+  rows.forEach((ids, column) => {
     for (const id of ids) {
       const node = byId.get(id)!;
       const box = node.type === "stage" ? STAGE_BOX : END_BOX;
 
       position.set(id, {
-        x: Math.round(centreX.get(id)! - startCentre - box.width / 2),
-        y: top + row * rowGap + (node.type === "stage" ? 0 : (STAGE_BOX.height - END_BOX.height) / 2),
+        x: left + column * columnGap + (node.type === "stage" ? 0 : (STAGE_BOX.width - END_BOX.width) / 2),
+        y: Math.round(centreY.get(id)! - startCentre - box.height / 2),
       });
     }
   });
 
   return {
     ...flow,
-    startX: -50,
-    startY: 20,
+    startX: 0,
+    startY: -17,
     nodes: flow.nodes.map((node) => ({ ...node, ...(position.get(node.id) ?? { x: node.x, y: node.y }) })),
   };
+};
+
+/**
+ * The "check every find" flow: each source in turn, with every address it
+ * finds verified before it is used. An address verification turns down sends
+ * the search on to the next source, and so does a source that finds nothing.
+ * When the last source has nothing (or its address fails too), the search
+ * ends with "No email found".
+ *
+ *   Source 1 ─found→ Verify ─valid→ Use this address
+ *      │not found        │not valid
+ *      ▼                 ▼
+ *   Source 2 ─found→ Verify ─valid→ Use this address
+ *      ...
+ */
+export const flowVerifyEachFind = (
+  finderKeys: string[],
+  stages: EmailStage[]
+): EmailFlow => {
+  const verifier = stages.find((stage) => stage.kind === "verifier")?.key;
+  const finders = finderKeys.filter((key) =>
+    stages.some((stage) => stage.key === key && stage.kind === "finder")
+  );
+
+  const nodes: EmailFlowNode[] = [];
+  const findId = (i: number) => `f${i + 1}`;
+  const verifyId = (i: number) => `v${i + 1}`;
+  const useId = (i: number) => `u${i + 1}`;
+  const noneId = "none";
+
+  finders.forEach((key, i) => {
+    const next = i + 1 < finders.length ? findId(i + 1) : noneId;
+
+    nodes.push({
+      id: findId(i),
+      type: "stage",
+      stage: key,
+      onYes: verifier ? verifyId(i) : useId(i),
+      onNo: next,
+      x: 0,
+      y: 0,
+    });
+
+    if (verifier) {
+      nodes.push({
+        id: verifyId(i),
+        type: "stage",
+        stage: verifier,
+        onYes: useId(i),
+        onNo: next,
+        x: 0,
+        y: 0,
+      });
+    }
+
+    nodes.push({ id: useId(i), type: "end_found", x: 0, y: 0 });
+  });
+
+  if (finders.length > 0) nodes.push({ id: noneId, type: "end_none", x: 0, y: 0 });
+
+  // A zigzag rather than the general tidy layout, left to right: sources
+  // along the bottom row, each one's verification up and to the right, and
+  // its "Use this address" above that, so no arrow crosses a box.
+  const step = verifier ? 560 : 300;
+  const placed = nodes.map((node) => {
+    const i = Number(node.id.slice(1)) - 1;
+    const colLeft = 160 + i * step;
+
+    if (node.id === noneId) return { ...node, x: 160 + finders.length * step + 20, y: 220 + 17 };
+    if (node.id.startsWith("f")) return { ...node, x: colLeft, y: 220 };
+    if (node.id.startsWith("v")) return { ...node, x: colLeft + 280, y: 70 };
+    return { ...node, x: colLeft + (verifier ? 300 : 20), y: verifier ? -60 : 90 };
+  });
+
+  return {
+    version: 1,
+    start: finders.length ? findId(0) : "",
+    nodes: placed,
+    startX: 0,
+    startY: 220 + STAGE_BOX.height / 2 - 17,
+  };
+};
+
+/** The finders a flow runs, in the order its boxes are numbered. */
+export const flowFinderOrder = (flow: EmailFlow, stages: EmailStage[]): string[] => {
+  const byId = new Map(flow.nodes.map((node) => [node.id, node]));
+  const finderKeys = new Set(stages.filter((s) => s.kind === "finder").map((s) => s.key));
+  const keys: string[] = [];
+
+  for (const id of reachableOrder(flow)) {
+    const key = byId.get(id)?.stage;
+    if (key && finderKeys.has(key) && !keys.includes(key)) keys.push(key);
+  }
+
+  return keys;
+};
+
+/**
+ * Brings a flow in line with the List view's ticked stages: a stage that was
+ * unticked is taken out (every arrow that led to it now skips past it, to
+ * where its "not found" exit went), and a stage newly ticked is added as a
+ * box to the right, not yet connected, for you to wire in.
+ */
+export const syncFlowWithStages = (flow: EmailFlow, keys: string[]): EmailFlow => {
+  const keep = new Set(keys);
+  const byId = new Map(flow.nodes.map((node) => [node.id, node]));
+  const removed = new Set(
+    flow.nodes.filter((n) => n.type === "stage" && !keep.has(n.stage ?? "")).map((n) => n.id)
+  );
+
+  // Where an arrow into a removed box should go instead.
+  const skip = (id: string | null | undefined): string | null => {
+    const seen = new Set<string>();
+    let current = id ?? null;
+
+    while (current && removed.has(current) && !seen.has(current)) {
+      seen.add(current);
+      current = byId.get(current)?.onNo ?? null;
+    }
+
+    return current && removed.has(current) ? null : current;
+  };
+
+  let nodes = flow.nodes
+    .filter((node) => !removed.has(node.id))
+    .map((node) => ({ ...node, onYes: skip(node.onYes), onNo: skip(node.onNo) }));
+
+  // Boxes that only hung off a removed stage (its own verification, its
+  // ending) go with it: they were part of the flow before and nothing leads
+  // to them now. Boxes that were already loose are left alone.
+  const before = new Set(reachableOrder(flow));
+  const after = new Set(reachableOrder({ ...flow, nodes, start: skip(flow.start) ?? "" }));
+  nodes = nodes.filter((node) => !before.has(node.id) || after.has(node.id));
+
+  const present = new Set(nodes.map((node) => node.stage).filter(Boolean));
+  const rightmost = nodes.reduce((max, node) => Math.max(max, node.x), flow.startX);
+  let added = 0;
+
+  for (const key of keys) {
+    if (present.has(key)) continue;
+
+    added += 1;
+    nodes = [
+      ...nodes,
+      {
+        id: newNodeId("n", { ...flow, nodes }),
+        type: "stage",
+        stage: key,
+        onYes: null,
+        onNo: null,
+        x: rightmost + 300,
+        y: flow.startY - 140 + added * 110,
+      },
+    ];
+  }
+
+  return { ...flow, nodes, start: skip(flow.start) ?? "" };
+};
+
+/**
+ * A flow saved while the editor still drew top to bottom is laid out again,
+ * left to right, when it is opened: the boxes and arrows stay as they were,
+ * only their positions change. A flow that already reads across is left as
+ * the person arranged it.
+ */
+export const horizontalLayout = (flow: EmailFlow): EmailFlow => {
+  if (flow.nodes.length < 2) return flow;
+
+  const xs = flow.nodes.map((node) => node.x);
+  const ys = flow.nodes.map((node) => node.y);
+  const width = Math.max(...xs) - Math.min(...xs);
+  const height = Math.max(...ys) - Math.min(...ys);
+
+  return height > width ? tidyFlow(flow) : flow;
 };
