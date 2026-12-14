@@ -45,6 +45,7 @@ import {
   stageNumbers,
   tidyFlow,
 } from "./emailFlow";
+import { useMeasuredNodes } from "./useMeasuredNodes";
 
 const GREEN = "#2e7d32";
 const GREY = "#69736b";
@@ -332,8 +333,12 @@ const Editor = ({ flow, stages, onChange, disabled, canvasHeight = 560 }: EmailF
     []
   );
 
+  const { measuredNodes, recordSizes } = useMeasuredNodes(nodes);
+
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
+      recordSizes(changes);
+
       let next = flow;
       let changed = false;
       const removed = new Set<string>();
@@ -371,7 +376,7 @@ const Editor = ({ flow, stages, onChange, disabled, canvasHeight = 560 }: EmailF
 
       if (changed && !disabled) onChange(next);
     },
-    [flow, onChange, removeNodes, selectedId, disabled]
+    [flow, onChange, removeNodes, selectedId, disabled, recordSizes]
   );
 
   const setExit = useCallback(
@@ -741,7 +746,7 @@ const Editor = ({ flow, stages, onChange, disabled, canvasHeight = 560 }: EmailF
           onDrop={onDrop}
         >
           <ReactFlow
-            nodes={nodes}
+            nodes={measuredNodes}
             edges={edges}
             nodeTypes={nodeTypes}
             onNodesChange={onNodesChange}

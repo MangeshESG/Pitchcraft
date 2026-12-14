@@ -5,6 +5,7 @@
  * email discovery all go to the host that loaded the page.
  */
 import API_BASE_URL from "../config";
+import type { EmailFlow } from "./emailEnrichment";
 
 const BASE = `${API_BASE_URL}/api/ContactValidation`;
 
@@ -140,6 +141,8 @@ export interface EmailStageProgress {
   after?: string | null;
   /** Contacts it could not check because of its supplier account (credits, key, limits). */
   healthErrors?: number;
+  /** Flow boxes: contacts the box could not ask about (no LinkedIn URL, no key); they took the "not found" arrow. */
+  skipped?: number;
   healthIssue?: string | null;
   /** "Please check health of Email verification" (supplier in brackets for an admin). */
   healthMessage?: string | null;
@@ -217,6 +220,8 @@ export interface ValidationJob {
   usesFlow?: boolean;
   /** Stages that hit a supplier account problem (out of credits, bad key, rate limit). */
   healthWarnings?: StageHealthWarning[];
+  /** The branching flow this run followed (null for a list run); the panel draws the results on it. */
+  flow?: EmailFlow | null;
   /** The four outcomes an email run is read by. */
   newEmailCount: number;
   updatedEmailCount: number;

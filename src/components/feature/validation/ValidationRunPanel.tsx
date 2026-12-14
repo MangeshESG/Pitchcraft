@@ -40,6 +40,7 @@ import {
 } from "../../../api/emailEnrichment";
 import { DEFAULT_CHECK_BY_MODE, RunMode, modeForCheck } from "./checkGroups";
 import EmailFlowEditor from "./EmailFlowEditor";
+import FlowResultsView from "./FlowResultsView";
 import {
   checkFlow,
   flowFromStages,
@@ -273,6 +274,8 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   // a preset is chosen, written and reworded while the run it is for is being
   // set up, not on a settings page two clicks away.
   const [emailStages, setEmailStages] = useState<EmailStage[]>([]);
+  // A flow run's results: drawn on its flow, or as the per-box tiles.
+  const [resultsView, setResultsView] = useState<"flow" | "tiles">("flow");
   const [emailPresets, setEmailPresets] = useState<EmailEnrichmentPreset[]>([]);
   const [emailPresetId, setEmailPresetId] = useState<number | null>(null);
   const [emailPresetView, setEmailPresetView] = useState<SavedItemView>("choose");
@@ -4361,7 +4364,45 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               }}
             >
               <span style={{ fontSize: 12, fontWeight: 600, color: "#1f2a1f" }}>
-                Progress by stage
+                {job.flow ? "How contacts moved through the flow" : "Progress by stage"}
+                {job.flow && (
+                  <span
+                    role="tablist"
+                    aria-label="Results view"
+                    style={{
+                      display: "inline-flex",
+                      marginLeft: 10,
+                      padding: 2,
+                      background: "#e8ece6",
+                      borderRadius: 8,
+                      verticalAlign: "middle",
+                    }}
+                  >
+                    {(["flow", "tiles"] as const).map((view) => (
+                      <button
+                        key={view}
+                        type="button"
+                        role="tab"
+                        aria-selected={resultsView === view}
+                        onClick={() => setResultsView(view)}
+                        style={{
+                          border: 0,
+                          padding: "4px 12px",
+                          borderRadius: 6,
+                          font: "inherit",
+                          fontSize: 11.5,
+                          fontWeight: resultsView === view ? 600 : 400,
+                          cursor: "pointer",
+                          background: resultsView === view ? "#ffffff" : "transparent",
+                          color: resultsView === view ? "#1f2a1f" : "#56625a",
+                          boxShadow: resultsView === view ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                        }}
+                      >
+                        {view === "flow" ? "Flow" : "Details"}
+                      </button>
+                    ))}
+                  </span>
+                )}
                 <span style={{ marginLeft: 8, fontWeight: 400, color: "#56625a" }}>
                   {job.usesFlow
                     ? "· Followed the preset's flow. A stage counts only the contacts its arrows sent to it."
@@ -4391,6 +4432,15 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               </span>
             </div>
 
+            {job.flow && resultsView === "flow" ? (
+              <FlowResultsView
+                flow={job.flow}
+                progress={job.stageProgress}
+                stages={emailStages}
+                contactCount={job.contactCount}
+                isAdmin={isAdmin}
+              />
+            ) : (
             <div
               style={{
                 display: "grid",
@@ -4537,6 +4587,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 );
               })}
             </div>
+            )}
           </div>
         )}
 

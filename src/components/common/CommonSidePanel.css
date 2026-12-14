@@ -1,4 +1,9 @@
 @media (max-width: 640px) {
+  /* Full width on a phone, so there is nothing to drag. */
+  .common-side-panel-resize {
+    display: none;
+  }
+
   .common-side-panel {
     width: 100vw !important;
     max-width: 100vw;
@@ -100,4 +105,15 @@
     min-width: 0;
     box-sizing: border-box;
   }
+}
+
+.common-side-panel-resize:hover,
+.common-side-panel-resize:focus-visible {
+  background: rgba(46, 125, 50, 0.18) !important;
+  outline: none;
+}
+
+.common-side-panel-resize:hover .common-side-panel-grip,
+.common-side-panel-resize:focus-visible .common-side-panel-grip {
+  border-color: #2e7d32 !important;
 }
