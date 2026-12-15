@@ -24,26 +24,38 @@ interface SuggestionListProps {
   /** Called on any click, so a popover host can pin itself open. */
   onInteract?: () => void;
   /**
-   * Sized for a grid cell rather than a panel.
+   * When the check that proposed these ran, shown on the Evidence line.
    *
-   * The table caps a cell at 280px, so the old and new values stack instead of
-   * sitting either side of an arrow — at that width the inline form wraps in
-   * the middle of a value and the two stop reading as a before and after.
+   * It is the check's date rather than each correction's own, because that is
+   * what the run records — but it is the question a reviewer asks of the
+   * evidence ("how old is this?"), so it is shown where the evidence is.
+   */
+  evidenceDate?: string | null;
+  /**
+   * Sized for a grid cell rather than a panel: smaller type, tighter cards,
+   * and a before/after that stacks rather than insisting on two columns.
    */
   compact?: boolean;
 }
 
 /**
- * The corrections the Data Integrity check offered, each with an Accept button.
+ * The corrections a check offered, each as a before and after with an Accept
+ * button.
  *
  * A score and a paragraph tell a user their data is wrong; this is what lets
- * them do something about it in the place they found out. The old → new pair
- * is always shown rather than just the new value, because "Accept" is a write
- * to a customer record and the user has to be able to see what it replaces
- * before agreeing to it.
+ * them do something about it in the place they found out. Saved and Proposed
+ * sit side by side under their own headings rather than as one value crossed
+ * out and another after an arrow: "Accept" is a write to a customer record,
+ * and the user has to be able to read both halves of the swap — and tell which
+ * is which — before agreeing to it.
  *
- * Dismiss sits beside Accept rather than being the absence of a click: a
- * suggestion left alone reads as unreviewed to the next person to open the
+ * The evidence folds away. It is the reason to trust the proposal, so it is
+ * always one click from it, but it runs to a sentence or two with a source and
+ * a URL in it, and a panel of them is a wall of text where a decision should
+ * be.
+ *
+ * "Keep original" sits beside Accept rather than being the absence of a click:
+ * a correction left alone reads as unreviewed to the next person to open the
  * contact, and on a list of five hundred that difference is the whole value of
  * having gone through them.
  */
@@ -52,16 +64,28 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
   onResolve,
   onResolveAll,
   onInteract,
+  evidenceDate,
   compact = false,
 }) => {
   /** The suggestion currently in flight, so only its own buttons go quiet. */
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isApplyingAll, setIsApplyingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Which corrections have their evidence open. Folded is the default. */
+  const [openEvidence, setOpenEvidence] = useState<Set<string>>(new Set());
 
   const pendingCount = suggestions.filter(
     (suggestion) => suggestion.status === "pending"
   ).length;
+
+  const toggleEvidence = (id: string) => {
+    onInteract?.();
+    setOpenEvidence((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
 
   const applyAll = async () => {
     if (!onResolveAll) return;
@@ -100,6 +124,32 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
     }
   };
 
+  const fieldTitleStyle: React.CSSProperties = {
+    fontSize: compact ? 12.5 : 13.5,
+    fontWeight: 700,
+    color: "#0b1220",
+    margin: "0 0 6px",
+  };
+
+  const sideLabelStyle: React.CSSProperties = {
+    fontSize: 11,
+    fontWeight: 600,
+    color: "#6b7280",
+    marginBottom: 3,
+  };
+
+  const actionButton = (tone: "accept" | "keep", busy: boolean): React.CSSProperties => ({
+    padding: compact ? "5px 12px" : "6px 14px",
+    borderRadius: 8,
+    border: `1px solid ${tone === "accept" ? "#3f9f42" : "#d7dbe0"}`,
+    background: tone === "accept" ? "#f1f8f2" : "#fff",
+    color: tone === "accept" ? "#2d7a30" : "#374151",
+    fontSize: compact ? 12 : 12.5,
+    fontWeight: 600,
+    cursor: busy ? "not-allowed" : "pointer",
+    opacity: busy ? 0.6 : 1,
+  });
+
   return (
     <div
       onMouseDown={(event) => {
@@ -109,11 +159,11 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
       }}
       style={
         compact
-          ? { marginTop: 8, textAlign: "left" }
-          : { marginTop: 12, borderTop: "1px solid #f0f1f4", paddingTop: 10 }
+          ? { textAlign: "left" }
+          : { textAlign: "left", marginTop: 14, borderTop: "1px solid #f0f1f4", paddingTop: 12 }
       }
     >
-      {/* In a cell the column header already says what this is. */}
+      {/* In the cell's panel the heading above already says what this is. */}
       {!compact && (
         <div
           style={{
@@ -122,142 +172,161 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
             textTransform: "uppercase",
             letterSpacing: "0.04em",
             color: "#6b7280",
-            marginBottom: 8,
+            marginBottom: 10,
           }}
         >
           Suggested corrections
         </div>
       )}
 
-      {/* One button for a reviewed set. It only appears from the second
-          pending correction, because below that it is the same click as the
-          card's own Accept, in a second place. */}
-      {onResolveAll && pendingCount > 1 && (
-        <div style={{ marginBottom: compact ? 6 : 8 }}>
-          <button
-            type="button"
-            onClick={() => void applyAll()}
-            disabled={isApplyingAll || !!busyId}
-            style={{
-              width: "100%",
-              padding: "6px 12px",
-              borderRadius: 8,
-              border: "1px solid #3f9f42",
-              background: "#3f9f42",
-              color: "#fff",
-              fontSize: 12.5,
-              fontWeight: 600,
-              cursor: isApplyingAll || busyId ? "not-allowed" : "pointer",
-              opacity: isApplyingAll || busyId ? 0.6 : 1,
-            }}
-          >
-            {isApplyingAll ? "Applying…" : `Accept all ${pendingCount}`}
-          </button>
-        </div>
-      )}
-
-      <div style={{ display: "grid", gap: compact ? 6 : 8 }}>
+      <div style={{ display: "grid", gap: compact ? 12 : 16 }}>
         {suggestions.map((suggestion) => {
           const isPending = suggestion.status === "pending";
           // Every pending card goes quiet while the bulk apply runs, because
           // the bulk call is about to resolve this one too.
           const isBusy = busyId === suggestion.id || isApplyingAll;
+          const reason = suggestion.reason?.trim();
+          const evidenceOpen = openEvidence.has(suggestion.id);
 
           return (
-            <div
-              key={suggestion.id}
-              style={{
-                padding: compact ? "7px 8px" : "9px 10px",
-                borderRadius: 9,
-                border: `1px solid ${isPending ? "#e8eaee" : "#f0f1f4"}`,
-                background: isPending ? "#fff" : "#fafbfc",
-                opacity: isPending ? 1 : 0.75,
-                // Keeps the card legible where the column would otherwise be
-                // only as wide as a two-digit score. The table caps a cell at
-                // 280px, so this widens the column without overflowing it.
-                minWidth: compact ? 212 : undefined,
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em",
-                  color: "#6b7280",
-                  marginBottom: 4,
-                }}
-              >
-                {suggestionLabel(suggestion)}
-              </div>
+            <div key={suggestion.id} style={{ opacity: isPending ? 1 : 0.72 }}>
+              {/* The field being changed, as the user knows it on the contact. */}
+              <h4 style={fieldTitleStyle}>{suggestionLabel(suggestion)}</h4>
 
               <div
                 style={{
-                  fontSize: compact ? 12.5 : 13,
-                  lineHeight: 1.5,
-                  wordBreak: "break-word",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  borderRadius: 10,
+                  border: "1px solid #e8eaee",
+                  overflow: "hidden",
+                  background: "#fff",
                 }}
               >
-                {/* The struck-through original is what makes this a review
-                    rather than an instruction — a user who does not recognise
-                    the old value should not be accepting the new one. */}
-                <span style={{ color: "#9ca3af", textDecoration: "line-through" }}>
-                  {/* "(empty)" is the common case for a data enhancement
-                      proposal rather than an edge case: filling a blank column
-                      is what that check is for. It still reads as a before and
-                      after, because accepting one is still a write. */}
-                  {suggestion.current?.trim() || "(empty)"}
-                </span>
-                {compact ? <br /> : <span style={{ color: "#9ca3af", margin: "0 6px" }}>→</span>}
-                <span style={{ color: "#0b1220", fontWeight: 600 }}>
-                  {compact && "→ "}
-                  {suggestion.suggested}
-                </span>
-              </div>
-
-              {suggestion.reason?.trim() && (
-                <p
-                  title={compact ? suggestion.reason.trim() : undefined}
+                <div
                   style={{
-                    margin: "6px 0 0",
-                    fontSize: compact ? 11.5 : 12,
-                    lineHeight: 1.5,
-                    color: "#6b7280",
-                    whiteSpace: "pre-wrap",
-                    // Evidence can run to a sentence with a URL in it. Three
-                    // lines is enough to judge the correction by; the rest is
-                    // on hover rather than pushing every other row down.
-                    ...(compact
-                      ? {
-                          display: "-webkit-box",
-                          WebkitLineClamp: 3,
-                          WebkitBoxOrient: "vertical" as const,
-                          overflow: "hidden",
-                        }
-                      : {}),
+                    flex: "1 1 118px",
+                    minWidth: 0,
+                    padding: compact ? "7px 9px" : "9px 11px",
+                    background: "#fafbfc",
                   }}
                 >
-                  {suggestion.reason.trim()}
-                </p>
+                  <div style={sideLabelStyle}>Saved</div>
+                  <div
+                    style={{
+                      fontSize: compact ? 12.5 : 13,
+                      lineHeight: 1.45,
+                      color: "#374151",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {/* "(empty)" is the common case for a data enhancement
+                        proposal rather than an edge case: filling a blank
+                        column is what that check is for. It is still shown as
+                        a before, because accepting one is still a write. */}
+                    {suggestion.current?.trim() || (
+                      <span style={{ color: "#9ca3af" }}>(empty)</span>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    flex: "1 1 118px",
+                    minWidth: 0,
+                    padding: compact ? "7px 9px" : "9px 11px",
+                    background: isPending ? "#f1f8f2" : "#fff",
+                    borderLeft: "1px solid #e8eaee",
+                  }}
+                >
+                  <div style={{ ...sideLabelStyle, color: "#2d7a30" }}>Proposed</div>
+                  <div
+                    style={{
+                      fontSize: compact ? 12.5 : 13,
+                      lineHeight: 1.45,
+                      fontWeight: 600,
+                      color: "#0b1220",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {suggestion.suggested}
+                  </div>
+                </div>
+              </div>
+
+              {reason && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => toggleEvidence(suggestion.id)}
+                    aria-expanded={evidenceOpen}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      width: "100%",
+                      margin: "7px 0 0",
+                      padding: 0,
+                      border: 0,
+                      background: "none",
+                      color: "#2d7a30",
+                      fontSize: compact ? 11.5 : 12,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H9a3 3 0 0 1 3 3v12a2.4 2.4 0 0 0-2.4-2H3z" />
+                      <path d="M21 5.5A1.5 1.5 0 0 0 19.5 4H15a3 3 0 0 0-3 3v12a2.4 2.4 0 0 1 2.4-2H21z" />
+                    </svg>
+                    Evidence
+                    <span style={{ flex: 1 }} />
+                    {evidenceDate && (
+                      <span style={{ color: "#9ca3af", fontWeight: 500 }}>{evidenceDate}</span>
+                    )}
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="13"
+                      height="13"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      style={{
+                        transform: evidenceOpen ? "rotate(180deg)" : "none",
+                        transition: "transform 0.15s",
+                      }}
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  {evidenceOpen && (
+                    <p
+                      style={{
+                        margin: "6px 0 0",
+                        fontSize: compact ? 11.5 : 12.5,
+                        lineHeight: 1.55,
+                        color: "#6b7280",
+                        whiteSpace: "pre-wrap",
+                      }}
+                    >
+                      {reason}
+                    </p>
+                  )}
+                </>
               )}
 
               {isPending && onResolve ? (
-                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                <div style={{ display: "flex", gap: 6, marginTop: 9 }}>
                   <button
                     type="button"
                     onClick={() => void resolve(suggestion, "accept")}
                     disabled={isBusy}
-                    style={{
-                      padding: "4px 12px",
-                      borderRadius: 7,
-                      border: "1px solid #3f9f42",
-                      background: "#f1f8f2",
-                      color: "#2d7a30",
-                      fontSize: 12.5,
-                      fontWeight: 600,
-                      cursor: isBusy ? "not-allowed" : "pointer",
-                      opacity: isBusy ? 0.6 : 1,
-                    }}
+                    style={actionButton("accept", isBusy)}
                   >
                     {isBusy ? "Saving…" : "Accept"}
                   </button>
@@ -265,37 +334,58 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
                     type="button"
                     onClick={() => void resolve(suggestion, "dismiss")}
                     disabled={isBusy}
-                    style={{
-                      padding: "4px 12px",
-                      borderRadius: 7,
-                      border: "1px solid #d1d5db",
-                      background: "#fff",
-                      color: "#374151",
-                      fontSize: 12.5,
-                      fontWeight: 600,
-                      cursor: isBusy ? "not-allowed" : "pointer",
-                      opacity: isBusy ? 0.6 : 1,
-                    }}
+                    title="Leaves the contact as it is and marks this correction as reviewed."
+                    style={actionButton("keep", isBusy)}
                   >
-                    Dismiss
+                    Keep original
                   </button>
                 </div>
               ) : isPending ? null : (
                 <div
                   style={{
-                    marginTop: 7,
+                    marginTop: 8,
                     fontSize: 12,
                     fontWeight: 600,
                     color: suggestion.status === "accepted" ? "#2d7a30" : "#6b7280",
                   }}
                 >
-                  {suggestion.status === "accepted" ? "✓ Applied" : "Dismissed"}
+                  {suggestion.status === "accepted" ? "✓ Accepted" : "Original kept"}
                 </div>
               )}
             </div>
           );
         })}
       </div>
+
+      {/* One button for a reviewed set, under the cards it would resolve. It
+          only appears from the second pending correction, because below that
+          it is the same click as the card's own Accept, in a second place. */}
+      {onResolveAll && pendingCount > 1 && (
+        <button
+          type="button"
+          onClick={() => void applyAll()}
+          disabled={isApplyingAll || !!busyId}
+          style={{
+            width: "100%",
+            marginTop: compact ? 12 : 14,
+            padding: compact ? "8px 12px" : "9px 14px",
+            borderRadius: 9,
+            border: "1px solid #0b1220",
+            background: "#0b1220",
+            color: "#fff",
+            fontSize: compact ? 12.5 : 13,
+            fontWeight: 600,
+            cursor: isApplyingAll || busyId ? "not-allowed" : "pointer",
+            opacity: isApplyingAll || busyId ? 0.6 : 1,
+          }}
+        >
+          {isApplyingAll
+            ? "Applying…"
+            : pendingCount === 2
+              ? "Accept both"
+              : `Accept all ${pendingCount}`}
+        </button>
+      )}
 
       {error && (
         <p style={{ margin: "8px 0 0", fontSize: 12, color: "#b91c1c" }}>{error}</p>

@@ -179,6 +179,24 @@ export const VALIDATION_HEADER_ICONS: Record<string, React.ReactNode> = {
 };
 
 /**
+ * The score columns, in check order — what a grid hands to
+ * `collapsibleColumns`.
+ *
+ * These are the columns that are read hard for a day after a run and then sit
+ * in the way of the name and the company, so these are the ones a grid lets a
+ * user fold down to the check's glyph. They are exactly the columns
+ * `VALIDATION_HEADER_ICONS` heads, because a folded column has nothing but
+ * that glyph left to name it.
+ */
+export const VALIDATION_SCORE_COLUMNS: string[] = [
+  SCORE_COLUMN_BY_CHECK.contact_fit,
+  SCORE_COLUMN_BY_CHECK.data_integrity,
+  SCORE_COLUMN_BY_CHECK.live_contact,
+  SCORE_COLUMN_BY_CHECK.email_verification,
+  SCORE_COLUMN_BY_CHECK.data_enhancement,
+];
+
+/**
  * Validation fields that travel on the row but never become columns.
  *
  * The four scores each get their own column so a list can be sorted by one
@@ -422,6 +440,8 @@ const scoreCell =
         {actions && (
           <CheckActions
             checkLabel={CHECK_LABELS[check.checkType]}
+            contactName={rowContactName(row)}
+            checkedAt={row[check.dateKey]}
             suggestions={actions.read(row, check.checkType)}
             onResolve={actions.resolverFor(row, check.checkType)}
             onResolveAll={actions.resolveAllFor(row, check.checkType)}
@@ -566,6 +586,25 @@ const manualMarkFor = (
  */
 const rowLinkedInUrl = (row: any): string | null =>
   row?.linkedin_url ?? row?.linkedInUrl ?? row?.linkedinUrl ?? row?.LinkedInURL ?? null;
+
+/**
+ * The row's contact, named as the panel over it should name them — same
+ * tolerance for casing as the LinkedIn column, for the same reason.
+ *
+ * Falls back to the email, which is a name of sorts and is the one field a
+ * contact without a name still has.
+ */
+const rowContactName = (row: any): string | null => {
+  const full = row?.full_name ?? row?.fullName ?? row?.name ?? row?.Name;
+  if (typeof full === "string" && full.trim()) return full.trim();
+  const parts = [
+    row?.first_name ?? row?.firstName,
+    row?.last_name ?? row?.lastName,
+  ].filter((part) => typeof part === "string" && part.trim());
+  if (parts.length) return parts.join(" ").trim();
+  const email = row?.email ?? row?.Email;
+  return typeof email === "string" && email.trim() ? email.trim() : null;
+};
 
 const hasPending = (suggestions?: ValidationSuggestion[]) =>
   !!suggestions?.some((suggestion) => suggestion.status === "pending");

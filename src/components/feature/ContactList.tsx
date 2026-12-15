@@ -73,6 +73,7 @@ import {
   VALIDATION_EXCLUDED_FIELDS,
   VALIDATION_FILTER_FIELDS,
   VALIDATION_HEADER_ICONS,
+  VALIDATION_SCORE_COLUMNS,
   createValidationFormatters,
   getValidationScoreColumn,
   verifiedScore,
@@ -2989,6 +2990,7 @@ const filterFields: any = useMemo(() => {
                   defaultVisibleColumns={defaultVisibleColumns}
                   iconColumns={ICON_COLUMNS}
                   headerIcons={VALIDATION_HEADER_ICONS}
+                  collapsibleColumns={VALIDATION_SCORE_COLUMNS}
                   customFormatters={{
                     ...validationFormatters,
                     /**
@@ -3920,6 +3922,7 @@ const filterFields: any = useMemo(() => {
                   defaultVisibleColumns={defaultVisibleColumns}
                   iconColumns={ICON_COLUMNS}
                   headerIcons={VALIDATION_HEADER_ICONS}
+                  collapsibleColumns={VALIDATION_SCORE_COLUMNS}
                   customFormatters={{
                     ...validationFormatters,
                     /**

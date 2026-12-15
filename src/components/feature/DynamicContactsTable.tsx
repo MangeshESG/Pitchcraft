@@ -122,6 +122,18 @@ interface DynamicContactsTableProps {
    * not a replacement for the word. A string is taken as an image URL.
    */
   headerIcons?: Record<string, React.ReactNode>;
+  /**
+   * Keys whose heading can be minimised to its glyph alone — the check
+   * columns, whose scores are read in bursts and then stop being the point of
+   * the grid.
+   *
+   * A minimised column keeps its slot rather than leaving the grid: hiding it
+   * in the Columns panel is the way to be rid of it, and a column that has
+   * left is hard to find again. Only a key that also has a `headerIcons`
+   * glyph may be minimised, because the glyph is all that is left of the
+   * heading once the words have gone.
+   */
+  collapsibleColumns?: string[];
   searchFields?: string[];
   primaryKey?: string;
 
@@ -329,6 +341,54 @@ const GridRefreshButton: React.FC<{
   </button>
 );
 
+/**
+ * Minimised headings, remembered between visits.
+ *
+ * Which columns are minimised is one person's way of reading the grid, not the
+ * account's layout: the saved layout carries visibility and order for everyone
+ * on the account, so putting this there would fold a passing glance away for
+ * colleagues too. It is held per browser and shared by every grid, because the
+ * check columns are the same five columns wherever they appear and a person who
+ * has folded Data Integrity away on one list means the check, not the list.
+ */
+const COLLAPSED_COLUMNS_KEY = "pk.collapsedColumns.v1";
+
+/** A minimised column is its glyph plus the padding either side of it. */
+const COLLAPSED_COLUMN_WIDTH = "56px";
+
+/**
+ * Hides the browser's own drag picture — a washed-out snapshot of the grip —
+ * so the only thing travelling with the cursor is the column's name.
+ */
+let blankDragImage: HTMLImageElement | null = null;
+const getBlankDragImage = (): HTMLImageElement | null => {
+  if (typeof document === "undefined") return null;
+  if (!blankDragImage) {
+    blankDragImage = new Image();
+    blankDragImage.src =
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  }
+  return blankDragImage;
+};
+
+const readCollapsedColumns = (): Set<string> => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLLAPSED_COLUMNS_KEY) || "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []);
+  } catch {
+    return new Set<string>();
+  }
+};
+
+const writeCollapsedColumns = (keys: Set<string>) => {
+  try {
+    if (keys.size) localStorage.setItem(COLLAPSED_COLUMNS_KEY, JSON.stringify([...keys]));
+    else localStorage.removeItem(COLLAPSED_COLUMNS_KEY);
+  } catch {
+    /* A browser that refuses storage still folds columns, just not for next time. */
+  }
+};
+
 // ---------- Component ----------
 const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   onSortChange,
@@ -360,6 +420,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   iconColumns,
   compactIconColumns,
   headerIcons,
+  collapsibleColumns,
   searchFields = [],
   primaryKey = "id",
   viewMode = "table",
@@ -448,6 +509,53 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   // Column reordering (drag & drop in the Columns panel)
   const [dragKey, setDragKey]           = useState<string | null>(null);
   const [dragOverKey, setDragOverKey]   = useState<string | null>(null);
+
+  // Column reordering by dragging the heading itself.
+  const [headerDragKey, setHeaderDragKey]         = useState<string | null>(null);
+  const [headerDragOverKey, setHeaderDragOverKey] = useState<string | null>(null);
+  /**
+   * The name that rides with the cursor while a column is being carried.
+   *
+   * It is moved by writing to the node rather than through state: a drag
+   * reports the cursor many times a second, and re-rendering a grid of a
+   * thousand rows at that rate to shift one label would stutter the drag it is
+   * meant to describe.
+   */
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!headerDragKey) return;
+    const follow = (e: DragEvent) => {
+      const ghost = dragGhostRef.current;
+      // A drag ends with a last event at 0,0 in some browsers. Ignore it, so
+      // the label does not jump to the corner on the way out.
+      if (!ghost || (!e.clientX && !e.clientY)) return;
+      const x = Math.min(e.clientX + 14, window.innerWidth - ghost.offsetWidth - 8);
+      const y = Math.min(e.clientY + 18, window.innerHeight - ghost.offsetHeight - 8);
+      ghost.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+      ghost.style.opacity = "1";
+    };
+    document.addEventListener("dragover", follow);
+    return () => document.removeEventListener("dragover", follow);
+  }, [headerDragKey]);
+
+  /** Which headings are minimised to their glyph. */
+  const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(readCollapsedColumns);
+  const collapsibleKey = (collapsibleColumns || []).join("|");
+  const collapsibleKeys = useMemo(
+    () => new Set(collapsibleKey.split("|").filter(Boolean)),
+    [collapsibleKey]
+  );
+  const isCollapsible = (key: string) => collapsibleKeys.has(key);
+  const isCollapsed = (key: string) => collapsedColumns.has(key) && collapsibleKeys.has(key);
+  const setColumnCollapsed = (key: string, collapsed: boolean) => {
+    setCollapsedColumns((current) => {
+      const next = new Set(current);
+      if (collapsed) next.add(key); else next.delete(key);
+      writeCollapsedColumns(next);
+      return next;
+    });
+  };
 
   // ---------- Column generation ----------
   const generateColumnsFromData = useCallback((dataArray: any[]): ColumnConfig[] => {
@@ -729,6 +837,22 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     onColumnsChange?.(list);
   };
 
+  /**
+   * The same move from the keyboard, for anyone who cannot drag: the arrow
+   * keys walk a column one place at a time, Home and End take it to either end.
+   */
+  const moveColumnByKeyboard = (columnKey: string, move: "left" | "right" | "start" | "end") => {
+    const keys = visibleColumns.filter((c) => c.key !== "checkbox").map((c) => c.key);
+    const from = keys.indexOf(columnKey);
+    if (from < 0) return;
+    const to = move === "left" ? from - 1
+      : move === "right" ? from + 1
+      : move === "start" ? 0
+      : keys.length - 1;
+    if (to < 0 || to >= keys.length || to === from) return;
+    moveColumn(columnKey, keys[to]);
+  };
+
   const toggleColumn = (columnKey: string) => {
     const column = columns.find((c) => c.key === columnKey);
     if (!column) return;
@@ -857,7 +981,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     return () => observer.disconnect();
     // abbreviateIcons is a dependency so the bar's width is re-read once the
     // headings have actually changed length.
-  }, [visibleColumns.length, displayData.length, showDetails, viewMode, isLoading, abbreviateIcons]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visibleColumns.length, displayData.length, showDetails, viewMode, isLoading, abbreviateIcons, collapsedColumns]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * Each bar drives the other. The source flag stops the mirrored scroll from
@@ -885,6 +1009,16 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   const fullNameVisible = columns.some((c) => c.key === "full_name" && c.visible);
   const showProfileCol = !!onOpenProfile && !fullNameVisible && !leadingColumn;
   const totalColSpan = visibleColumns.length + (showProfileCol ? 1 : 0) + (leadingColumn ? 1 : 0);
+  /** The carried column's name, as the chip under the cursor shows it. */
+  const headerDragLabel = headerDragKey
+    ? columnNameMap?.[headerDragKey]
+      || columns.find((c) => c.key === headerDragKey)?.label
+      || headerDragKey
+    : "";
+  /** Where the heading being dragged started, so the drop mark picks an edge. */
+  const headerDragIndex = headerDragKey
+    ? visibleColumns.findIndex((c) => c.key === headerDragKey)
+    : -1;
 
   const leadingHeaderCell = leadingColumn ? (
     <th key="__leading__" style={{ width: leadingColumn.width || "64px" }}>
@@ -1380,20 +1514,69 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
               <tr>
                 {leadingColumn && !showCheckboxes && leadingHeaderCell}
                 {showProfileCol && !showCheckboxes && profileHeaderCell}
-                {visibleColumns.map((column) => {
+                {visibleColumns.map((column, columnIndex) => {
                   const isSorted = sortConfig.key === column.key;
-                  const sortable = column.key !== "checkbox" && column.sortable !== false;
                   const fullLabel = columnNameMap?.[column.key] || column.label;
                   const isIconColumn = iconColumnKeys.has(normalizeAttributeKey(column.key));
                   const headerIcon =
                     headerIcons?.[column.key] ??
                     headerIcons?.[normalizeAttributeKey(column.key)];
+                  const movable = column.key !== "checkbox";
+                  // A heading with no glyph has nothing to stand in for its
+                  // words, so it is never offered the minimise control.
+                  const collapsible = movable && isCollapsible(column.key) && !!headerIcon;
+                  const collapsed = collapsible && isCollapsed(column.key);
+                  // A folded heading is one icon wide: a click on it opens the
+                  // column again rather than sorting by a column you can't read.
+                  const sortable = movable && column.sortable !== false && !collapsed;
+                  const glyph = headerIcon ? (
+                    typeof headerIcon === "string" ? <img src={headerIcon} alt="" /> : headerIcon
+                  ) : null;
                   const headerCell = (
                     <th
                       key={column.key}
                       onClick={() => sortable && handleSort(column.key)}
-                      style={{ width: column.width, cursor: sortable ? "pointer" : "default" }}
-                      className={column.key === "checkbox" ? "dt-th-check" : ""}
+                      style={{
+                        width: collapsed ? COLLAPSED_COLUMN_WIDTH : column.width,
+                        cursor: sortable ? "pointer" : "default",
+                      }}
+                      className={[
+                        column.key === "checkbox" ? "dt-th-check" : "",
+                        movable ? "dt-th--movable" : "",
+                        collapsed ? "dt-th--collapsed" : "",
+                        headerDragKey === column.key ? "is-dragging" : "",
+                        headerDragOverKey === column.key && headerDragKey !== column.key
+                          ? "is-drop-target"
+                          : "",
+                        // The mark goes on the edge the column would land
+                        // against, which is the far edge when it is travelling
+                        // right and the near one when it is travelling left.
+                        headerDragOverKey === column.key && headerDragIndex > -1
+                          && headerDragIndex < columnIndex
+                          ? "is-drop-after"
+                          : "",
+                      ].filter(Boolean).join(" ")}
+                      onDragOver={movable ? (e) => {
+                        if (!headerDragKey || headerDragKey === column.key) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                        if (headerDragOverKey !== column.key) setHeaderDragOverKey(column.key);
+                      } : undefined}
+                      onDragLeave={movable ? (e) => {
+                        // Crossing from the heading onto one of its own
+                        // buttons is still inside the heading: dropping the
+                        // mark there would make it flicker under the cursor.
+                        const to = e.relatedTarget as Node | null;
+                        if (to && e.currentTarget.contains(to)) return;
+                        setHeaderDragOverKey((current) => (current === column.key ? null : current));
+                      } : undefined}
+                      onDrop={movable ? (e) => {
+                        e.preventDefault();
+                        const from = headerDragKey || e.dataTransfer.getData("text/plain");
+                        setHeaderDragKey(null);
+                        setHeaderDragOverKey(null);
+                        moveColumn(from, column.key);
+                      } : undefined}
                     >
                       {column.key === "checkbox" ? (
                         <input
@@ -1404,38 +1587,131 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                           onChange={(e) => handleSelectAll(e.target.checked)}
                         />
                       ) : (
-                        <span
-                          className={`dt-th-label${headerIcon ? " dt-th-label--stacked" : ""}`}
-                        >
-                          {headerIcon && (
-                            <span className="dt-th-icon" aria-hidden="true">
-                              {typeof headerIcon === "string" ? (
-                                <img src={headerIcon} alt="" />
+                        <span className="dt-th-wrap">
+                          <span className="dt-th-tools">
+                            <button
+                              type="button"
+                              className="dt-th-grip"
+                              draggable
+                              onDragStart={(e) => {
+                                setHeaderDragKey(column.key);
+                                e.dataTransfer.effectAllowed = "move";
+                                // Firefox only starts a drag when data is set,
+                                // and only accepts a drag picture afterwards.
+                                e.dataTransfer.setData("text/plain", column.key);
+                                const blank = getBlankDragImage();
+                                if (blank) {
+                                  try { e.dataTransfer.setDragImage(blank, 0, 0); } catch { /* keep the default picture */ }
+                                }
+                              }}
+                              onDragEnd={() => { setHeaderDragKey(null); setHeaderDragOverKey(null); }}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                const moves: Record<string, "left" | "right" | "start" | "end"> = {
+                                  ArrowLeft: "left",
+                                  ArrowRight: "right",
+                                  Home: "start",
+                                  End: "end",
+                                };
+                                const move = moves[e.key];
+                                if (!move) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                moveColumnByKeyboard(column.key, move);
+                              }}
+                              title={`Drag to reorder ${fullLabel} · Arrow keys to move it`}
+                              aria-label={`Move ${fullLabel} column`}
+                              aria-keyshortcuts="ArrowLeft ArrowRight Home End"
+                            >
+                              <svg viewBox="0 0 12 8" aria-hidden="true">
+                                {[2, 6, 10].map((cx) =>
+                                  [2, 6].map((cy) => (
+                                    <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1" fill="currentColor" />
+                                  ))
+                                )}
+                              </svg>
+                            </button>
+                            {collapsible && (
+                              <button
+                                type="button"
+                                className="dt-th-fold"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setColumnCollapsed(column.key, !collapsed);
+                                }}
+                                aria-expanded={!collapsed}
+                                title={collapsed
+                                  ? `Show ${fullLabel} again`
+                                  : `Minimise ${fullLabel} to its icon`}
+                                aria-label={collapsed
+                                  ? `Expand ${fullLabel} column`
+                                  : `Minimise ${fullLabel} column`}
+                              >
+                                <svg viewBox="0 0 12 12" aria-hidden="true">
+                                  {collapsed ? (
+                                    <path
+                                      d="M4.6 2.2 1 6l3.6 3.8M7.4 2.2 11 6l-3.6 3.8"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.5"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                  ) : (
+                                    <path
+                                      d="M2 6h8"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.5"
+                                      strokeLinecap="round"
+                                    />
+                                  )}
+                                </svg>
+                              </button>
+                            )}
+                          </span>
+                          {collapsed ? (
+                            <button
+                              type="button"
+                              className="dt-th-stub"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setColumnCollapsed(column.key, false);
+                              }}
+                              title={`${fullLabel} — minimised. Click to show it again.`}
+                              aria-label={`Expand ${fullLabel} column`}
+                            >
+                              <span className="dt-th-icon" aria-hidden="true">{glyph}</span>
+                            </button>
+                          ) : (
+                            <span
+                              className={`dt-th-label${headerIcon ? " dt-th-label--stacked" : ""}`}
+                            >
+                              {glyph && (
+                                <span className="dt-th-icon" aria-hidden="true">{glyph}</span>
+                              )}
+                              {isIconColumn ? (
+                                <abbr className="dt-th-abbr dt-th-text" title={fullLabel}>
+                                  <span className="dt-th-abbr__short">
+                                    {abbreviateLabel(fullLabel)}
+                                  </span>
+                                  <span className="dt-th-abbr__full">{fullLabel}</span>
+                                </abbr>
                               ) : (
-                                headerIcon
+                                <span className="dt-th-text">{fullLabel}</span>
+                              )}
+                              {sortable && (
+                                <svg viewBox="0 0 24 24" className={`dt-sort-icon${isSorted ? " is-active" : ""}`}>
+                                  {isSorted && sortConfig.direction === "asc" ? (
+                                    <path fill="currentColor" d="M12 6l5 7H7z"/>
+                                  ) : isSorted ? (
+                                    <path fill="currentColor" d="M12 18l-5-7h10z"/>
+                                  ) : (
+                                    <path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M7 4v16m0 0-3-3m3 3 3-3M17 4v16m0-16 3 3m-3-3-3 3"/>
+                                  )}
+                                </svg>
                               )}
                             </span>
-                          )}
-                          {isIconColumn ? (
-                            <abbr className="dt-th-abbr dt-th-text" title={fullLabel}>
-                              <span className="dt-th-abbr__short">
-                                {abbreviateLabel(fullLabel)}
-                              </span>
-                              <span className="dt-th-abbr__full">{fullLabel}</span>
-                            </abbr>
-                          ) : (
-                            <span className="dt-th-text">{fullLabel}</span>
-                          )}
-                          {sortable && (
-                            <svg viewBox="0 0 24 24" className={`dt-sort-icon${isSorted ? " is-active" : ""}`}>
-                              {isSorted && sortConfig.direction === "asc" ? (
-                                <path fill="currentColor" d="M12 6l5 7H7z"/>
-                              ) : isSorted ? (
-                                <path fill="currentColor" d="M12 18l-5-7h10z"/>
-                              ) : (
-                                <path fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" d="M7 4v16m0 0-3-3m3 3 3-3M17 4v16m0-16 3 3m-3-3-3 3"/>
-                              )}
-                            </svg>
                           )}
                         </span>
                       )}
@@ -1500,8 +1776,28 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       {leadingColumn && !showCheckboxes && renderLeadingBodyCell(item)}
                       {showProfileCol && !showCheckboxes && renderProfileBodyCell(item)}
                       {visibleColumns.map((column) => {
+                        // A minimised column keeps its cells so the row stays
+                        // one piece, but shows none of their values: the point
+                        // of folding it was to stop reading them.
+                        if (isCollapsed(column.key)) {
+                          return (
+                            <td
+                              key={column.key}
+                              className={`dt-td--collapsed${
+                                headerDragKey === column.key ? " dt-td--carried" : ""
+                              }`}
+                              title={`${columnNameMap?.[column.key] || column.label} is minimised`}
+                            >
+                              <span aria-hidden="true">·</span>
+                            </td>
+                          );
+                        }
                         const isNameCol = ["name", "full_name", "first_name"].includes(column.key);
                         const hasCustomFormatter = !!customFormatters[column.key];
+                        // The whole column lifts, not just its heading: it is
+                        // the column that is moving, and the cells are how a
+                        // person recognises which one they have hold of.
+                        const carried = headerDragKey === column.key;
                         // Tinted when a check rewrote this cell. Keyed in lower
                         // case because a generated column keeps whatever
                         // casing the row carried.
@@ -1517,6 +1813,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                             className={[
                               column.key === "checkbox" ? "dt-td-check" : "",
                               mark ? "dt-td--enriched" : "",
+                              carried ? "dt-td--carried" : "",
                             ].filter(Boolean).join(" ")}
                           >
                             {mark
@@ -1567,6 +1864,14 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
       {/* Keep the fixed bar outside scrolling table containers. */}
       {typeof document !== "undefined" && createPortal(renderBulkBar(), document.body)}
 
+      {/* The carried column's name, outside the grid's own scrolling boxes. */}
+      {typeof document !== "undefined" && headerDragKey && createPortal(
+        <div className="dt-drag-ghost" ref={dragGhostRef} aria-hidden="true">
+          {headerDragLabel}
+        </div>,
+        document.body
+      )}
+
       {/* Column visibility side panel */}
       <CommonSidePanel
         isOpen={showColumnPanel}
@@ -1613,6 +1918,12 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
                   setColumns(updated);
 
+                  // Folded headings are part of the layout the user is asking
+                  // to be rid of, and a column left folded after a reset is a
+                  // column they can no longer explain.
+                  setCollapsedColumns(new Set<string>());
+                  writeCollapsedColumns(new Set<string>());
+
                   // onResetColumns clears the stored layout; falling back to
                   // onColumnsChange would just save the defaults straight back.
                   if (onResetColumns) onResetColumns();
@@ -1624,8 +1935,9 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
             </div>
 
             <p className="dt-cols-panel__hint">
-              Drag the handle to change the column order. Your layout is saved for
-              everyone on this account and applies to every list and segment.
+              Drag the handle — here or on the column heading itself — to change
+              the column order. Your layout is saved for everyone on this account
+              and applies to every list and segment.
             </p>
 
             <div className="dt-cols-panel__list">

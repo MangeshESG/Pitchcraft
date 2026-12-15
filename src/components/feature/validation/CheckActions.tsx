@@ -1,12 +1,25 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import SuggestionList from "./SuggestionList";
-import type { ValidationSuggestion } from "../../../api/contactValidation";
+import { parseApiDate, type ValidationSuggestion } from "../../../api/contactValidation";
+import { formatUserDate } from "../../common/dateTimePreferences";
 import { useGridDetailOn } from "../../common/GridDetailMode";
 
 interface CheckActionsProps {
   /** The check this panel belongs to, e.g. "Live contact". */
   checkLabel: string;
+  /**
+   * Whose record is about to be written to.
+   *
+   * The panel is opened from a cell in a grid of a thousand rows, over a page
+   * that scrolls under it: by the time a person has read two corrections and
+   * the evidence for them, the row that produced them is no longer obviously
+   * the one under their cursor. The name is here so that Accept is agreed to
+   * on a named contact.
+   */
+  contactName?: string | null;
+  /** When this check last ran, shown against the evidence it produced. */
+  checkedAt?: string | null;
   suggestions: ValidationSuggestion[];
   /** Applies or dismisses one correction. Omitted leaves the list read-only. */
   onResolve?: (
@@ -20,6 +33,13 @@ interface CheckActionsProps {
   /** Deletes the contact. Confirmed inside the panel first. */
   onDelete?: () => Promise<void>;
 }
+
+/**
+ * Wide enough for Saved and Proposed to sit side by side, which is the whole
+ * point of showing them: a before and after stacked in one narrow column reads
+ * as two unrelated values.
+ */
+const PANEL_WIDTH = 390;
 
 const ACTION_BUTTON: React.CSSProperties = {
   width: "100%",
@@ -50,6 +70,8 @@ const ACTION_BUTTON: React.CSSProperties = {
  */
 const CheckActions: React.FC<CheckActionsProps> = ({
   checkLabel,
+  contactName,
+  checkedAt,
   suggestions,
   onResolve,
   onResolveAll,
@@ -135,10 +157,10 @@ const CheckActions: React.FC<CheckActionsProps> = ({
         ...(openUp
           ? { bottom: window.innerHeight - rect.top + 6 }
           : { top: rect.bottom + 6 }),
-        left: Math.max(8, Math.min(rect.left - 8, window.innerWidth - 340)),
+        left: Math.max(8, Math.min(rect.left - 8, window.innerWidth - PANEL_WIDTH - 8)),
         // Never taller than the room it has, so the panel scrolls internally
         // instead of running off the top or bottom of the window.
-        maxHeight: Math.min(340, Math.max(160, openUp ? spaceAbove : spaceBelow)),
+        maxHeight: Math.min(440, Math.max(180, openUp ? spaceAbove : spaceBelow)),
       });
     }
 
@@ -173,6 +195,7 @@ const CheckActions: React.FC<CheckActionsProps> = ({
           suggestions={suggestions}
           onResolve={onResolve}
           onResolveAll={onResolveAll}
+          evidenceDate={checkedAt ? formatUserDate(parseApiDate(checkedAt)) : null}
         />
       ) : (
         <p style={{ margin: "0 0 4px", color: "#6b7280", fontSize: 12.5 }}>
@@ -340,7 +363,7 @@ const CheckActions: React.FC<CheckActionsProps> = ({
               top: anchor.top,
               bottom: anchor.bottom,
               left: anchor.left,
-              width: 330,
+              width: PANEL_WIDTH,
               maxHeight: anchor.maxHeight,
               overflowY: "auto",
               background: "#fff",
@@ -356,15 +379,47 @@ const CheckActions: React.FC<CheckActionsProps> = ({
           >
             <div
               style={{
-                fontSize: 11,
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-                color: "#6b7280",
-                marginBottom: 8,
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 10,
+                marginBottom: 12,
               }}
             >
-              {checkLabel}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 14.5, fontWeight: 700, color: "#2d7a30", lineHeight: 1.3 }}>
+                  {checkLabel}
+                </div>
+                {contactName?.trim() && (
+                  <div style={{ fontSize: 12.5, color: "#6b7280", marginTop: 1 }}>
+                    {contactName.trim()}
+                  </div>
+                )}
+              </div>
+
+              <span style={{ flex: 1 }} />
+
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                title="Close"
+                aria-label="Close"
+                style={{
+                  width: 24,
+                  height: 24,
+                  flexShrink: 0,
+                  padding: 0,
+                  borderRadius: 7,
+                  border: 0,
+                  background: "none",
+                  color: "#6b7280",
+                  cursor: "pointer",
+                  lineHeight: 1,
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </button>
             </div>
 
             {panelContent}

@@ -63,6 +63,7 @@ import {
   VALIDATION_COLUMN_LABELS,
   VALIDATION_EXCLUDED_FIELDS,
   VALIDATION_HEADER_ICONS,
+  VALIDATION_SCORE_COLUMNS,
   createValidationFormatters,
   getValidationScoreColumn,
   verifiedScore,
@@ -2927,6 +2928,7 @@ const handleDeleteContacts = () => {
               defaultVisibleColumns={defaultVisibleColumns}
               iconColumns={["website", "linkedin_url"]}
               headerIcons={VALIDATION_HEADER_ICONS}
+              collapsibleColumns={VALIDATION_SCORE_COLUMNS}
               customFormatters={{
                 ...validationFormatters,
                 /**

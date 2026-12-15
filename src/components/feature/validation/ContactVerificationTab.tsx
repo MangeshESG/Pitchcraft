@@ -330,6 +330,7 @@ const ContactVerificationTab: React.FC<ContactVerificationTabProps> = ({
                 {!!offered.length && (
                   <SuggestionList
                     suggestions={offered}
+                    evidenceDate={checkedAt ? formatUserDate(parseApiDate(checkedAt)) : null}
                     onResolve={(suggestion, action) =>
                       resolveSuggestion(
                         check.checkType, suggestionsKey, suggestion, action)}

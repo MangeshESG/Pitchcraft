@@ -369,6 +369,83 @@
 .dt-sort-icon { width: 11px; height: 11px; color: #cdd2da; flex-shrink: 0; }
 .dt-sort-icon.is-active { color: var(--dt-brand); }
 
+/*
+ * A heading is a grip, a fold control and the name itself. The controls sit on
+ * a line of their own above the name so that neither of them lands inside the
+ * click that sorts the column.
+ */
+.dt-th-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; }
+.dt-th-tools {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; height: 10px; width: 100%;
+  /* Takes back part of the heading's own padding, so the rail of grips costs
+     the header a few pixels rather than a whole line. */
+  margin-top: -5px;
+}
+.dt-th-grip,
+.dt-th-fold {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: none;
+  color: #c3c9d2;
+  flex-shrink: 0;
+  transition: color 0.15s, opacity 0.15s;
+}
+.dt-th-grip { width: 14px; height: 10px; cursor: grab; }
+.dt-th-grip:active { cursor: grabbing; }
+.dt-th-grip svg { width: 12px; height: 8px; }
+.dt-th-fold { width: 12px; height: 10px; cursor: pointer; }
+.dt-th-fold svg { width: 11px; height: 11px; }
+.dt-table th:hover .dt-th-grip,
+.dt-table th:hover .dt-th-fold { color: var(--dt-ink-dim); }
+.dt-th-grip:hover, .dt-th-fold:hover { color: var(--dt-brand) !important; }
+.dt-th-grip:focus-visible,
+.dt-th-fold:focus-visible,
+.dt-th-stub:focus-visible {
+  outline: 2px solid var(--dt-brand); outline-offset: 1px; border-radius: 3px; color: var(--dt-brand);
+}
+
+/* The column being carried, and the one it would land in front of. */
+.dt-table th.is-dragging,
+.dt-table tbody tr td.dt-td--carried {
+  background: var(--dt-brand-50);
+}
+.dt-table th.is-dragging {
+  color: var(--dt-brand-d);
+  box-shadow: inset 1px 0 0 var(--dt-brand-100), inset -1px 0 0 var(--dt-brand-100);
+}
+.dt-table tbody tr td.dt-td--carried { box-shadow: inset 1px 0 0 var(--dt-brand-100), inset -1px 0 0 var(--dt-brand-100); }
+
+/* The carried column's name, travelling with the cursor. */
+.dt-drag-ghost {
+  position: fixed; top: 0; left: 0; z-index: 2147483000;
+  pointer-events: none;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: #fff;
+  border: 1px solid var(--dt-line);
+  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.16);
+  font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
+  color: var(--dt-ink);
+  white-space: nowrap;
+  /* Shown once the cursor has reported where it is, so it never flashes at
+     the top-left corner on the first frame. */
+  opacity: 0;
+}
+.dt-table th.is-drop-target { box-shadow: inset 2px 0 0 var(--dt-brand); }
+.dt-table th.is-drop-target.is-drop-after { box-shadow: inset -2px 0 0 var(--dt-brand); }
+
+/* Minimised: the check's own glyph stands in for its name. */
+.dt-table th.dt-th--collapsed { padding-left: 8px; padding-right: 8px; }
+.dt-th-stub {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 22px;
+  padding: 0; border: 0; background: none; cursor: pointer;
+  border-radius: 5px;
+  transition: background 0.15s;
+}
+.dt-th-stub:hover { background: var(--dt-brand-50); }
+.dt-td--collapsed { text-align: center; color: #d2d7de; }
+
 .dt-table tbody tr {
   border-bottom: 1px solid var(--dt-line-2);
   transition: background 0.15s;
@@ -406,6 +483,16 @@
 .dt-table tbody tr:hover td.dt-td--enriched,
 .dt-table tbody tr.is-selected td.dt-td--enriched {
   background: #fbdede;
+}
+/*
+ * A carried column reads as one block, cells a check rewrote included: while
+ * the column is in the air, which column it is matters more than what changed
+ * inside it. Last word on the tint, over the hovered and selected rows too.
+ */
+.dt-table tbody tr td.dt-td--carried,
+.dt-table tbody tr:hover td.dt-td--carried,
+.dt-table tbody tr.is-selected td.dt-td--carried {
+  background: var(--dt-brand-50);
 }
 /* Sits in the cell's own padding, out of the text's way: a name cell is an
    avatar beside two stacked lines, and a dot in the flow would land under it
