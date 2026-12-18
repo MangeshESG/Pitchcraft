@@ -45,6 +45,7 @@ const statusLabel = (supplier: Supplier) => {
   if (!supplier.supportsBalanceApi) return "Manual check";
   if (!supplier.lastCheckedAt) return "Not checked yet";
   if (supplier.balanceStatus === "auth_error") return "Auth error";
+  if (supplier.balanceStatus === "config_error") return "Configuration error";
   if (supplier.balanceStatus === "low") return "Low balance";
   if (supplier.balanceStatus === "ok") return "Active";
   return "Check failed";
