@@ -2,9 +2,10 @@ import { jwtDecode } from "jwt-decode";
 import API_BASE_URL from "../config";
 import store from "../Redux/store";
 import { clearToken, setToken } from "../slices/authSLice";
+import { saveEmail, saveFirstName, saveLastName, saveUserId, saveUserName, saveUserRole } from "../slices/authSLice";
 
 /**
- * Sliding session.
+ * Short-lived access token for a server-side session.
  *
  * The API signs tokens that live for `Jwt:ExpiryMinutes` (60) and validates
  * their lifetime, and it has no refresh token. Before this module existed
@@ -14,11 +15,9 @@ import { clearToken, setToken } from "../slices/authSLice";
  * subscription status" that re-sent the same dead token and could never
  * succeed.
  *
- * So the client now renews the token a few minutes before it dies. An active
- * tab slides its session forward indefinitely; a session only ends when the
- * token actually expires unrenewed (tab closed or asleep past `exp`), and then
- * it ends honestly, at the login screen with a reason, rather than as a wall
- * of silent 401s.
+ * The client renews the access token before it expires. The server decides
+ * whether the session can continue; a remembered session ends 30 days after
+ * manual login even while the app remains open.
  */
 
 /** Renew this long before `exp`. Comfortably over the API's 5-min clock skew. */
@@ -60,9 +59,8 @@ interface SessionClaims {
 /**
  * The token every screen is actually using.
  *
- * Redux is the live copy and is persisted, but the storage keys are written
- * directly by login and by impersonation, and some screens read them instead,
- * so all three are consulted in the order they take precedence.
+ * Redux is the live copy; sessionStorage survives reloads in this tab.
+ * The long-lived credential is an HttpOnly cookie, never a JavaScript token.
  */
 export const readStoredToken = (): string | null => {
   const reduxToken = store.getState().auth.token;
@@ -70,7 +68,7 @@ export const readStoredToken = (): string | null => {
   if (reduxToken) return reduxToken;
 
   try {
-    return localStorage.getItem("token") || sessionStorage.getItem("token");
+    return sessionStorage.getItem("token");
   } catch {
     // Storage can throw when the browser blocks site data.
     return null;
@@ -104,18 +102,13 @@ export const isTokenExpired = (token: string | null): boolean => {
 };
 
 /** Writes a freshly issued token everywhere the old one was read from. */
-const storeSessionToken = (token: string) => {
+export const storeSessionToken = (token: string) => {
   lastRenewalAt = Date.now();
   store.dispatch(setToken(token));
 
   try {
-    localStorage.setItem("token", token);
-
-    // Only mirrored when a session copy already exists, so this does not
-    // invent storage the login flow never wrote.
-    if (sessionStorage.getItem("token")) {
-      sessionStorage.setItem("token", token);
-    }
+    sessionStorage.setItem("token", token);
+    localStorage.removeItem("token");
   } catch {
     // Redux still holds the new token, so the session keeps working in this
     // tab even if persisting it fails.
@@ -143,8 +136,46 @@ export const clearSession = () => {
   }
 };
 
+let restoring: Promise<boolean> | null = null;
+
+export const restoreSession = (): Promise<boolean> => {
+  if (restoring) return restoring;
+  restoring = (async () => {
+    try {
+      localStorage.removeItem("token");
+      const response = await fetch(`${API_BASE_URL}/api/login/refresh`, {
+        method: "POST", credentials: "include",
+        headers: { "X-Pitchkraft-Refresh": "1", Accept: "application/json" },
+      });
+      if (!response.ok) {
+        if (response.status === 401 || response.status === 403) clearSession();
+        return false;
+      }
+      const data = await response.json();
+      const token = data.token ?? data.Token;
+      if (!token) return false;
+      storeSessionToken(token);
+      store.dispatch(saveUserId(String(data.id ?? data.Id)));
+      store.dispatch(saveUserName(data.username ?? data.Username ?? ""));
+      store.dispatch(saveUserRole((data.isAdmin ?? data.IsAdmin) ? "ADMIN" : "USER"));
+      store.dispatch(saveEmail(data.email ?? data.Email ?? ""));
+      store.dispatch(saveFirstName(data.firstName ?? data.FirstName ?? ""));
+      store.dispatch(saveLastName(data.lastName ?? data.LastName ?? ""));
+      const clientId = String(data.id ?? data.Id);
+      sessionStorage.setItem("clientId", clientId);
+      localStorage.setItem("clientId", clientId);
+      sessionStorage.setItem("isAdmin", String(data.isAdmin ?? data.IsAdmin ?? false));
+      localStorage.setItem("isAdmin", String(data.isAdmin ?? data.IsAdmin ?? false));
+      return true;
+    } catch { return false; }
+  })().finally(() => { restoring = null; });
+  return restoring;
+};
+
 /** Ends the session and sends the user to the login screen with the reason. */
 export const expireSession = () => {
+  if (window.location.hash && window.location.hash !== "#/" && !window.location.hash.startsWith("#/register"))
+    sessionStorage.setItem("returnAfterLogin", window.location.hash.slice(1));
   clearSession();
 
   try {

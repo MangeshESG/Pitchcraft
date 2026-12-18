@@ -40,8 +40,10 @@ const authSlice = createSlice({
       state.token = null;
       state.username = null;
       state.userId = null;
+      state.userRole = null;
       state.firstName = null;
       state.lastName = null;
+      state.email = null;
       state.credits = null; 
     },
     saveUserName: (state, action: PayloadAction<string>) => {

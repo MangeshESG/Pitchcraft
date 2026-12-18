@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { useSelector, useDispatch } from "react-redux";
+import { useSelector } from "react-redux";
 import { Link, useNavigate } from "react-router-dom";
 import { RootState } from "../../Redux/store";
-import { clearToken } from "../../slices/authSLice";
+import { clearSession, readStoredToken } from "../../utils/session";
+import API_BASE_URL from "../../config";
 import { useCreditRefresh } from "../../hooks/useCreditRefresh";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import UnsubscribeNotifications from "./UnsubscribeNotifications";
@@ -34,36 +35,32 @@ const Header: React.FC<HeaderProps> = React.memo(
     const username = useSelector((state: RootState) => state.auth.username) as string;
     const reduxUserId = useSelector((state: RootState) => state.auth.userId);
     const authToken = useSelector((state: RootState) => state.auth.token);
-    const notificationToken = authToken || localStorage.getItem("token");
+    const [logoutError, setLogoutError] = useState("");
+    const notificationToken = authToken || readStoredToken();
     
     // Use the credit refresh hook
     const { credits, refreshCredits } = useCreditRefresh();
 
     console.log('Header Debug:', { firstName, username });
 
-    const dispatch = useDispatch();
     const navigate = useNavigate();
     const [isMenuOpen, setIsMenuOpen] = useState(false);
 
-const logoutHandler = () => {
-  dispatch(clearToken());
-  localStorage.removeItem("token");
-
-  localStorage.removeItem("selectedModel");
-
-  // ✅ CRITICAL FIX — prevents stale clientId bugs
-  localStorage.removeItem("selectedClientId");
-  sessionStorage.removeItem("selectedClientId");
-
-  // Clear the shared login flags mirrored to localStorage (isAdmin/clientId/
-  // isDemoAccount) so a different user logging in on this browser does not
-  // inherit stale admin status or client context.
-  ["isAdmin", "clientId", "isDemoAccount"].forEach((key) => {
-    localStorage.removeItem(key);
-    sessionStorage.removeItem(key);
-  });
-
-  navigate("/");
+const logoutHandler = async () => {
+  setLogoutError("");
+  const token = readStoredToken();
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/login/logout`, {
+      method: "POST", credentials: "include",
+      headers: { "X-Pitchkraft-Refresh": "1", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!response.ok) throw new Error("Could not sign out. Please try again.");
+    clearSession();
+    sessionStorage.removeItem("returnAfterLogin");
+    navigate("/");
+  } catch (error) {
+    setLogoutError("Could not sign out. Please try again.");
+  }
 };
 
     const toggleMenu = () => setIsMenuOpen((prev) => !prev);
@@ -249,6 +246,7 @@ const logoutHandler = () => {
 
             {/* LOGOUT BUTTON */}
             {/* <div className="item"> */}
+              {logoutError && <span role="alert" className="text-xs text-red-600">{logoutError}</span>}
               <button
                 className="app-header-logout"
                 onClick={logoutHandler}

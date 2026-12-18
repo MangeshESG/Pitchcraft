@@ -2,17 +2,19 @@ import { useEffect } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../Redux/store";
 import { setToken } from "../slices/authSLice";
+import API_BASE_URL from "../config";
 import {
   RENEWAL_RETRY_DELAY_MS,
   expireSession,
   isTokenExpired,
   msUntilRenewal,
   readStoredToken,
+  restoreSession,
   renewSession,
 } from "../utils/session";
 
 /**
- * Keeps the signed-in session alive for as long as the tab is being used.
+ * Renews the access token while the server session is valid.
  *
  * Mounted once, by ProtectedRoute, so it covers every authenticated screen and
  * survives navigation between them. It renews the token a few minutes before
@@ -42,7 +44,7 @@ export const useSessionRenewal = () => {
       if (!token) return;
 
       if (isTokenExpired(token)) {
-        expireSession();
+        if (!await restoreSession()) expireSession();
 
         return;
       }
@@ -89,6 +91,16 @@ export const useSessionRenewal = () => {
     };
 
     void run();
+    const statusTimer = window.setInterval(async () => {
+      const current = readStoredToken();
+      if (!current || isTokenExpired(current) || document.visibilityState === "hidden") return;
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/login/session-status`, {
+          headers: { Authorization: `Bearer ${current}` },
+        });
+        if (response.status === 401 || response.status === 403) expireSession();
+      } catch { /* A network interruption does not revoke a valid session. */ }
+    }, 60000);
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("storage", onStorage);
@@ -96,6 +108,7 @@ export const useSessionRenewal = () => {
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      window.clearInterval(statusTimer);
       window.removeEventListener("focus", onWake);
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("storage", onStorage);

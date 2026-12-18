@@ -46,7 +46,7 @@ function withSelectedClient(path: string): string {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+  const token = sessionStorage.getItem("token");
   if (!token && init?.method && init.method !== "GET") throw new Error("Please sign in again to manage attribute groups.");
 
   let response: Response;
@@ -156,7 +156,7 @@ export interface SystemAttributeGroup {
 }
 
 export async function getSystemAttributeGroups(): Promise<SystemAttributeGroup[]> {
-  const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+  const token = sessionStorage.getItem("token");
   const response = await fetch(withSelectedClient("/system"), {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Accept: "application/json" },
   });
@@ -166,7 +166,7 @@ export async function getSystemAttributeGroups(): Promise<SystemAttributeGroup[]
 }
 
 export async function reorderSystemAttributes(groupKey: string, orderedKeys: string[]): Promise<void> {
-  const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+  const token = sessionStorage.getItem("token");
   const response = await fetch(withSelectedClient(`/system/${groupKey}/order`), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -176,7 +176,7 @@ export async function reorderSystemAttributes(groupKey: string, orderedKeys: str
 }
 
 export async function moveSystemAttributes(destinationGroupKey: string, fieldKeys: string[]): Promise<void> {
-  const token = localStorage.getItem("token") || sessionStorage.getItem("token");
+  const token = sessionStorage.getItem("token");
   const response = await fetch(withSelectedClient("/system/move"), {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json" },

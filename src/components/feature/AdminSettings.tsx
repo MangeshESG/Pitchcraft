@@ -7,6 +7,7 @@ import ValidationSettings from "./ValidationSettings";
 import EmailPatternSettings from "./EmailPatternSettings";
 import AdminAccountSettings from "./AdminAccountSettings";
 import AdminCreditSettings from "./AdminCreditSettings";
+import AdminSupplierSettings from "./AdminSupplierSettings";
 import { fetchIsSuperAdmin } from "../../utils/superAdminRequest";
 import {
   pageBodyClass,
@@ -29,7 +30,8 @@ type AdminTab =
   | "EmailPatterns"
   | "Security"
   | "Accounts"
-  | "Credits";
+  | "Credits"
+  | "Suppliers";
 
 /**
  * Tabs that hand out logins and credits. Every admin sees the rest of this
@@ -37,7 +39,7 @@ type AdminTab =
  * SuperAdmins:ClientIds allowlist, so they are hidden from everyone else
  * rather than shown and then refused.
  */
-const SUPER_ADMIN_TABS: AdminTab[] = ["Accounts", "Credits"];
+const SUPER_ADMIN_TABS: AdminTab[] = ["Accounts", "Credits", "Suppliers"];
 
 // The subtitle changes with the tab, so the header still says what the panel
 // below it does now that three separate pages share one page title.
@@ -83,6 +85,11 @@ const TABS: { key: AdminTab; label: string; description: string }[] = [
     label: "Credits",
     description:
       "Add credits to a client by hand, or take them back. Changes apply to the client's balance immediately.",
+  },
+  {
+    key: "Suppliers",
+    label: "API & suppliers",
+    description: "Manage supplier credentials and open billing or usage pages.",
   },
   {
     key: "Security",
@@ -152,6 +159,7 @@ const AdminSettings: React.FC<AdminSettingsProps> = ({ selectedClient }) => {
           {adminSubTab === "Security" && <SecuritySettings />}
           {adminSubTab === "Accounts" && isSuperAdmin && <AdminAccountSettings />}
           {adminSubTab === "Credits" && isSuperAdmin && <AdminCreditSettings />}
+          {adminSubTab === "Suppliers" && isSuperAdmin && <AdminSupplierSettings />}
         </div>
       )}
     </div>

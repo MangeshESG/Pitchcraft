@@ -9,7 +9,7 @@ interface NotificationItem {
   contactId: number | null;
   contactName: string | null;
   email: string;
-  source: "UnsubscribeByToken" | "OneClick" | "WebsiteContact" | "WebsiteContactRepeat";
+  source: "UnsubscribeByToken" | "OneClick" | "WebsiteContact" | "WebsiteContactRepeat" | "BounceBack" | "AutoReply";
   createdAt: string;
   isRead: boolean;
 }
@@ -21,6 +21,31 @@ interface NotificationPage {
   nextCursor: number | null;
 }
 
+interface NotificationPreference {
+  sourceKey: string;
+  isEnabled: boolean;
+  voiceAlertEnabled: boolean;
+}
+
+const alertKey = (source: NotificationItem["source"]) =>
+  source === "UnsubscribeByToken" || source === "OneClick" ? "Unsubscribes" : source;
+
+const playAlert = () => {
+  try {
+    const context = new AudioContext();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.value = 880;
+    gain.gain.setValueAtTime(0.08, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.25);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.25);
+    oscillator.onended = () => { void context.close(); };
+  } catch { /* Browsers may block sound until the user interacts with the page. */ }
+};
+
 const mergeItems = (existing: NotificationItem[], incoming: NotificationItem[]) => {
   const byId = new Map(existing.map(item => [item.id, item]));
   incoming.forEach(item => byId.set(item.id, item));
@@ -30,6 +55,8 @@ const mergeItems = (existing: NotificationItem[], incoming: NotificationItem[]) 
 const notificationText = (source: NotificationItem["source"]) =>
   source === "WebsiteContact" ? "was added from the website."
     : source === "WebsiteContactRepeat" ? "sent another enquiry from the website."
+    : source === "BounceBack" ? "had an email bounce back."
+    : source === "AutoReply" ? "sent an auto reply."
     : "unsubscribed.";
 
 const notificationTime = (value: string) => {
@@ -45,7 +72,12 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
   const [unreadCount, setUnreadCount] = useState(0);
   const [unreadEmailCount, setUnreadEmailCount] = useState<number | null>(null);
   const [emailCountError, setEmailCountError] = useState(false);
-  const totalUnread = unreadCount + (unreadEmailCount ?? 0);
+  const [preferences, setPreferences] = useState<NotificationPreference[]>([]);
+  const preferencesRef = useRef<NotificationPreference[]>([]);
+  const seenNotificationId = useRef<number | null>(null);
+  const previousEmailCount = useRef<number | null>(null);
+  const emailEnabled = preferences.find(item => item.sourceKey === "UnreadEmails")?.isEnabled !== false;
+  const totalUnread = unreadCount + (emailEnabled ? unreadEmailCount ?? 0 : 0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
@@ -55,6 +87,28 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
   const bell = useRef<HTMLButtonElement>(null);
   const abort = useRef<AbortController | null>(null);
   const base = `${API_BASE_URL}/api/Notification?clientId=${encodeURIComponent(clientId || "")}`;
+
+  useEffect(() => {
+    if (!clientId) return;
+    const controller = new AbortController();
+    const loadSettings = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/Notification/settings?clientId=${encodeURIComponent(clientId)}`, { signal: controller.signal });
+        if (!response.ok) return;
+        const data: NotificationPreference[] = await response.json();
+        preferencesRef.current = data;
+        setPreferences(data);
+        setRefresh(value => value + 1);
+      } catch { /* Keep notifications available if preferences cannot load. */ }
+    };
+    const onChanged = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === clientId) void loadSettings();
+    };
+    void loadSettings();
+    const timer = window.setInterval(loadSettings, 30000);
+    window.addEventListener("notification-settings-changed", onChanged);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener("notification-settings-changed", onChanged); };
+  }, [clientId]);
 
   const request = async (url: string, signal: AbortSignal, init?: RequestInit, authenticated = false) => {
     const response = await fetch(url, { ...init, signal, headers: {
@@ -81,6 +135,12 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
         const response = await request(base, controller.signal);
         const page: NotificationPage = await response.json();
         if (controller.signal.aborted) return;
+        const newestId = page.items[0]?.id ?? 0;
+        if (seenNotificationId.current !== null && newestId > seenNotificationId.current &&
+          page.items.some(item => item.id > seenNotificationId.current! && preferencesRef.current.find(p => p.sourceKey === alertKey(item.source))?.voiceAlertEnabled)) {
+          playAlert();
+        }
+        seenNotificationId.current = Math.max(seenNotificationId.current ?? 0, newestId);
         setFeed({ items: page.items.filter(item => item.isRead === false), hasMore: page.hasMore, cursor: page.nextCursor });
         setUnreadCount(page.unreadCount);
         setError("");
@@ -117,6 +177,10 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
         const count = data.grandTotalUnreadCount;
         if (!Number.isSafeInteger(count) || count < 0) throw new Error("Invalid unread count");
         if (!controller.signal.aborted) {
+          if (previousEmailCount.current !== null && count > previousEmailCount.current &&
+            preferencesRef.current.find(item => item.sourceKey === "UnreadEmails")?.voiceAlertEnabled &&
+            preferencesRef.current.find(item => item.sourceKey === "UnreadEmails")?.isEnabled !== false) playAlert();
+          previousEmailCount.current = count;
           setUnreadEmailCount(count);
           setEmailCountError(false);
         }
@@ -209,18 +273,20 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
       <div className="unsubscribe-notifications__heading"><h2>Notifications</h2>
         <button type="button" aria-label="Close notifications" onClick={() => { setOpen(false); bell.current?.focus(); }}><X size={18} /></button>
       </div>
-      <Link className="unsubscribe-notifications__emails" to="/main?tab=Mail&mailSubTab=Inbox" onClick={() => setOpen(false)}>
+      {emailEnabled && <Link className="unsubscribe-notifications__emails" to="/main?tab=Mail&mailSubTab=Inbox" onClick={() => setOpen(false)}>
         <Mail size={19} aria-hidden="true" /><span>Unread emails</span>
         <strong>{unreadEmailCount !== null ? unreadEmailCount.toLocaleString() : emailCountError ? "Unavailable" : "Loading…"}</strong>
-      </Link>
-      {unreadCount > 0 && <div className="unsubscribe-notifications__toolbar"><span>Contact activity</span>
+      </Link>}
+      {unreadCount > 0 && <div className="unsubscribe-notifications__toolbar"><span>Activity</span>
         {token && <button type="button" disabled={markingRead} onClick={markAllRead}>{markingRead ? "Saving…" : "Mark all as read"}</button>}
       </div>}
       {error && <div className="unsubscribe-notifications__status" role="alert">{error} <button type="button" onClick={() => setRefresh(value => value + 1)}>Retry</button></div>}
       {loading && <p className="unsubscribe-notifications__status">Loading notifications…</p>}
       <ul className="unsubscribe-notifications__list">{items.map(item => <li key={item.id} className={item.isRead ? "" : "is-unread"}>
         <span className="unsubscribe-notifications__dot" aria-label={item.isRead ? "Read" : "Unread"} />
-        <div><p>{item.contactId
+        <div><p>{item.source === "BounceBack" || item.source === "AutoReply"
+          ? <Link className="unsubscribe-notifications__contact" to={`/main?tab=Mail&mailSubTab=Dashboard&mailDashboardTab=Details&mailDateRange=all&mailActivity=${item.source === "BounceBack" ? "bounce" : "autoReply"}`} onClick={() => setOpen(false)}>{item.contactName || item.email}</Link>
+          : item.contactId
           ? <Link className="unsubscribe-notifications__contact" to={`/contact-details/${item.contactId}?clientId=${clientId}`} onClick={() => setOpen(false)}>{item.contactName || item.email}</Link>
           : <strong>{item.contactName || item.email}</strong>} {notificationText(item.source)}</p>
           {item.contactName && <span className="unsubscribe-notifications__email">{item.email}</span>}

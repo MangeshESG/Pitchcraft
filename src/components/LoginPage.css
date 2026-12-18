@@ -349,6 +349,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 6px;
   margin: 0.25rem 0 1rem;
   font-size: 12px;
 }
@@ -356,6 +359,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
   color: #4b5563;
   font-weight: 500;
   cursor: pointer;
@@ -364,11 +368,14 @@
 .remember-me input {
   width: 15px;
   height: 15px;
+  flex: 0 0 15px;
   margin: 0;
   accent-color: #3f9f42;
   cursor: pointer;
 }
 .forgot-link {
+  margin-left: auto;
+  white-space: nowrap;
   color: #3f9f42;
   font-weight: 600;
   text-decoration: none;
