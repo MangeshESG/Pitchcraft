@@ -9,9 +9,9 @@ import API_BASE_URL from "../config";
  * Hiding the panels in the UI is convenience; the API is what enforces this.
  */
 
-/** Login writes the token to localStorage; older screens mirror it to session. */
+/** Access tokens live only for the current browser session. */
 const readToken = (): string | null =>
-  localStorage.getItem("token") || sessionStorage.getItem("token");
+  sessionStorage.getItem("token");
 
 export class SuperAdminError extends Error {
   /** HTTP status, so a caller can tell "not allowed" from "bad input". */

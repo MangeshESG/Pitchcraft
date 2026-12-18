@@ -8,7 +8,6 @@ import {
   saveFirstName,
   saveLastName,
   saveEmail,
-  setToken,
   saveLoginDeviceInfo,
   saveUserCredit
 } from "../slices/authSLice";
@@ -20,9 +19,18 @@ import "./LoginPage.css";
 import { RootState } from "../Redux/store";
 import pitchLogo from "../assets/images/pitch_logo.png";
 import LoginCaptcha from "./LoginCaptcha";
-import { takeSessionExpiredNotice } from "../utils/session";
+import { isTokenExpired, readStoredToken, restoreSession, storeSessionToken, takeSessionExpiredNotice } from "../utils/session";
 
 type ViewMode = "login" | "register" | "forgot" | "otp";
+
+let pendingLoginPassword = "";
+let pendingRegisterPassword = "";
+
+const destinationAfterLogin = () => {
+  const saved = sessionStorage.getItem("returnAfterLogin");
+  sessionStorage.removeItem("returnAfterLogin");
+  return saved?.startsWith("/") && !saved.startsWith("//") ? saved : "/main";
+};
 
 /* ---------------- ICONS ---------------- */
 const UserIcon = () => (
@@ -111,15 +119,6 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
     console.log("User ID from Redux:", reduxUserId);
   }, [reduxUserId]);
 
-  // Prefill remembered username
-  useEffect(() => {
-    const remembered = localStorage.getItem("rememberedUsername");
-    if (remembered) {
-      setUsername(remembered);
-      setRememberMe(true);
-    }
-  }, []);
-
   const getUserIdFromToken = (token: string) => {
     try {
       const payloadBase64 = token.split(".")[1];
@@ -170,7 +169,7 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
       console.log("All cookies:", document.cookie);
       console.log("Trusted device cookie:", trustedDeviceNumber);
 
-      const body: any = { username, password, captchaToken };
+      const body: any = { username, password, captchaToken, keepSignedIn: rememberMe };
 
       if (
         trustedDeviceNumber &&
@@ -186,6 +185,7 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
 
       const response = await fetch(`${API_BASE_URL}/api/login/login`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
@@ -198,13 +198,7 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
       }
 
       if (response.ok && data.token) {
-        localStorage.setItem("token", data.token);   // ✅ ADD THIS LINE
-        if (rememberMe) {
-          localStorage.setItem("rememberedUsername", username);
-        } else {
-          localStorage.removeItem("rememberedUsername");
-        }
-        dispatch(setToken(data.token));
+        storeSessionToken(data.token);
         clearSelectedClientContext();
 
 
@@ -258,7 +252,10 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
         }
 
         localStorage.removeItem('creditModalSkipped');
-        navigate("/main");
+        pendingLoginPassword = "";
+        sessionStorage.removeItem("loginUser");
+        sessionStorage.removeItem("pendingKeepSignedIn");
+        navigate(destinationAfterLogin());
         return;
       }
       else if (
@@ -266,6 +263,7 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
         (data.success || data.message?.toLowerCase().includes("otp"))
       ) {
         storeLoginCredentials(username, password);
+        sessionStorage.setItem("pendingKeepSignedIn", String(rememberMe));
         setView("otp");
       } else {
         setError(data.message || "Invalid login credentials.");
@@ -281,8 +279,8 @@ const LoginForm: React.FC<ViewProps> = ({ setView }) => {
   };
 
   const storeLoginCredentials = (username: string, password: string) => {
-    localStorage.setItem("loginUser", username);
-    localStorage.setItem("loginPassword", password);
+    sessionStorage.setItem("loginUser", username);
+    pendingLoginPassword = password;
   };
 
 useEffect(() => {
@@ -342,7 +340,7 @@ useEffect(() => {
               checked={rememberMe}
               onChange={(e) => setRememberMe(e.target.checked)}
             />
-            <span>Remember me</span>
+            <span>Keep me signed in for 30 days</span>
           </label>
           <a className="forgot-link" onClick={() => setView("forgot")}>
             Forgot password?
@@ -435,7 +433,7 @@ const RegisterForm: React.FC<ViewProps> = ({ setView }) => {
     if (response.ok) {
       localStorage.setItem("registerEmail", form.email);
       localStorage.setItem("registerUsername", form.username);
-      localStorage.setItem("registerPassword", form.password);
+      pendingRegisterPassword = form.password;
       localStorage.setItem("registerFirstName", form.firstName);
       localStorage.setItem("registerLastName", form.lastName);
       localStorage.setItem("registerCompanyName", form.companyName);
@@ -699,10 +697,10 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
 
   const registerEmail = localStorage.getItem("registerEmail");
   const registerUsername = localStorage.getItem("registerUsername");
-  const registerPassword = localStorage.getItem("registerPassword");
+  const registerPassword = pendingRegisterPassword;
   const resetEmail = localStorage.getItem("resetEmail");
-  const loginUser = localStorage.getItem("loginUser");
-  const loginPassword = localStorage.getItem("loginPassword");
+  const loginUser = sessionStorage.getItem("loginUser");
+  const loginPassword = pendingLoginPassword;
 
   const getUserIdFromToken = (token: string) => {
     try {
@@ -751,6 +749,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
       if (registerEmail) {
         const response = await fetch(`${API_BASE_URL}/api/login/registration-verify-otp`, {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ 
             email: registerEmail, 
@@ -769,8 +768,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
         }
 
         if (response.ok && data.token) {
-          localStorage.setItem("token", data.token);
-          dispatch(setToken(data.token));
+          storeSessionToken(data.token);
           clearSelectedClientContext();
 
           const userId = getUserIdFromToken(data.token);
@@ -823,6 +821,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
           localStorage.removeItem("registerEmail");
           localStorage.removeItem("registerUsername");
           localStorage.removeItem("registerPassword");
+          pendingRegisterPassword = "";
           localStorage.removeItem("registerFirstName");
           localStorage.removeItem("registerLastName");
           localStorage.removeItem("registerCompanyName");
@@ -830,7 +829,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
           localStorage.removeItem('creditModalSkipped');
 
           setMsg("Registration successful! Logging you in...");
-          setTimeout(() => navigate("/main"), 1500);
+          setTimeout(() => navigate(destinationAfterLogin()), 1500);
         } else {
           setError(data.message || "Invalid or expired OTP.");
         }
@@ -860,8 +859,8 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
       // Login OTP verification (with trust device)
       else if (loginUser) {
         const res = await fetch(
-          `${API_BASE_URL}/api/login/verify_trust_otp?username=${loginUser}&otp=${otp}&trustthisdivice=${trustThisDevice}`,
-          { method: "POST" }
+          `${API_BASE_URL}/api/login/verify_trust_otp?username=${encodeURIComponent(loginUser)}&otp=${encodeURIComponent(otp)}&trustthisdivice=${trustThisDevice}&keepSignedIn=${sessionStorage.getItem("pendingKeepSignedIn") === "true"}`,
+          { method: "POST", credentials: "include" }
         );
 
         const contentType = res.headers.get("content-type");
@@ -872,8 +871,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
         }
 
         if (res.ok && data.token) {
-          localStorage.setItem("token", data.token);   // ✅ ADD THIS LINE
-          dispatch(setToken(data.token));
+          storeSessionToken(data.token);
           clearSelectedClientContext();
 
           const userId = getUserIdFromToken(data.token);
@@ -926,12 +924,13 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
             console.error("Credit API error after OTP:", err);
           }
 
-          localStorage.removeItem("loginUser");
-          localStorage.removeItem("loginPassword");
+          sessionStorage.removeItem("loginUser");
+          sessionStorage.removeItem("pendingKeepSignedIn");
+          pendingLoginPassword = "";
           localStorage.removeItem("trustThisDevice");
           localStorage.removeItem('creditModalSkipped');
 
-          navigate("/main");
+          navigate(destinationAfterLogin());
         } else {
           setError(data.message || "Invalid OTP");
         }
@@ -958,7 +957,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
       // Login OTP resend
       if (loginUser && loginPassword) {
         const trustedDeviceNumber = getCookie("trustedDeviceNumber");
-        const body: any = { username: loginUser, password: loginPassword, captchaToken: resendCaptchaToken };
+        const body: any = { username: loginUser, password: loginPassword, captchaToken: resendCaptchaToken, keepSignedIn: sessionStorage.getItem("pendingKeepSignedIn") === "true" };
 
         if (
           trustedDeviceNumber &&
@@ -971,6 +970,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
 
         const response = await fetch(`${API_BASE_URL}/api/login/login`, {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
@@ -1002,7 +1002,7 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
             lastName: localStorage.getItem("registerLastName") || "",
             username: registerUsername,
             email: registerEmail,
-            password: registerPassword,
+            password: pendingRegisterPassword,
             companyName: localStorage.getItem("registerCompanyName") || "",
             jobTitle: localStorage.getItem("registerJobTitle") || "",
             marketingConsent: true,
@@ -1194,6 +1194,10 @@ const OtpVerification: React.FC<ViewProps> = ({ setView }) => {
             localStorage.removeItem("resetEmail");
             localStorage.removeItem("loginUser");
             localStorage.removeItem("loginPassword");
+            sessionStorage.removeItem("loginUser");
+            sessionStorage.removeItem("pendingKeepSignedIn");
+            pendingLoginPassword = "";
+            pendingRegisterPassword = "";
             localStorage.removeItem("trustThisDevice");
             setView("login");
           }}
@@ -1216,7 +1220,24 @@ const { url: PROMO_URL, width: PROMO_WIDTH, height: PROMO_HEIGHT } = siteConfig.
 
 const LoginPage: React.FC = () => {
   const [view, setView] = useState<ViewMode>("login");
+  const [checkingSession, setCheckingSession] = useState(true);
+  const navigate = useNavigate();
   const promoRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    localStorage.removeItem("loginPassword");
+    localStorage.removeItem("registerPassword");
+    localStorage.removeItem("loginUser");
+    localStorage.removeItem("rememberedUsername");
+    if (readStoredToken() && !isTokenExpired(readStoredToken())) {
+      navigate(destinationAfterLogin(), { replace: true });
+      return;
+    }
+    void restoreSession().then(restored => {
+      if (restored) navigate(destinationAfterLogin(), { replace: true });
+      else setCheckingSession(false);
+    });
+  }, [navigate]);
 
   useLayoutEffect(() => {
     const panel = promoRef.current;
@@ -1250,7 +1271,9 @@ const LoginPage: React.FC = () => {
       <div className="login-split">
         <div className="login-split-form">
           <div className={`login-boxx ${view === 'register' ? 'register-offset' : ''}`}>
-            {view === "login" && <LoginForm setView={setView} />}
+            {view === "login" && (checkingSession
+              ? <p className="text-center text-sm text-gray-500">Checking your session…</p>
+              : <LoginForm setView={setView} />)}
             {view === "register" && <RegisterForm setView={setView} />}
             {view === "forgot" && <ForgotPasswordForm setView={setView} />}
             {view === "otp" && <OtpVerification setView={setView} />}

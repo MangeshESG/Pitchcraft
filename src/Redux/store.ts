@@ -13,6 +13,8 @@ import panelReducer from "../slices/panelSlice";
 const persistConfig: PersistConfig<AuthState> = {
   key: "auth",
   storage,
+  blacklist: ["token"],
+  migrate: async (state: any) => state ? { ...state, token: null } : state,
 };
 
 const persistedAuthReducer = persistReducer<AuthState>(persistConfig, authReducer);

@@ -6132,7 +6132,7 @@ dispatch(closePanel());
                   <ContactSubscriptionButton
                     key={`${effectiveUserId}-${contactId}`}
                     contactId={Number(contactId)} clientId={effectiveUserId}
-                    token={subscriptionToken || token || localStorage.getItem("token")}
+                    token={subscriptionToken || token || sessionStorage.getItem("token")}
                     disabled={isDeletingContact || !contact?.email}
                     onChanged={(isUnsubscribed) => {
                       const unsubscribe = isUnsubscribed ? "Yes" : "No";

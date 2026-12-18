@@ -32,7 +32,7 @@ export interface ImpersonatedSession {
 export const impersonateClient = async (
   targetClientId: number,
 ): Promise<ImpersonatedSession> => {
-  const token = localStorage.getItem("token");
+  const token = sessionStorage.getItem("token");
 
   if (!token) {
     throw new Error("Your session has expired. Sign in again and retry.");
@@ -40,6 +40,7 @@ export const impersonateClient = async (
 
   const response = await fetch(`${API_BASE_URL}/api/login/admin/impersonate`, {
     method: "POST",
+    credentials: "include",
     headers: {
       accept: "application/json",
       "Content-Type": "application/json",
@@ -77,7 +78,8 @@ export const impersonateClient = async (
 export const applySessionAndReload = async (session: ImpersonatedSession) => {
   const clientId = String(session.clientId);
 
-  localStorage.setItem("token", session.token);
+  sessionStorage.setItem("token", session.token);
+  localStorage.removeItem("token");
 
   store.dispatch(setToken(session.token));
   store.dispatch(saveUserId(clientId));

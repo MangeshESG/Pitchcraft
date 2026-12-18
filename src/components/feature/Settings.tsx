@@ -4,6 +4,7 @@ import EmailSignature from "./EmailSignature";
 import DateTimeSettings from "./DateTimeSettings";
 import ValidationJobLog from "./validation/ValidationJobLog";
 import WebsiteContactSettings from "./WebsiteContactSettings";
+import NotificationSettings from "./NotificationSettings";
 import {
   pageBodyClass,
   pageClass,
@@ -23,7 +24,8 @@ type SettingsTab =
   | "DateTime"
   | "EmailSignature"
   | "Verification"
-  | "WebsiteContacts";
+  | "WebsiteContacts"
+  | "Notifications";
 
 const TABS: { key: SettingsTab; label: string }[] = [
   { key: "Tracking", label: "Tracking" },
@@ -31,6 +33,7 @@ const TABS: { key: SettingsTab; label: string }[] = [
   { key: "EmailSignature", label: "Email signatures" },
   { key: "Verification", label: "Verification" },
   { key: "WebsiteContacts", label: "Website contacts" },
+  { key: "Notifications", label: "Notifications" },
 ];
 
 const Settings: React.FC<SettingsProps> = ({ selectedClient, isAdmin }) => {
@@ -77,6 +80,9 @@ const Settings: React.FC<SettingsProps> = ({ selectedClient, isAdmin }) => {
         )}
         {settingsSubTab === "WebsiteContacts" && (
           <WebsiteContactSettings selectedClient={selectedClient} />
+        )}
+        {settingsSubTab === "Notifications" && (
+          <NotificationSettings selectedClient={selectedClient} />
         )}
       </div>
     </div>
