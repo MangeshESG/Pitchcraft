@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { parseApiDate } from "../../../api/contactValidation";
 import { linkifyText } from "../../../utils/linkify";
+import EvidenceDisclosure from "./EvidenceDisclosure";
 import type { EnrichedCell } from "./enrichedCells";
 
 /**
@@ -172,19 +173,20 @@ const EnrichedValueCell: React.FC<{
               textAlign: "left",
             }}
           >
+            {/* What happened, in one line: the field and the shape of the
+                change. The check that did it moves down to the evidence,
+                which is the only question it answers. */}
             <div
               style={{
                 display: "flex",
-                alignItems: "center",
+                alignItems: "baseline",
                 justifyContent: "space-between",
                 gap: 10,
-                marginBottom: 8,
+                marginBottom: 6,
               }}
             >
-              {/* Named in the same red the cell is tinted, so the card reads
-                  as that tint's explanation rather than as a second thing. */}
-              <span style={{ fontWeight: 600, color: "#b42318" }}>
-                Updated by {mark.checkLabel}
+              <span style={{ fontWeight: 600 }}>
+                {mark.previous ? `${mark.fieldLabel} replaced` : `${mark.fieldLabel} added`}
               </span>
               {mark.at && (
                 <span style={{ fontSize: 11.5, color: "#6b7280", whiteSpace: "nowrap" }}>
@@ -193,22 +195,8 @@ const EnrichedValueCell: React.FC<{
               )}
             </div>
 
-            <div
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-                color: "#6b7280",
-                marginBottom: 4,
-              }}
-            >
-              {mark.fieldLabel}
-            </div>
-
-            {/* The same before-and-after the correction card showed before it
-                was accepted: what this cell says now only means something
-                beside what it replaced. */}
+            {/* The before and after: what this cell says now only means
+                something beside what it replaced. */}
             <div style={{ wordBreak: "break-word" }}>
               <span style={{ color: "#9ca3af", textDecoration: "line-through" }}>
                 {mark.previous ?? "(empty)"}
@@ -218,17 +206,16 @@ const EnrichedValueCell: React.FC<{
             </div>
 
             {mark.reason && (
-              // The model writes its evidence into the sentence, so any URL in
-              // it is made clickable rather than left as dead text.
-              <p
-                style={{
-                  margin: "8px 0 0",
-                  color: "#6b7280",
-                  whiteSpace: "pre-wrap",
-                }}
+              // Folded, as it is on a correction waiting to be accepted. The
+              // model writes its evidence as a sentence with a URL in it, and
+              // unfolded it buried a four-word value under a scrollbar.
+              <EvidenceDisclosure
+                compact
+                meta={mark.checkLabel}
+                onToggle={() => { isPinned.current = true; }}
               >
                 {linkifyText(mark.reason)}
-              </p>
+              </EvidenceDisclosure>
             )}
           </div>,
           document.body

@@ -67,6 +67,9 @@ import { defaultButtonStyle, lessPriorityButtonStyle } from "../../styles/button
 import useColumnPreferences from "../../hooks/useColumnPreferences";
 import type { ColumnSnapshot } from "../../api/columnPreferences";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
+import ContactActionBar from "./ContactActionBar";
+import { buildContactActions } from "./validation/contactActions";
+import type { RunMode } from "./validation/checkGroups";
 import ValidateContactsButton from "./validation/ValidateContactsButton";
 import {
   VALIDATION_COLUMN_LABELS,
@@ -379,6 +382,14 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
    */
   const showEnrichContactsPanel =
   activePanel === "enrich-contacts-panel";
+
+  /**
+   * The email search, which used to be a second option inside Enrich. Its own
+   * key for the same reason the other two have one: the three panels are alive
+   * together, and a shared key opens them on top of each other.
+   */
+  const showFindEmailsPanel =
+  activePanel === "find-emails-panel";
 
   const showAddContactCommonModal =
   activePanel === "add-contact-modal";
@@ -1364,6 +1375,23 @@ const formatTimeIST = formatUserTime;
         : null,
     [activeValidationJob]
   );
+  /**
+   * The check a quick task asked for, handed to whichever panel it belongs to.
+   * Cleared to null by the bar's own buttons, which mean "the panel", not "this
+   * check".
+   */
+  const [requestedCheck, setRequestedCheck] = useState<ValidationCheckType | null>(null);
+
+  /** Opens one of the three run panels, on a given check where one was asked for. */
+  const openRun = (mode: RunMode, checkType?: ValidationCheckType) => {
+    setRequestedCheck(checkType ?? null);
+    dispatch(openPanel(
+      mode === "emails" ? "find-emails-panel"
+        : mode === "enrich" ? "enrich-contacts-panel"
+        : "validate-contacts-panel"
+    ));
+  };
+
   /** The same, for the Enrich panel's run — the two can be in flight at once. */
   const [activeEnrichJob, setActiveEnrichJob] = useState<ValidationJob | null>(null);
   const enrichProgress = useMemo(
@@ -2918,6 +2946,7 @@ const filterFields: any = useMemo(() => {
                   <div style={{ padding: "20px 32px 24px" }}>
                 <DynamicContactsTable
                   key={`list-${effectiveUserId}-${selectedDataFileForView?.id}`}
+                  actionBar={<ContactActionBar actions={buildContactActions(openRun)} />}
                   revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
@@ -3849,6 +3878,7 @@ const filterFields: any = useMemo(() => {
                 <div style={{ padding: "20px 32px 24px" }}>
                 <DynamicContactsTable
                   key={`segment-${effectiveUserId}-${selectedSegmentForView?.id}`}
+                  actionBar={<ContactActionBar actions={buildContactActions(openRun)} />}
                   revealColumn={validationColumnToReveal?.scopeType === "segment" && validationColumnToReveal.scopeId === selectedSegmentForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
@@ -4779,6 +4809,7 @@ const filterFields: any = useMemo(() => {
       />
       <ValidationRunPanel
         isOpen={showValidateContactsPanel}
+        initialCheck={requestedCheck}
         isAdmin={userRole === "ADMIN"}
         onClose={() => dispatch(closePanel())}
         clientId={effectiveUserId ?? ""}
@@ -4789,16 +4820,32 @@ const filterFields: any = useMemo(() => {
           showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")
         }
       />
-      {/* The other half of the checks — email discovery and Customisable Data
-          Enhancement — behind the Enrich button. Same panel, its own run. */}
+      {/* The check that fills chosen columns, behind the Enrich button. Same
+          panel, its own run. */}
       <ValidationRunPanel
         mode="enrich"
         isOpen={showEnrichContactsPanel}
+        initialCheck={requestedCheck}
         isAdmin={userRole === "ADMIN"}
         onClose={() => dispatch(closePanel())}
         clientId={effectiveUserId ?? ""}
         contactIds={activeSelectedContactIds}
         onJobChange={setActiveEnrichJob}
+        onCompleted={handleValidationRunCompleted}
+        onShowMessage={(message, type) =>
+          showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")
+        }
+      />
+      {/* The email search, which is its own action on the bar: looking for an
+          address is not the same errand as filling in columns. */}
+      <ValidationRunPanel
+        mode="emails"
+        isOpen={showFindEmailsPanel}
+        initialCheck={requestedCheck}
+        isAdmin={userRole === "ADMIN"}
+        onClose={() => dispatch(closePanel())}
+        clientId={effectiveUserId ?? ""}
+        contactIds={activeSelectedContactIds}
         onCompleted={handleValidationRunCompleted}
         onShowMessage={(message, type) =>
           showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")

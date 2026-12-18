@@ -55,6 +55,9 @@ import { ContactsToolbar, ContactsListsRows } from "./ContactList.new";
 import { RootState } from "../../Redux/store";
 import { closePanel, openPanel } from "../../slices/panelSlice";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
+import ContactActionBar from "./ContactActionBar";
+import { buildContactActions } from "./validation/contactActions";
+import type { RunMode } from "./validation/checkGroups";
 import {
   isRelativeDateToken,
   matchesDayCondition,
@@ -824,6 +827,10 @@ const ContactViews: React.FC<ContactViewsProps> = ({
   const showEnrichViewContactsPanel =
   activePanel === "enrich-view-contacts-panel";
 
+  /** And the email search, which is now an action of its own. */
+  const showFindEmailsViewPanel =
+  activePanel === "find-emails-view-panel";
+
   const appModal = useAppModal(); // ✅ correct place
   const { toast, showToast, hideToast } = useToast();
   const { triggerRefresh } = useAppData();
@@ -866,6 +873,19 @@ const ContactViews: React.FC<ContactViewsProps> = ({
   );
   /** The same, for the Enrich panel's run — the two can be in flight at once. */
   const [activeEnrichJob, setActiveEnrichJob] = useState<ValidationJob | null>(null);
+
+  /** The check a quick task asked for, handed to whichever panel it belongs to. */
+  const [requestedCheck, setRequestedCheck] = useState<ValidationCheckType | null>(null);
+
+  /** Opens one of the three run panels, on a given check where one was asked for. */
+  const openRun = (mode: RunMode, checkType?: ValidationCheckType) => {
+    setRequestedCheck(checkType ?? null);
+    dispatch(openPanel(
+      mode === "emails" ? "find-emails-view-panel"
+        : mode === "enrich" ? "enrich-view-contacts-panel"
+        : "validate-view-contacts-panel"
+    ));
+  };
   const enrichProgress = useMemo(
     () =>
       activeEnrichJob
@@ -2832,6 +2852,7 @@ const handleDeleteContacts = () => {
           <div style={{ padding: "20px 32px 24px" }}>
             <DynamicContactsTable
               key={`view-${clientId}-${selectedView?.id}`}
+              actionBar={<ContactActionBar actions={buildContactActions(openRun)} />}
               revealColumn={validationColumnToReveal?.scopeId === selectedView?.id ? validationColumnToReveal : null}
               onRevealHandled={() => setValidationColumnToReveal(null)}
               showDetailToggle
@@ -3102,6 +3123,7 @@ const handleDeleteContacts = () => {
 
       <ValidationRunPanel
         isOpen={showValidateViewContactsPanel}
+        initialCheck={requestedCheck}
         isAdmin={isAdmin}
         onClose={() => dispatch(closePanel())}
         clientId={String(clientId)}
@@ -3116,11 +3138,25 @@ const handleDeleteContacts = () => {
       <ValidationRunPanel
         mode="enrich"
         isOpen={showEnrichViewContactsPanel}
+        initialCheck={requestedCheck}
         isAdmin={isAdmin}
         onClose={() => dispatch(closePanel())}
         clientId={String(clientId)}
         contactIds={validationContactIds}
         onJobChange={setActiveEnrichJob}
+        onCompleted={handleRunCompleted}
+        onShowMessage={showContactMessage}
+      />
+
+      {/* The email search, its own action on the bar and its own panel key. */}
+      <ValidationRunPanel
+        mode="emails"
+        isOpen={showFindEmailsViewPanel}
+        initialCheck={requestedCheck}
+        isAdmin={isAdmin}
+        onClose={() => dispatch(closePanel())}
+        clientId={String(clientId)}
+        contactIds={validationContactIds}
         onCompleted={handleRunCompleted}
         onShowMessage={showContactMessage}
       />

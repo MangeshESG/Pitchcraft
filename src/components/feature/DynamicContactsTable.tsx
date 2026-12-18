@@ -155,6 +155,16 @@ interface DynamicContactsTableProps {
   isRefreshing?: boolean;
   hideSearch?: boolean;
   customHeader?: React.ReactNode;
+  /**
+   * A row of its own between the detail header and the toolbar — the four
+   * actions over the list.
+   *
+   * A slot rather than a prop per action, for the same reason `headerActions`
+   * is one: what belongs there is the surface's business. It is here rather
+   * than above the grid in each page because it belongs under the name of the
+   * list it acts on, and the name is drawn by this component.
+   */
+  actionBar?: React.ReactNode;
   /** Fires with the full column list in display order — position is the sequence. */
   onColumnsChange?: (columns: ColumnConfig[]) => void;
   onColumnsSnapshotChange?: (columns: ColumnSnapshot[]) => void;
@@ -432,6 +442,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   onRefresh,
   onDownload,
   headerActions,
+  actionBar,
   isRefreshing = false,
   hideSearch = false,
   customHeader,
@@ -1285,6 +1296,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
           </div>
         )}
       </div>
+
+      {actionBar}
 
       {/* Selection actions stay separate from the toolbar and pagination. */}
       {hasInlineSelectionBar && (

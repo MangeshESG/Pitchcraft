@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import EvidenceDisclosure from "./EvidenceDisclosure";
 import {
   suggestionLabel,
   type ValidationSuggestion,
@@ -71,21 +72,9 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [isApplyingAll, setIsApplyingAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** Which corrections have their evidence open. Folded is the default. */
-  const [openEvidence, setOpenEvidence] = useState<Set<string>>(new Set());
-
   const pendingCount = suggestions.filter(
     (suggestion) => suggestion.status === "pending"
   ).length;
-
-  const toggleEvidence = (id: string) => {
-    onInteract?.();
-    setOpenEvidence((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
-  };
 
   const applyAll = async () => {
     if (!onResolveAll) return;
@@ -186,7 +175,6 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
           // the bulk call is about to resolve this one too.
           const isBusy = busyId === suggestion.id || isApplyingAll;
           const reason = suggestion.reason?.trim();
-          const evidenceOpen = openEvidence.has(suggestion.id);
 
           return (
             <div key={suggestion.id} style={{ opacity: isPending ? 1 : 0.72 }}>
@@ -255,69 +243,13 @@ const SuggestionList: React.FC<SuggestionListProps> = ({
               </div>
 
               {reason && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => toggleEvidence(suggestion.id)}
-                    aria-expanded={evidenceOpen}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 6,
-                      width: "100%",
-                      margin: "7px 0 0",
-                      padding: 0,
-                      border: 0,
-                      background: "none",
-                      color: "#2d7a30",
-                      fontSize: compact ? 11.5 : 12,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      textAlign: "left",
-                    }}
-                  >
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H9a3 3 0 0 1 3 3v12a2.4 2.4 0 0 0-2.4-2H3z" />
-                      <path d="M21 5.5A1.5 1.5 0 0 0 19.5 4H15a3 3 0 0 0-3 3v12a2.4 2.4 0 0 1 2.4-2H21z" />
-                    </svg>
-                    Evidence
-                    <span style={{ flex: 1 }} />
-                    {evidenceDate && (
-                      <span style={{ color: "#9ca3af", fontWeight: 500 }}>{evidenceDate}</span>
-                    )}
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="13"
-                      height="13"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      style={{
-                        transform: evidenceOpen ? "rotate(180deg)" : "none",
-                        transition: "transform 0.15s",
-                      }}
-                    >
-                      <path d="m6 9 6 6 6-6" />
-                    </svg>
-                  </button>
-
-                  {evidenceOpen && (
-                    <p
-                      style={{
-                        margin: "6px 0 0",
-                        fontSize: compact ? 11.5 : 12.5,
-                        lineHeight: 1.55,
-                        color: "#6b7280",
-                        whiteSpace: "pre-wrap",
-                      }}
-                    >
-                      {reason}
-                    </p>
-                  )}
-                </>
+                <EvidenceDisclosure
+                  compact={compact}
+                  meta={evidenceDate}
+                  onToggle={onInteract}
+                >
+                  {reason}
+                </EvidenceDisclosure>
               )}
 
               {isPending && onResolve ? (

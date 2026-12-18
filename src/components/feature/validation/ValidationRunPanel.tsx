@@ -38,7 +38,7 @@ import {
   saveEmailPreset,
   setDefaultEmailPreset,
 } from "../../../api/emailEnrichment";
-import { DEFAULT_CHECK_BY_MODE, RunMode, modeForCheck } from "./checkGroups";
+import { DEFAULT_CHECK_BY_MODE, RUN_WORDS, RunMode, modeForCheck } from "./checkGroups";
 import EmailFlowEditor from "./EmailFlowEditor";
 import FlowResultsView from "./FlowResultsView";
 import {
@@ -54,11 +54,20 @@ interface ValidationRunPanelProps {
   isOpen: boolean;
   isAdmin?: boolean;
   /**
-   * Which half of the checks this panel offers. "validate" scores what is
-   * already on the record; "enrich" goes and finds what is not. See
-   * `checkGroups` for why they are two panels and not one.
+   * Which of the checks this panel offers. "validate" scores what is already
+   * on the record; "emails" goes and finds an address; "enrich" fills the
+   * columns it is pointed at. See `checkGroups` for why they are three panels
+   * and not one.
    */
   mode?: RunMode;
+  /**
+   * The check to open on, for a caller that already knows which one it wants —
+   * the quick tasks under the action bar. Null leaves the panel on whatever
+   * was last chosen, which is what the bar's own buttons want: a person who
+   * opened Validate without saying more is going back to the check they ran
+   * last, not to the first one in the list.
+   */
+  initialCheck?: ValidationCheckType | null;
   onClose: () => void;
   clientId: string | number;
   contactIds: number[];
@@ -193,6 +202,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   onClose,
   clientId,
   contactIds,
+  initialCheck,
   onCompleted,
   onJobChange,
   onShowMessage,
@@ -202,6 +212,16 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [checkType, setCheckType] = useState<ValidationCheckType>(
     DEFAULT_CHECK_BY_MODE[mode]
   );
+  /**
+   * A quick task names the check it wants, and the panel is mounted all the
+   * time — so the check is applied when it opens, not when it mounts.
+   */
+  useEffect(() => {
+    if (!isOpen || !initialCheck) return;
+    if (modeForCheck(initialCheck) !== mode) return;
+    setCheckType(initialCheck);
+  }, [isOpen, initialCheck, mode]);
+
   const [briefId, setBriefId] = useState<number | null>(null);
   /** The columns a Customisable Data Enhancement run can be pointed at. */
   const [enhancementFields, setEnhancementFields] = useState<EnhancementField[]>([]);
@@ -988,7 +1008,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       // flashed past in a toast.
       setError(
         startError?.message ??
-          `The ${mode === "enrich" ? "enrichment" : "validation"} run could not be started.`
+          `The ${RUN_WORDS[mode].noun} run could not be started.`
       );
     } finally {
       setIsStarting(false);
@@ -1259,10 +1279,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    * left showing.
    */
   const presetSection: SavedItemView =
-    mode === "enrich" && needsFields ? presetView : "choose";
+    mode !== "validate" && needsFields ? presetView : "choose";
 
   /** The email search is the only check with stages, and so with stage presets. */
-  const needsEmailPreset = mode === "enrich" && checkType === "email_verification";
+  const needsEmailPreset = mode !== "validate" && checkType === "email_verification";
   const emailPresetSection: SavedItemView = needsEmailPreset ? emailPresetView : "choose";
 
   // The flow editor needs room to draw, so the panel goes full screen while it is open.
@@ -4161,7 +4181,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <span>
-              {mode === "enrich" ? "Enrichment" : "Validation"}
+              {RUN_WORDS[mode].Noun}
               {job.status === "cancelled"
                 ? " stopped"
                 : job.isFinished
@@ -4275,7 +4295,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 "muted"
               )}
             </>
-          ) : mode === "enrich" ? (
+          ) : mode !== "validate" ? (
             <>
               {renderRunStat(job.webSearchCalls, "Web searches", "muted")}
 
@@ -4772,14 +4792,16 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     <CommonSidePanel
       isOpen={isOpen}
       onClose={onClose}
-      title={mode === "enrich" ? "Enrich contacts" : "Validate contacts"}
+      title={RUN_WORDS[mode].title}
       subtitle={
-        mode === "enrich"
-          ? `Choose what to do for the ${contactCount} selected contact${plural}.`
-          : `Choose a check to run over the ${contactCount} selected contact${plural}.`
+        mode === "emails"
+          ? `Search for an address for the ${contactCount} selected contact${plural}.`
+          : mode === "enrich"
+            ? `Choose what to do for the ${contactCount} selected contact${plural}.`
+            : `Choose a check to run over the ${contactCount} selected contact${plural}.`
       }
       icon={
-        mode === "enrich" ? (
+        mode !== "validate" ? (
           <svg
             width="20"
             height="20"
@@ -4983,7 +5005,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                   ? "Stopping…"
                   : isStopping
                     ? "Stopping…"
-                    : `Stop ${mode === "enrich" ? "enrichment" : "validation"}`}
+                    : `Stop ${RUN_WORDS[mode].noun}`}
               </button>
             )}
 
@@ -5002,7 +5024,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 opacity: canStart ? 1 : 0.5,
               }}
             >
-              {mode === "enrich" && (
+              {mode !== "validate" && (
                 <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     fill="none"
@@ -5022,7 +5044,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                     ? "Run again"
                     : noFieldsYet
                       ? "Pick at least one column"
-                      : `${mode === "enrich" ? "Enrich" : "Validate"} ${contactCount} contact${plural}`}
+                      : `${RUN_WORDS[mode].verb} ${contactCount} contact${plural}`}
             </button>
           </div>
         </>
@@ -5124,11 +5146,15 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          {/* The two kinds of enrichment, across the top. Which one is picked
-              is the question everything below answers to, so it reads as the
-              question before the settings rather than a column beside them. */}
+          {/* What is about to run, across the top. Which one is picked is the
+              question everything below answers to, so it reads as the question
+              before the settings rather than a column beside them. It stays
+              when a panel offers only one, because the card is also where the
+              credit cost of that one is written. */}
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <h2 style={sectionHeadingStyle}>1 · Enrichment type</h2>
+            <h2 style={sectionHeadingStyle}>
+              {mode === "emails" ? "1 · Email search" : "1 · Enrichment type"}
+            </h2>
 
             <div
               style={{
