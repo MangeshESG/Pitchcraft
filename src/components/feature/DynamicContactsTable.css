@@ -404,35 +404,124 @@
   outline: 2px solid var(--dt-brand); outline-offset: 1px; border-radius: 3px; color: var(--dt-brand);
 }
 
-/* The column being carried, and the one it would land in front of. */
+/* The column being carried: it stays in place, faded to a slot, while a card
+   of the same width travels with the cursor. */
 .dt-table th.is-dragging,
 .dt-table tbody tr td.dt-td--carried {
-  background: var(--dt-brand-50);
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      var(--dt-brand-50) 0 6px,
+      rgba(255, 255, 255, 0.75) 6px 12px
+    );
+  opacity: 0.55;
 }
 .dt-table th.is-dragging {
   color: var(--dt-brand-d);
   box-shadow: inset 1px 0 0 var(--dt-brand-100), inset -1px 0 0 var(--dt-brand-100);
 }
-.dt-table tbody tr td.dt-td--carried { box-shadow: inset 1px 0 0 var(--dt-brand-100), inset -1px 0 0 var(--dt-brand-100); }
+.dt-table tbody tr td.dt-td--carried {
+  color: transparent;
+  box-shadow: inset 1px 0 0 var(--dt-brand-100), inset -1px 0 0 var(--dt-brand-100);
+}
+/* A carried cell's own contents would still take the cursor and still show
+   their colours through the hatch, so they are put to sleep with the column. */
+.dt-table tbody tr td.dt-td--carried > * {
+  visibility: hidden;
+}
+.dt-table th.is-dragging .dt-th-grip { cursor: grabbing; color: var(--dt-brand) !important; }
 
-/* The carried column's name, travelling with the cursor. */
+/* The carried column, travelling with the cursor: heading, then the first few
+   of its values, so it is recognisable by what is in it and not only by name. */
 .dt-drag-ghost {
   position: fixed; top: 0; left: 0; z-index: 2147483000;
   pointer-events: none;
-  padding: 7px 12px;
-  border-radius: 9px;
-  background: #fff;
-  border: 1px solid var(--dt-line);
-  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.16);
-  font-size: 12px; font-weight: 600; letter-spacing: 0.01em;
-  color: var(--dt-ink);
-  white-space: nowrap;
   /* Shown once the cursor has reported where it is, so it never flashes at
      the top-left corner on the first frame. */
   opacity: 0;
+  transition: opacity 0.12s ease-out;
+  will-change: transform;
 }
-.dt-table th.is-drop-target { box-shadow: inset 2px 0 0 var(--dt-brand); }
-.dt-table th.is-drop-target.is-drop-after { box-shadow: inset -2px 0 0 var(--dt-brand); }
+.dt-drag-ghost__card {
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #fff;
+  border: 1px solid var(--dt-brand-100, var(--dt-line));
+  box-shadow:
+    0 1px 2px rgba(16, 24, 40, 0.08),
+    0 18px 34px -10px rgba(16, 24, 40, 0.28),
+    0 0 0 4px rgba(63, 159, 66, 0.08);
+  transform-origin: 16px 14px;
+  animation: dt-ghost-lift 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+@keyframes dt-ghost-lift {
+  from { transform: scale(0.9); opacity: 0.2; }
+  to   { transform: scale(1);   opacity: 1; }
+}
+.dt-drag-ghost__head {
+  display: flex; align-items: center; gap: 7px;
+  padding: 8px 11px;
+  background: linear-gradient(180deg, var(--dt-brand-50) 0%, rgba(255, 255, 255, 0.4) 100%);
+  border-bottom: 1px solid var(--dt-brand-100, var(--dt-line));
+  color: var(--dt-brand-d);
+  font-size: 11px; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.dt-drag-ghost__grip { width: 12px; height: 8px; flex-shrink: 0; opacity: 0.8; }
+.dt-drag-ghost__title {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dt-drag-ghost__rows { display: flex; flex-direction: column; }
+.dt-drag-ghost__cell {
+  padding: 7px 11px;
+  font-size: 12px; color: var(--dt-ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-top: 1px solid rgba(16, 24, 40, 0.05);
+  /* The rows fall into the card in order, so it assembles rather than appears. */
+  animation: dt-ghost-row 0.22s ease-out backwards;
+}
+.dt-drag-ghost__cell:first-child { border-top: 0; }
+@keyframes dt-ghost-row {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: none; }
+}
+.dt-drag-ghost__more {
+  padding: 5px 11px 6px;
+  background: var(--dt-brand-50);
+  border-top: 1px solid var(--dt-brand-100, var(--dt-line));
+  font-size: 10px; font-weight: 600; letter-spacing: 0.02em;
+  color: var(--dt-ink-dim);
+}
+
+/* Where it would land: one line down the whole grid, not just the heading. */
+.dt-table th.is-drop-target {
+  box-shadow: inset 3px 0 0 var(--dt-brand);
+  background: var(--dt-brand-50);
+}
+.dt-table th.is-drop-target.is-drop-after { box-shadow: inset -3px 0 0 var(--dt-brand); }
+.dt-table tbody tr td.dt-td--drop-target { box-shadow: inset 3px 0 0 var(--dt-brand); }
+.dt-table tbody tr td.dt-td--drop-target.dt-td--drop-after { box-shadow: inset -3px 0 0 var(--dt-brand); }
+.dt-table th.is-drop-target,
+.dt-table tbody tr td.dt-td--drop-target { transition: box-shadow 0.12s, background 0.12s; }
+
+/* Where it landed: tinted for a moment, so a move is visible in a wide grid. */
+.dt-table th.is-landed,
+.dt-table tbody tr td.dt-td--landed {
+  animation: dt-column-landed 0.9s ease-out;
+}
+@keyframes dt-column-landed {
+  0%   { background: var(--dt-brand-100, var(--dt-brand-50)); }
+  60%  { background: var(--dt-brand-50); }
+  100% { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dt-drag-ghost__card,
+  .dt-drag-ghost__cell,
+  .dt-table th.is-landed,
+  .dt-table tbody tr td.dt-td--landed { animation: none; }
+}
 
 /* Minimised: the check's own glyph stands in for its name. */
 .dt-table th.dt-th--collapsed { padding-left: 8px; padding-right: 8px; }

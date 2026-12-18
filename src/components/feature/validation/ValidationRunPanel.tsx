@@ -129,22 +129,6 @@ const columnsStyle: React.CSSProperties = {
   gap: 28,
 };
 
-const leftColumnStyle: React.CSSProperties = {
-  width: 360,
-  flex: "none",
-  display: "flex",
-  flexDirection: "column",
-  gap: 24,
-};
-
-const rightColumnStyle: React.CSSProperties = {
-  flex: "1 1 auto",
-  minWidth: 0,
-  display: "flex",
-  flexDirection: "column",
-  gap: 18,
-};
-
 const dividerStyle: React.CSSProperties = {
   width: 1,
   flex: "none",
@@ -493,9 +477,15 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         // selection be replaced by a late reply.
         // The account's own default wins over the shared one, which stands
         // in only for an account that has not chosen a default of its own.
+        // Falling through to the first shared task matters now that the cards
+        // are the panel's front page: with nothing applied the panel would
+        // open on the column picker, which is the one place a user who came
+        // to run the usual task did not ask to be.
         const fallback =
           saved.find((preset) => preset.isDefault && !preset.isSystem) ??
-          saved.find((preset) => preset.isDefault);
+          saved.find((preset) => preset.isDefault) ??
+          saved.find((preset) => preset.isSystem) ??
+          saved[0];
 
         if (
           fallback &&
@@ -504,6 +494,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           !selectionRef.current.instructions.trim()
         ) {
           appliedDefaultRef.current = true;
+          lastPresetRef.current = fallback.id;
           setSelectedFields(fallback.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
           setInstructions((fallback.instructions ?? "").slice(0, MAX_INSTRUCTION_LENGTH));
           setPreserveOriginals(fallback.keepOriginal);
@@ -531,18 +522,19 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    */
   const canEditPreset = (preset: EnrichmentPreset) => !preset.isSystem || isAdmin;
 
-  /**
-   * A system preset's instruction is the admin's wording rather than the
-   * user's. It still runs; it is simply not shown to someone who could not
-   * change it, next to columns they also cannot change.
-   */
-  const instructionsAreHidden = !!activePreset?.isSystem && !isAdmin;
-
   /** No preset applied: the columns and instruction belong to this run alone. */
   const isCustomSelection = activePresetId === null;
 
+  /**
+   * The task the panel goes back to when the column picker is left. Without
+   * it "Back to tasks" would land on whichever preset happens to be first,
+   * which is rarely the one the user was on when they went to pick columns.
+   */
+  const lastPresetRef = useRef<number | null>(null);
+
   /** Fills the form from a preset. Nothing is run — that is still a click away. */
   const applyPreset = (preset: EnrichmentPreset) => {
+    lastPresetRef.current = preset.id;
     setActivePresetId(preset.id);
     setSelectedFields(preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
     setInstructions((preset.instructions ?? "").slice(0, MAX_INSTRUCTION_LENGTH));
@@ -1285,6 +1277,23 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const needsEmailPreset = mode !== "validate" && checkType === "email_verification";
   const emailPresetSection: SavedItemView = needsEmailPreset ? emailPresetView : "choose";
 
+  /**
+   * The Find emails panel in its narrow form: one question with its answer
+   * under it. Only managing the workflows or editing one takes the full
+   * width, because only those two are working on the workflows themselves
+   * rather than on the run being set up.
+   */
+  const compactEmailPanel = needsEmailPreset && emailPresetSection === "choose";
+
+  /**
+   * The Enrich panel in the same narrow form. It widens for the same two
+   * faces, and for the column picker, which is the only part of choosing a
+   * run that needs two columns of its own.
+   */
+  const compactEnrichPanel =
+    needsFields && presetSection === "choose" && !isCustomSelection;
+
+
   // The flow editor needs room to draw, so the panel goes full screen while it is open.
   const flowEditorOpen =
     emailPresetSection === "editor" && emailEditorMode === "flow" && !!emailEditorFlow;
@@ -1292,6 +1301,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   /** Target Audience Match is the only check that scores against a brief. */
   const needsBrief = mode === "validate" && checkType === "contact_fit";
   const briefSection: SavedItemView = needsBrief ? briefView : "choose";
+
+  /** And Validate, which widens only for the brief manager and the editor. */
+  const compactValidatePanel = mode === "validate" && briefSection === "choose";
 
   // Only one section can be open at a time — they belong to different checks,
   // and only one check runs — so the footer follows whichever is not on its
@@ -1832,6 +1844,23 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     opacity: disabled ? 0.45 : 1,
   });
 
+  /** A plain green text button, for the small actions beside a heading. */
+  const linkButtonStyle = (disabled: boolean): React.CSSProperties => ({
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    padding: 0,
+    border: "none",
+    background: "transparent",
+    fontFamily: "inherit",
+    fontSize: 12.5,
+    fontWeight: 600,
+    color: "#2e7d32",
+    whiteSpace: "nowrap",
+    cursor: disabled ? "not-allowed" : "pointer",
+    opacity: disabled ? 0.45 : 1,
+  });
+
   /** The "System" / "Default" marks on a preset's or a brief's name. */
   const renderTag = (text: string, system: boolean) => (
     <span
@@ -1964,61 +1993,363 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   );
 
   /** The preset a run will use, and what it is about to do. */
-  const renderPresetChooser = () => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-        <select
-          value={activePresetId ?? ""}
-          aria-label="Choose a preset"
-          disabled={isRunning}
-          onChange={(e) => {
-            const chosen = presets.find((preset) => String(preset.id) === e.target.value);
-            if (chosen) applyPreset(chosen);
-            else chooseCustomSelection();
-          }}
+  /**
+   * One saved enrichment task as a card.
+   *
+   * Same shape as the email workflows, for the same reason: what a task
+   * covers is the decision, and a name in a dropdown does not say what gets
+   * written. `radio` is off for the account's own presets, which are picked
+   * from the dropdown under the cards.
+   */
+  const renderEnrichTaskCard = (preset: EnrichmentPreset, opts?: { radio?: boolean }) => {
+    const withRadio = opts?.radio !== false;
+    const isSelected = preset.id === activePresetId;
+    const editable = canEditPreset(preset);
+
+    return (
+      <div
+        key={preset.id}
+        role={withRadio ? "presentation" : undefined}
+        onClick={withRadio && !isRunning ? () => applyPreset(preset) : undefined}
+        style={{
+          // A point less padding under the thicker selected border, so the
+          // card does not grow by a pixel as it is picked.
+          padding: isSelected ? 13 : 14,
+          borderRadius: 12,
+          border: `${isSelected ? 2 : 1}px solid ${isSelected ? "#4caf50" : "#dfe6dc"}`,
+          background: isSelected ? "#f1f8ee" : "#fff",
+          cursor: withRadio ? (isRunning ? "not-allowed" : "pointer") : "default",
+          opacity: isRunning ? 0.7 : 1,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          {withRadio && (
+            <input
+              type="radio"
+              name="enrich-task"
+              aria-label={preset.name}
+              checked={isSelected}
+              disabled={isRunning}
+              onChange={() => applyPreset(preset)}
+              style={{
+                width: 16,
+                height: 16,
+                margin: "3px 0 0",
+                flexShrink: 0,
+                accentColor: "#2e7d32",
+              }}
+            />
+          )}
+
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+                {preset.name}
+              </span>
+
+              {preset.isDefault && renderTag("Default", false)}
+            </div>
+
+            <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+              {preset.description ||
+                `${preset.fields.length} column${
+                  preset.fields.length === 1 ? "" : "s"
+                } · no description was saved for this task.`}
+            </span>
+          </div>
+
+          {editable && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={(e) => {
+                e.stopPropagation();
+                openPresetEditor(preset, "choose");
+              }}
+              style={{ ...linkButtonStyle(isRunning), flexShrink: 0, marginTop: 1 }}
+            >
+              ✎ Edit
+            </button>
+          )}
+        </div>
+
+        {/* What the picked one will actually write. Only on the picked one:
+            on the rest it is a column list for a run nobody asked for. */}
+        {isSelected && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: "1px solid #dceadd",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            <span>{includedSummary(preset.fields)}</span>
+
+            {editable && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openPresetEditor(preset, "choose");
+                }}
+                style={linkButtonStyle(isRunning)}
+              >
+                ⇄ Edit columns
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /**
+   * The columns a task covers, named: "Included · Name, Job title …".
+   *
+   * Four of them and a count for the rest — the whole list of twelve would
+   * wrap to three lines inside a card and bury the name it belongs to.
+   */
+  const includedSummary = (keys: string[]) => {
+    const shown = chipsFor(keys.slice(0, 4)).map((chip) => chip.label);
+    const extra = keys.length - shown.length;
+
+    if (keys.length === 0) return "No columns saved for this task.";
+
+    return `Included · ${shown.join(", ")}${extra > 0 ? ` +${extra} more` : ""}`;
+  };
+
+  /**
+   * The task this run will do.
+   *
+   * Compact on purpose: picking a task is one question, and the column
+   * picker — which needs two columns of its own — is a click away behind
+   * "Choose your own columns", which is also what takes the panel to full
+   * width.
+   */
+  const renderEnrichTaskChooser = () => {
+    const systemPresets = presets.filter((preset) => preset.isSystem);
+    const accountPresets = presets.filter((preset) => !preset.isSystem);
+    const accountSelected = activePreset && !activePreset.isSystem ? activePreset : null;
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        {presetNotice && (
+          <div
+            style={{
+              padding: "9px 12px",
+              borderRadius: 9,
+              border: "1px solid #dceadd",
+              background: "#f1f8ee",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            {presetNotice}
+          </div>
+        )}
+
+        <div
           style={{
-            flex: "1 1 240px",
-            minWidth: 0,
-            height: 42,
-            padding: "0 10px",
-            borderRadius: 10,
-            border: "1px solid #cfd9cb",
-            background: "#fff",
-            fontFamily: "inherit",
-            fontSize: 13.5,
-            color: "#1f2a1f",
-            cursor: isRunning ? "not-allowed" : "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
           }}
         >
-          <option value="">
-            {isLoadingPresets && presets.length === 0
-              ? "Loading presets…"
-              : "Custom — choose your own columns"}
-          </option>
+          <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+            Choose a task
+          </h3>
 
-          {presets.map((preset) => (
-            <option key={preset.id} value={preset.id}>
-              {preset.name} · {preset.isSystem ? "System" : "Yours"} · {preset.fields.length}{" "}
-              column{preset.fields.length === 1 ? "" : "s"}
-            </option>
-          ))}
-        </select>
-
-        {activePreset && renderTag(
-          activePreset.isSystem ? "System preset" : "Your preset",
-          activePreset.isSystem
-        )}
-
-        {activePreset && canEditPreset(activePreset) && (
           <button
             type="button"
-            onClick={() => openPresetEditor(activePreset, "choose")}
             disabled={isRunning}
-            style={actionButtonStyle(isRunning)}
+            onClick={() => {
+              setPresetNotice(null);
+              setPresetView("manage");
+            }}
+            style={linkButtonStyle(isRunning)}
           >
-            ✎ Edit preset
+            Manage presets
           </button>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {systemPresets.map((preset) => renderEnrichTaskCard(preset))}
+
+          {systemPresets.length === 0 && (
+            <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+              {isLoadingPresets
+                ? "Loading tasks…"
+                : "No shared tasks are set up for this account yet. Pick one of your own below, or choose your own columns."}
+            </p>
+          )}
+        </div>
+
+        {/* The way out of the presets: it empties the form and opens the
+            column picker, which is the one face of this panel that needs the
+            full width. */}
+        <button
+          type="button"
+          disabled={isRunning}
+          onClick={chooseCustomSelection}
+          style={{ ...linkButtonStyle(isRunning), alignSelf: "flex-start", fontSize: 13 }}
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 7h10M3 12h7M3 17h10" />
+            <path d="M16 9l3 3-3 3" />
+          </svg>
+          Choose your own columns
+        </button>
+
+        {/* The account's own, in a dropdown: there can be any number of them,
+            and a list that grows without a ceiling would push the shared
+            tasks off the top of the panel. */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
+            Account presets
+          </span>
+
+          <select
+            value={accountSelected ? String(accountSelected.id) : ""}
+            aria-label="Account presets"
+            disabled={isRunning || accountPresets.length === 0}
+            onChange={(e) => {
+              const chosen = accountPresets.find(
+                (preset) => String(preset.id) === e.target.value
+              );
+              // Clearing it falls back to a shared task rather than to an
+              // empty form: emptying the form is what the link above is for.
+              if (chosen) applyPreset(chosen);
+              else {
+                const fallback =
+                  systemPresets.find((preset) => preset.isDefault) ?? systemPresets[0];
+                if (fallback) applyPreset(fallback);
+                else chooseCustomSelection();
+              }
+            }}
+            style={{
+              height: 42,
+              padding: "0 10px",
+              borderRadius: 10,
+              border: "1px solid #cfd9cb",
+              background: isRunning || accountPresets.length === 0 ? "#f6f8f5" : "#fff",
+              fontFamily: "inherit",
+              fontSize: 13.5,
+              color: "#1f2a1f",
+              cursor: isRunning || accountPresets.length === 0 ? "not-allowed" : "pointer",
+            }}
+          >
+            <option value="">
+              {accountPresets.length === 0
+                ? "No saved presets yet"
+                : "Choose a saved preset"}
+            </option>
+
+            {accountPresets.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.name} · {preset.fields.length} column
+                {preset.fields.length === 1 ? "" : "s"}
+                {preset.isDefault ? " · default" : ""}
+              </option>
+            ))}
+          </select>
+
+          {accountSelected && renderEnrichTaskCard(accountSelected, { radio: false })}
+        </div>
+
+        {renderNote(
+          <>
+            <strong style={{ color: "#1f2a1f" }}>
+              {contactCount} contact{plural} selected
+            </strong>
+            <br />
+            A column that already has a value is checked rather than overwritten — you
+            will see each proposal beside the value it would replace, and nothing is
+            written until you accept it.
+          </>
         )}
+      </div>
+    );
+  };
+
+  /**
+   * The custom column picker, at full width: the columns on the left, the
+   * instruction that goes with them on the right.
+   *
+   * Reached from "Choose your own columns" rather than being the panel's
+   * front page, because a run from a saved task is the common one and a
+   * picker of every column in the account is not a thing to land on.
+   */
+  const renderCustomColumns = () => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 12,
+        }}
+      >
+        <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+          Your own columns
+        </h3>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          {selectedFields.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSelectedFields([])}
+              disabled={isRunning}
+              style={linkButtonStyle(isRunning)}
+            >
+              Clear selection
+            </button>
+          )}
+
+          {presets.length > 0 && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => {
+                const back =
+                  presets.find((preset) => preset.id === lastPresetRef.current) ??
+                  presets.find((preset) => preset.isDefault) ??
+                  presets[0];
+                if (back) applyPreset(back);
+              }}
+              style={linkButtonStyle(isRunning)}
+            >
+              ← Back to tasks
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="validation-run-panel-columns" style={columnsStyle}>
@@ -2027,68 +2358,30 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           className="validation-run-panel-left"
           style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", gap: 12 }}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "baseline",
-              justifyContent: "space-between",
-              gap: 10,
-            }}
-          >
-            <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-              Columns to fill or check{" "}
-              <span style={{ fontWeight: 400, color: "#56625a" }}>
-                ({selectedFields.length} selected)
-              </span>
-            </h3>
-
-            {isCustomSelection && selectedFields.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setSelectedFields([])}
-                disabled={isRunning}
-                style={{
-                  padding: 0,
-                  border: 0,
-                  background: "transparent",
-                  fontFamily: "inherit",
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: "#2e7d32",
-                  cursor: isRunning ? "not-allowed" : "pointer",
-                }}
-              >
-                Clear selection
-              </button>
-            )}
-          </div>
+          <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
+            Columns to fill or check{" "}
+            <span style={{ fontWeight: 400, color: "#56625a" }}>
+              ({selectedFields.length} selected)
+            </span>
+          </h3>
 
           {renderChipTray(
             selectedFields,
-            isCustomSelection && !isRunning ? toggleField : null,
-            isCustomSelection
-              ? "Pick at least one column below."
-              : "This preset has no columns."
+            isRunning ? null : toggleField,
+            "Pick at least one column below."
           )}
 
-          {/* A preset's columns are the preset's. Changing them here would
-              either silently rewrite it or run something other than what the
-              name says, so the picker only opens for a custom selection. */}
-          {isCustomSelection &&
-            renderColumnPicker({
-              chosen: selectedFields,
-              onToggle: toggleField,
-              search: fieldSearch,
-              onSearch: setFieldSearch,
-              group: fieldGroupFilter,
-              onGroup: setFieldGroupFilter,
-              locked: isRunning,
-            })}
+          {renderColumnPicker({
+            chosen: selectedFields,
+            onToggle: toggleField,
+            search: fieldSearch,
+            onSearch: setFieldSearch,
+            group: fieldGroupFilter,
+            onGroup: setFieldGroupFilter,
+            locked: isRunning,
+          })}
 
-          {renderKeepOriginals(
-            preserveOriginals,
-            isCustomSelection && !isRunning ? setPreserveOriginals : null
-          )}
+          {renderKeepOriginals(preserveOriginals, isRunning ? null : setPreserveOriginals)}
         </div>
 
         <div className="validation-run-panel-divider" style={dividerStyle} />
@@ -2098,91 +2391,61 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           className="validation-run-panel-right"
           style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}
         >
-          {activePreset && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-                Description
-              </h3>
-
-              <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: "#3d473f" }}>
-                {activePreset.description || "No description was saved for this preset."}
-              </p>
-
-              {activePreset.isSystem && (
-                <span style={{ fontSize: 12, color: "#56625a" }}>
-                  System preset · Managed by admin
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* A system preset's instruction is the admin's wording. It runs,
-              but it is not shown to someone who could not change it. */}
-          {!instructionsAreHidden && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "baseline",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "baseline",
+                justifyContent: "space-between",
+                gap: 10,
+              }}
+            >
+              <label
+                htmlFor="enrich-instructions"
+                style={{ fontSize: 13.5, fontWeight: 600, color: "#26392b" }}
               >
-                <label
-                  htmlFor="enrich-instructions"
-                  style={{ fontSize: 13.5, fontWeight: 600, color: "#26392b" }}
-                >
-                  Additional instructions{" "}
-                  {isCustomSelection && (
-                    <span style={{ fontWeight: 400, color: "#56625a" }}>— optional</span>
-                  )}
-                </label>
+                Additional instructions{" "}
+                <span style={{ fontWeight: 400, color: "#56625a" }}>— optional</span>
+              </label>
 
-                {isCustomSelection && (
-                  <span style={{ fontSize: 12, color: "#56625a" }}>
-                    {instructions.length} / {MAX_INSTRUCTION_LENGTH}
-                  </span>
-                )}
-              </div>
-
-              <textarea
-                id="enrich-instructions"
-                value={instructions}
-                readOnly={!isCustomSelection}
-                onChange={(e) =>
-                  setInstructions(e.target.value.slice(0, MAX_INSTRUCTION_LENGTH))
-                }
-                disabled={isRunning}
-                rows={7}
-                placeholder={
-                  isCustomSelection
-                    ? "e.g. Use the company's own website as the source wherever you can. " +
-                      "For industry, use one or two words. Leave a column alone if you " +
-                      "cannot find solid evidence for it."
-                    : "No additional instructions."
-                }
-                style={{
-                  width: "100%",
-                  padding: "12px 14px",
-                  borderRadius: 10,
-                  border: "1px solid #cfd9cb",
-                  fontSize: 13,
-                  lineHeight: 1.6,
-                  fontFamily: "inherit",
-                  color: "#1f2a1f",
-                  background: isCustomSelection ? "#fff" : "#f8faf8",
-                  boxSizing: "border-box",
-                  resize: "vertical",
-                }}
-              />
-
-              <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
-                {isCustomSelection
-                  ? "Tell the AI how to research, in your own words. It applies to every column you pick."
-                  : "Saved with the preset, and applied to every column it covers. Edit the preset to change it."}
-              </p>
+              <span style={{ fontSize: 12, color: "#56625a" }}>
+                {instructions.length} / {MAX_INSTRUCTION_LENGTH}
+              </span>
             </div>
-          )}
+
+            <textarea
+              id="enrich-instructions"
+              value={instructions}
+              onChange={(e) =>
+                setInstructions(e.target.value.slice(0, MAX_INSTRUCTION_LENGTH))
+              }
+              disabled={isRunning}
+              rows={7}
+              placeholder={
+                "e.g. Use the company's own website as the source wherever you can. " +
+                "For industry, use one or two words. Leave a column alone if you " +
+                "cannot find solid evidence for it."
+              }
+              style={{
+                width: "100%",
+                padding: "12px 14px",
+                borderRadius: 10,
+                border: "1px solid #cfd9cb",
+                fontSize: 13,
+                lineHeight: 1.6,
+                fontFamily: "inherit",
+                color: "#1f2a1f",
+                background: "#fff",
+                boxSizing: "border-box",
+                resize: "vertical",
+              }}
+            />
+
+            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
+              Tell the AI how to research, in your own words. It applies to every column
+              you pick.
+            </p>
+          </div>
 
           {renderNote(
             <>
@@ -2197,6 +2460,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       </div>
     </div>
   );
+
+  /** The tasks, or the column picker a run of your own columns needs. */
+  const renderPresetChooser = () =>
+    isCustomSelection ? renderCustomColumns() : renderEnrichTaskChooser();
 
   /** Every preset this account can run, and what may be done to each. */
   const renderPresetManager = () => (
@@ -2585,226 +2852,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   // meant finding out mid-run that the audience was never described.
 
   /** The brief this run will score against, and what it says. */
-  const renderBriefChooser = () => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-      {briefs.length === 0 ? (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "flex-start",
-            gap: 12,
-            padding: 18,
-            borderRadius: 10,
-            border: "1px dashed #cfd9cb",
-          }}
-        >
-          <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
-            No briefs yet. Target Audience Match scores every contact against one — which
-            companies belong in the audience, and which job titles — so write the first one
-            before running the check.
-          </span>
-
-          <button
-            type="button"
-            onClick={() => openBriefEditor(null, "choose")}
-            disabled={isRunning}
-            style={{
-              ...defaultButtonStyle,
-              height: 40,
-              padding: "0 16px",
-              cursor: isRunning ? "not-allowed" : "pointer",
-              opacity: isRunning ? 0.5 : 1,
-            }}
-          >
-            + New brief
-          </button>
-        </div>
-      ) : (
-        <>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-            <select
-              value={briefId ?? ""}
-              aria-label="Choose a brief"
-              disabled={isRunning}
-              onChange={(e) => setBriefId(Number(e.target.value) || null)}
-              style={{
-                flex: "1 1 240px",
-                minWidth: 0,
-                height: 42,
-                padding: "0 10px",
-                borderRadius: 10,
-                border: "1px solid #cfd9cb",
-                background: "#fff",
-                fontFamily: "inherit",
-                fontSize: 13.5,
-                color: "#1f2a1f",
-                cursor: isRunning ? "not-allowed" : "pointer",
-              }}
-            >
-              {briefs.map((brief) => (
-                <option key={brief.id} value={brief.id}>
-                  {brief.name} · {brief.isSystem ? "System" : "User"}
-                  {brief.isDefault ? " · default" : ""}
-                </option>
-              ))}
-            </select>
-
-            {activeBrief &&
-              renderTag(activeBrief.isSystem ? "System brief" : "User brief", activeBrief.isSystem)}
-
-            {activeBrief && canEditBrief(activeBrief) && (
-              <button
-                type="button"
-                onClick={() => openBriefEditor(activeBrief, "choose")}
-                disabled={isRunning}
-                style={actionButtonStyle(isRunning)}
-              >
-                ✎ Edit brief
-              </button>
-            )}
-          </div>
-
-          <div className="validation-run-panel-columns" style={columnsStyle}>
-            {/* ---------- What this brief is ---------- */}
-            <div
-              className="validation-run-panel-left"
-              style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", gap: 14 }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-                  Description
-                </h3>
-
-                <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: "#3d473f" }}>
-                  {activeBrief?.description || "No description was saved for this brief."}
-                </p>
-
-                {activeBrief?.isSystem && (
-                  <span style={{ fontSize: 12, color: "#56625a" }}>
-                    System brief · Managed by admin
-                  </span>
-                )}
-              </div>
-
-            </div>
-
-            <div className="validation-run-panel-divider" style={dividerStyle} />
-
-            {/* ---------- The brief itself ---------- */}
-            <div
-              className="validation-run-panel-right"
-              style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", gap: 8 }}
-            >
-              {briefTextIsHidden ? (
-                renderNote(
-                  "This brief is maintained by an admin. Every contact is still scored against it — the description beside it says what it asks for."
-                )
-              ) : (
-                <>
-                  <label
-                    htmlFor="validation-brief-text"
-                    style={{ fontSize: 13.5, fontWeight: 600, color: "#26392b" }}
-                  >
-                    Targeting instructions
-                  </label>
-
-                  {/* Read-only here on purpose: a brief is shared by every run
-                      that uses it, so changing one is an edit to the brief
-                      rather than a setting on this run. */}
-                  <textarea
-                    id="validation-brief-text"
-                    value={activeBrief?.briefText ?? ""}
-                    readOnly
-                    rows={9}
-                    placeholder="This brief is empty."
-                    style={{
-                      width: "100%",
-                      padding: "12px 14px",
-                      borderRadius: 10,
-                      border: "1px solid #cfd9cb",
-                      fontSize: 13,
-                      lineHeight: 1.6,
-                      fontFamily: "inherit",
-                      color: "#1f2a1f",
-                      background: "#f8faf8",
-                      boxSizing: "border-box",
-                      resize: "vertical",
-                    }}
-                  />
-
-                  <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
-                    {activeBrief && canEditBrief(activeBrief)
-                      ? "Saved with the brief, and used by every run that scores against it. Edit the brief to change it."
-                      : "Saved with the brief and used by every run that scores against it."}
-                  </p>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* What the check actually asks of each contact. It sits under the
-              brief rather than in "What this check writes", because it is the
-              reason a brief is being chosen at all: accurate data and relevant
-              data are not the same question. */}
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: 10,
-              paddingTop: 16,
-              borderTop: "1px solid #eef1ec",
-            }}
-          >
-            <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#1f2a1f" }}>
-              Is this the right organisation and the right role for the campaign?
-            </h3>
-
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "#3d473f" }}>
-              Accurate B2B data is not automatically relevant B2B data. Target Audience Match
-              compares each selected contact against your saved targeting brief, considering
-              company criteria and the individual's job title or function.
-            </p>
-
-            <ul
-              style={{
-                margin: 0,
-                paddingLeft: 18,
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                fontSize: 13,
-                lineHeight: 1.55,
-                color: "#3d473f",
-              }}
-            >
-              <li>
-                <strong style={{ color: "#1f2a1f" }}>Company fit:</strong> does the organisation
-                meet the relevant industry, geography and other criteria in the brief?
-              </li>
-              <li>
-                <strong style={{ color: "#1f2a1f" }}>Role fit:</strong> does the person's
-                function, job title or level match the contacts you want?
-              </li>
-              <li>
-                <strong style={{ color: "#1f2a1f" }}>Explanation:</strong> review why the result
-                meets or falls outside the brief.
-              </li>
-            </ul>
-
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "#3d473f" }}>
-              For example, an event organiser may need IT directors at qualifying companies, not
-              every employee whose email address works. The assessment distinguishes those two
-              questions.
-            </p>
-
-            {renderFieldsUsed(["Company", "Job title"])}
-          </div>
-        </>
-      )}
-    </div>
-  );
-
   /** Every brief this account can score against, and what may be done to each. */
   const renderBriefManager = () => (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -3446,162 +3493,308 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       .filter((number): number is number => !!number)
       .join(" → ");
 
-  const renderEmailPresetChooser = () => (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {emailPresetNotice && (
-        <div
-          style={{
-            padding: "9px 12px",
-            borderRadius: 9,
-            border: "1px solid #dceadd",
-            background: "#f1f8ee",
-            fontSize: 12.5,
-            color: "#2b6c2e",
-          }}
-        >
-          {emailPresetNotice}
-        </div>
-      )}
+  /**
+   * One saved workflow as a card.
+   *
+   * The shared workflows are cards rather than rows in a dropdown because
+   * which one is picked is the only real decision in this panel: a search
+   * that tries every source costs several times what a quick one does, and a
+   * name on its own in a list does not say that. The card carries the
+   * description, and the picked one also carries what it will actually run.
+   *
+   * `radio` is off for the account's own workflows, which are picked from the
+   * dropdown under the cards — a second radio group answering the same
+   * question would read as a second question.
+   */
+  const renderEmailWorkflowCard = (
+    preset: EmailEnrichmentPreset,
+    opts?: { radio?: boolean }
+  ) => {
+    const withRadio = opts?.radio !== false;
+    const isSelected = preset.id === emailPresetId;
+    const editable = canEditEmailPreset(preset);
+    const stageCount = preset.stages.length;
+    const summary = `${preset.flow ? "Branching · " : ""}${stageCount} of ${
+      emailStages.length
+    } stage${emailStages.length === 1 ? "" : "s"}`;
 
-      {emailPresets.length === 0 ? (
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            padding: 16,
-            borderRadius: 10,
-            border: "1px dashed #cfd9cb",
-          }}
-        >
-          <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
-            No presets yet. Without one every search runs every stage in its default
-            order, which is the most thorough and the most expensive. A preset is how
-            you run fewer, or run them in a different order.
-          </span>
-
-          <button
-            type="button"
-            onClick={() => openEmailPresetEditor(null, "choose")}
-            disabled={isRunning}
-            style={{
-              ...defaultButtonStyle,
-              height: 40,
-              padding: "0 16px",
-              cursor: isRunning ? "not-allowed" : "pointer",
-              opacity: isRunning ? 0.5 : 1,
-            }}
-          >
-            + New preset
-          </button>
-        </div>
-      ) : (
-        <>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-            <select
-              value={emailPresetId ?? ""}
-              aria-label="Choose a preset"
+    return (
+      <div
+        key={preset.id}
+        role={withRadio ? "presentation" : undefined}
+        onClick={withRadio && !isRunning ? () => setEmailPresetId(preset.id) : undefined}
+        style={{
+          // A point less padding under the thicker selected border, so the
+          // card does not grow by a pixel as it is picked.
+          padding: isSelected ? 13 : 14,
+          borderRadius: 12,
+          border: `${isSelected ? 2 : 1}px solid ${isSelected ? "#4caf50" : "#dfe6dc"}`,
+          background: isSelected ? "#f1f8ee" : "#fff",
+          cursor: withRadio ? (isRunning ? "not-allowed" : "pointer") : "default",
+          opacity: isRunning ? 0.7 : 1,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          {withRadio && (
+            // A real radio, so the keyboard and screen readers see one choice
+            // out of a set rather than a row of boxes.
+            <input
+              type="radio"
+              name="email-workflow"
+              aria-label={preset.name}
+              checked={isSelected}
               disabled={isRunning}
-              onChange={(e) => setEmailPresetId(Number(e.target.value) || null)}
+              onChange={() => setEmailPresetId(preset.id)}
               style={{
-                flex: "1 1 240px",
-                minWidth: 0,
-                height: 42,
-                padding: "0 10px",
-                borderRadius: 10,
-                border: "1px solid #cfd9cb",
-                background: "#fff",
-                fontFamily: "inherit",
-                fontSize: 13.5,
-                color: "#1f2a1f",
-                cursor: isRunning ? "not-allowed" : "pointer",
+                width: 16,
+                height: 16,
+                margin: "3px 0 0",
+                flexShrink: 0,
+                accentColor: "#2e7d32",
               }}
-            >
-              {emailPresets.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {preset.name} · {preset.isSystem ? "System" : "User"} ·{" "}
-                  {preset.stages.length} stage{preset.stages.length === 1 ? "" : "s"}
-                  {preset.isDefault ? " · default" : ""}
-                </option>
-              ))}
-            </select>
+            />
+          )}
 
-            {activeEmailPreset &&
-              renderTag(
-                activeEmailPreset.isSystem ? "System preset" : "User preset",
-                activeEmailPreset.isSystem
-              )}
-
-            {activeEmailPreset && canEditEmailPreset(activeEmailPreset) && (
-              <button
-                type="button"
-                onClick={() => openEmailPresetEditor(activeEmailPreset, "choose")}
-                disabled={isRunning}
-                style={actionButtonStyle(isRunning)}
-              >
-                ✎ Edit preset
-              </button>
-            )}
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-              Description
-            </h3>
-
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: "#3d473f" }}>
-              {activeEmailPreset?.description || "No description was saved for this preset."}
-            </p>
-
-            {activeEmailPreset?.isSystem && (
-              <span style={{ fontSize: 12, color: "#56625a" }}>
-                System preset · Managed by admin
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
             <div
               style={{
                 display: "flex",
-                alignItems: "baseline",
-                justifyContent: "space-between",
-                gap: 12,
+                alignItems: "center",
                 flexWrap: "wrap",
-              }}
-            >
-              <h3 style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "#26392b" }}>
-                Enrichment stages
-              </h3>
-
-              <span style={{ fontSize: 12, color: "#56625a" }}>
-                {stagesForRun.length} of {emailStages.length} selected
-              </span>
-            </div>
-
-            {/* Read-only here on purpose: a preset is shared by every run that
-                uses it, so changing one is an edit to the preset rather than a
-                setting on this run. Listed in the preset's own order, because
-                that is the order the run will use. */}
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
                 gap: 8,
+                marginBottom: 4,
               }}
             >
-              {orderedStages(stagesForRun).chosen.map((stage, index) =>
-                renderStageRow(stage, true, null, index + 1)
-              )}
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+                {preset.name}
+              </span>
 
-              {orderedStages(stagesForRun).rest.map((stage) =>
-                renderStageRow(stage, false, null)
+              {preset.isDefault && renderTag("Default", false)}
+            </div>
+
+            <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+              {preset.description || "No description was saved for this workflow."}
+            </span>
+          </div>
+
+          {editable && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={(e) => {
+                e.stopPropagation();
+                openEmailPresetEditor(preset, "choose");
+              }}
+              style={{ ...linkButtonStyle(isRunning), flexShrink: 0, marginTop: 1 }}
+            >
+              ✎ Edit
+            </button>
+          )}
+        </div>
+
+        {/* What the picked one will actually run. Only on the picked one:
+            on the rest it is a number about a search nobody asked for. */}
+        {isSelected && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: "1px solid #dceadd",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            <span>{summary}</span>
+
+            {editable && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEmailPresetEditor(preset, "choose");
+                }}
+                style={linkButtonStyle(isRunning)}
+              >
+                ⇄ {preset.flow ? "Edit workflow" : "Edit stages"}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /**
+   * The workflow this run will use.
+   *
+   * Compact on purpose: at this width the panel is a question with an answer
+   * under it, and the stage-by-stage detail belongs to the preset rather than
+   * to the run — which is why the editor, and the manager, are the only two
+   * faces that take the panel to full width.
+   */
+  const renderEmailPresetChooser = () => {
+    const systemPresets = emailPresets.filter((preset) => preset.isSystem);
+    const accountPresets = emailPresets.filter((preset) => !preset.isSystem);
+    const accountSelected =
+      activeEmailPreset && !activeEmailPreset.isSystem ? activeEmailPreset : null;
+    const strandedVerifier = verifierWithoutSearch(stagesForRun);
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        {emailPresetNotice && (
+          <div
+            style={{
+              padding: "9px 12px",
+              borderRadius: 9,
+              border: "1px solid #dceadd",
+              background: "#f1f8ee",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            {emailPresetNotice}
+          </div>
+        )}
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+          }}
+        >
+          <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+            Search workflow
+          </h3>
+
+          <button
+            type="button"
+            disabled={isRunning}
+            onClick={() => {
+              setEmailPresetNotice(null);
+              setEmailPresetView("manage");
+            }}
+            style={linkButtonStyle(isRunning)}
+          >
+            Manage presets
+          </button>
+        </div>
+
+        {emailPresets.length === 0 ? (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "flex-start",
+              gap: 12,
+              padding: 16,
+              borderRadius: 10,
+              border: "1px dashed #cfd9cb",
+            }}
+          >
+            <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
+              No workflows yet. Without one every search runs every stage in its
+              default order, which is the most thorough and the most expensive. A
+              workflow is how you run fewer, or run them in a different order.
+            </span>
+
+            <button
+              type="button"
+              onClick={() => openEmailPresetEditor(null, "choose")}
+              disabled={isRunning}
+              style={{
+                ...defaultButtonStyle,
+                height: 40,
+                padding: "0 16px",
+                cursor: isRunning ? "not-allowed" : "pointer",
+                opacity: isRunning ? 0.5 : 1,
+              }}
+            >
+              + New workflow
+            </button>
+          </div>
+        ) : (
+          <>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {systemPresets.map((preset) => renderEmailWorkflowCard(preset))}
+
+              {systemPresets.length === 0 && (
+                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+                  No shared workflows are set up for this account yet. Pick one of your
+                  own below, or write one in Manage presets.
+                </p>
               )}
             </div>
 
-            {verifierWithoutSearch(stagesForRun) && (
+            {/* The account's own, in a dropdown: there can be any number of
+                them, and a list that grows without a ceiling would push the
+                shared three off the top of the panel. */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
+                Account presets
+              </span>
+
+              <select
+                value={accountSelected ? String(accountSelected.id) : ""}
+                aria-label="Account presets"
+                disabled={isRunning || accountPresets.length === 0}
+                onChange={(e) => {
+                  const chosen = Number(e.target.value);
+                  // Clearing it falls back to a shared workflow rather than to
+                  // nothing: a run with no workflow runs every stage, which is
+                  // never what clearing a dropdown is asking for.
+                  setEmailPresetId(
+                    chosen ||
+                      systemPresets.find((preset) => preset.isDefault)?.id ||
+                      systemPresets[0]?.id ||
+                      null
+                  );
+                }}
+                style={{
+                  height: 42,
+                  padding: "0 10px",
+                  borderRadius: 10,
+                  border: "1px solid #cfd9cb",
+                  background: isRunning || accountPresets.length === 0 ? "#f6f8f5" : "#fff",
+                  fontFamily: "inherit",
+                  fontSize: 13.5,
+                  color: "#1f2a1f",
+                  cursor:
+                    isRunning || accountPresets.length === 0 ? "not-allowed" : "pointer",
+                }}
+              >
+                <option value="">
+                  {accountPresets.length === 0
+                    ? "No saved workflows yet"
+                    : "Choose a saved workflow"}
+                </option>
+
+                {accountPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name} · {preset.stages.length} stage
+                    {preset.stages.length === 1 ? "" : "s"}
+                    {preset.isDefault ? " · default" : ""}
+                  </option>
+                ))}
+              </select>
+
+              {accountSelected && renderEmailWorkflowCard(accountSelected, { radio: false })}
+            </div>
+
+            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
+              Each address found is proposed for review. One credit is charged per
+              address found; a search that finds nothing is free, and checking an
+              address already on file costs no credit of its own.
+            </p>
+
+            {strandedVerifier && (
               <p
                 style={{
                   margin: 0,
@@ -3614,44 +3807,17 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                   color: "#7a5a16",
                 }}
               >
-                This preset runs{" "}
-                <strong>{verifierWithoutSearch(stagesForRun)!.label}</strong> before any
+                This workflow runs <strong>{strandedVerifier.label}</strong> before any
                 search stage, so it will check the address each contact already has.
                 Contacts with no address on file will be reported as having nothing to
                 check.
               </p>
             )}
-
-            {activeEmailPreset?.flow && (
-              <p
-                style={{
-                  margin: 0,
-                  padding: "9px 12px",
-                  borderRadius: 9,
-                  border: "1px solid #d8e6d4",
-                  background: "#f3f8f1",
-                  fontSize: 12,
-                  lineHeight: 1.5,
-                  color: "#2b4a2e",
-                }}
-              >
-                This preset runs as a <strong>branching flow</strong>: each stage's result
-                decides which stage runs next. Edit the preset to see the flow.
-              </p>
-            )}
-
-            <p style={{ margin: 0, fontSize: 12, lineHeight: 1.5, color: "#56625a" }}>
-              {activeEmailPreset?.flow
-                ? "The flow decides which stages a contact goes through, so most contacts cost only a few of them."
-                : "The search stages run in this order and stop at the first that finds an address it is confident in, so a contact rarely costs all of them."} One
-              credit is charged per address found; a contact nobody can find costs
-              nothing, and checking an address costs no credit of its own.
-            </p>
-          </div>
-        </>
-      )}
-    </div>
-  );
+          </>
+        )}
+      </div>
+    );
+  };
 
   const renderEmailPresetManager = () => (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -4788,6 +4954,317 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     </>
   );
 
+  /**
+   * One check as a tile.
+   *
+   * The same shape as the task and workflow tiles in the other two panels:
+   * radio, name, what it does, and the way in to whatever it is run against.
+   * No glyph and no credit pill at this width — the glyph repeats what the
+   * name says, and what the run costs is in the footer beside the button
+   * that spends it.
+   */
+  const renderCheckTile = (type: CheckTypeInfo) => {
+    const isSelected = type.key === checkType;
+    // Target Audience Match is the only check with anything of its own to
+    // edit: the brief it scores against. The rest are the check itself.
+    const editable =
+      type.key === "contact_fit" && !!activeBrief && canEditBrief(activeBrief);
+
+    return (
+      <div
+        key={type.key}
+        role="presentation"
+        onClick={isRunning ? undefined : () => setCheckType(type.key)}
+        style={{
+          // A point less padding under the thicker selected border, so the
+          // tile does not grow by a pixel as it is picked.
+          padding: isSelected ? 13 : 14,
+          borderRadius: 12,
+          border: `${isSelected ? 2 : 1}px solid ${isSelected ? "#4caf50" : "#dfe6dc"}`,
+          background: isSelected ? "#f1f8ee" : "#fff",
+          cursor: isRunning ? "not-allowed" : "pointer",
+          opacity: isRunning ? 0.7 : 1,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <input
+            type="radio"
+            name={`validation-check-${mode}`}
+            aria-label={VALIDATION_CHECK_LABELS[type.key] || type.label}
+            checked={isSelected}
+            disabled={isRunning}
+            onChange={() => setCheckType(type.key)}
+            style={{
+              width: 16,
+              height: 16,
+              margin: "3px 0 0",
+              flexShrink: 0,
+              accentColor: "#2e7d32",
+            }}
+          />
+
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>
+            <div style={{ marginBottom: 4 }}>
+              <span style={{ fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+                {VALIDATION_CHECK_LABELS[type.key] || type.label}
+              </span>
+            </div>
+
+            {/* Printed as the server wrote it. */}
+            <span style={{ fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+              {type.description}
+            </span>
+          </div>
+
+          {editable && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCheckType(type.key);
+                openBriefEditor(activeBrief, "choose");
+              }}
+              style={{ ...linkButtonStyle(isRunning), flexShrink: 0, marginTop: 1 }}
+            >
+              ✎ Edit
+            </button>
+          )}
+        </div>
+
+        {/* What the picked one will actually score against. Only on the
+            picked one: on the rest it names a brief nobody is running. */}
+        {isSelected && type.key === "contact_fit" && activeBrief && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 10,
+              marginTop: 10,
+              paddingTop: 10,
+              borderTop: "1px solid #dceadd",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            <span>Brief · {activeBrief.name}</span>
+
+            {canEditBrief(activeBrief) && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openBriefEditor(activeBrief, "choose");
+                }}
+                style={linkButtonStyle(isRunning)}
+              >
+                ⇄ Edit brief
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  /**
+   * The compact Validate panel: the checks as tiles, then whatever the
+   * picked one is run against.
+   *
+   * Only the brief manager and the brief editor take the full width, for the
+   * same reason as in the other two panels: they are working on the briefs
+   * themselves rather than on the run being set up.
+   */
+  const renderValidateChooser = () => {
+    const accountBriefs = briefs.filter((brief) => !brief.isSystem);
+    const systemBriefs = briefs.filter((brief) => brief.isSystem);
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        {briefNotice && (
+          <div
+            style={{
+              padding: "9px 12px",
+              borderRadius: 9,
+              border: "1px solid #dceadd",
+              background: "#f1f8ee",
+              fontSize: 12.5,
+              color: "#2b6c2e",
+            }}
+          >
+            {briefNotice}
+          </div>
+        )}
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+          }}
+        >
+          <h3 style={{ margin: 0, fontSize: 14.5, fontWeight: 600, color: "#1f2a1f" }}>
+            Choose a check
+          </h3>
+
+          {/* Only Target Audience Match has saved things behind it, so the
+              link appears with it rather than over checks it cannot open
+              anything for. */}
+          {needsBrief && (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => {
+                setBriefNotice(null);
+                setBriefView("manage");
+              }}
+              style={linkButtonStyle(isRunning)}
+            >
+              Manage briefs
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {checkTypes.map(renderCheckTile)}
+        </div>
+
+        {needsBrief ? (
+          briefs.length === 0 ? (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                gap: 12,
+                padding: 16,
+                borderRadius: 10,
+                border: "1px dashed #cfd9cb",
+              }}
+            >
+              <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
+                No briefs yet. Target Audience Match scores every contact against one —
+                which companies belong in the audience, and which job titles — so write
+                the first one before running the check.
+              </span>
+
+              <button
+                type="button"
+                onClick={() => openBriefEditor(null, "choose")}
+                disabled={isRunning}
+                style={{
+                  ...defaultButtonStyle,
+                  height: 40,
+                  padding: "0 16px",
+                  cursor: isRunning ? "not-allowed" : "pointer",
+                  opacity: isRunning ? 0.5 : 1,
+                }}
+              >
+                + New brief
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
+                Targeting brief
+              </span>
+
+              <select
+                value={briefId ?? ""}
+                aria-label="Targeting brief"
+                disabled={isRunning}
+                onChange={(e) => setBriefId(Number(e.target.value) || null)}
+                style={{
+                  height: 42,
+                  padding: "0 10px",
+                  borderRadius: 10,
+                  border: "1px solid #cfd9cb",
+                  background: isRunning ? "#f6f8f5" : "#fff",
+                  fontFamily: "inherit",
+                  fontSize: 13.5,
+                  color: "#1f2a1f",
+                  cursor: isRunning ? "not-allowed" : "pointer",
+                }}
+              >
+                {/* Grouped, so the shared briefs and the account's own are
+                    told apart without reading the suffix on every row. */}
+                {systemBriefs.length > 0 && (
+                  <optgroup label="System briefs">
+                    {systemBriefs.map((brief) => (
+                      <option key={brief.id} value={brief.id}>
+                        {brief.name}
+                        {brief.isDefault ? " · default" : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+
+                {accountBriefs.length > 0 && (
+                  <optgroup label="Account briefs">
+                    {accountBriefs.map((brief) => (
+                      <option key={brief.id} value={brief.id}>
+                        {brief.name}
+                        {brief.isDefault ? " · default" : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+
+              {activeBrief && (
+                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+                  {activeBrief.description || "No description was saved for this brief."}
+                  {activeBrief.isSystem && " · Managed by admin"}
+                </p>
+              )}
+
+              {/* The wording every contact is scored against. Read-only: a
+                  brief is shared by every run that uses it, so changing one
+                  is an edit to the brief rather than a setting on this run. */}
+              {!briefTextIsHidden && (
+                <textarea
+                  id="validation-brief-text"
+                  aria-label="Targeting instructions"
+                  value={activeBrief?.briefText ?? ""}
+                  readOnly
+                  rows={5}
+                  placeholder="This brief is empty."
+                  style={{
+                    width: "100%",
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    border: "1px solid #cfd9cb",
+                    fontSize: 13,
+                    lineHeight: 1.6,
+                    fontFamily: "inherit",
+                    color: "#1f2a1f",
+                    background: "#f8faf8",
+                    boxSizing: "border-box",
+                    resize: "vertical",
+                  }}
+                />
+              )}
+            </div>
+          )
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
+              {validateConfigTitle}
+            </span>
+
+            {renderValidateConfig()}
+          </div>
+        )}
+
+        {renderValidateContext()}
+      </div>
+    );
+  };
+
   return (
     <CommonSidePanel
       isOpen={isOpen}
@@ -4838,7 +5315,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       // past to reach the other.
       // The flow editor needs room to draw, so the panel goes full screen
       // while a preset is being edited as a flow.
-      width={flowEditorOpen ? "100vw" : "min(1040px, 100vw)"}
+      width={
+        flowEditorOpen
+          ? "100vw"
+          : compactEmailPanel || compactEnrichPanel || compactValidatePanel
+            ? "min(560px, 100vw)"
+            : "min(1040px, 100vw)"
+      }
       bodyPadding="24px 28px"
       footerContent={
         // The footer is a column so the run can sit above the buttons and stay
@@ -4861,6 +5344,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
+              flexWrap: "wrap",
               gap: 12,
               minWidth: 0,
             }}
@@ -5072,139 +5556,106 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       )}
 
       {mode === "validate" ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-          {/* The three checks across the top. At this width they fit side by
-              side, and which one is picked is what everything below answers
-              to — so it reads as the question before the settings, not as a
-              column beside them. */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <h2 style={sectionHeadingStyle}>1 · Check</h2>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(min(260px, 100%), 1fr))",
-                gap: 12,
-              }}
-            >
-              {checkTypes.map(renderCheckCard)}
-            </div>
-          </div>
-
-          {needsBrief ? (
-            // The brief gets the whole width and its own tabs: it is written,
-            // reworded and chosen while the run it is for is being set up,
-            // which is why it no longer lives two pages away in Settings.
-            <>
-              {renderManagedSection({
-                chooseLabel: "2. Choose a brief",
-                manageLabel: "Manage briefs",
-                ariaLabel: "Targeting briefs",
-                view: briefSection,
-                editorFrom: briefEditorReturn,
-                onPick: (next) => {
-                  setBriefEditorError(null);
-                  setBriefView(next);
-                  if (next === "choose") setBriefNotice(null);
-                },
-                children:
-                  briefSection === "choose"
-                    ? renderBriefChooser()
-                    : briefSection === "manage"
-                      ? renderBriefManager()
-                      : renderBriefEditor(),
-              })}
-
-              {/* What the run leaves behind, which is about the check rather
-                  than about the brief — so it stays out of the list and the
-                  editor. */}
-              {briefSection === "choose" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                  {renderValidateContext()}
-                </div>
-              )}
-
-            </>
-          ) : (
-            <div className="validation-run-panel-columns" style={columnsStyle}>
-              <div
-                className="validation-run-panel-left"
-                style={{ ...leftColumnStyle, width: 400, gap: 12 }}
-              >
-                <h2 style={sectionHeadingStyle}>2 · {validateConfigTitle}</h2>
-
-                {renderValidateConfig()}
-              </div>
-
-              <div className="validation-run-panel-divider" style={dividerStyle} />
-
-              <div className="validation-run-panel-right" style={rightColumnStyle}>
-                {renderValidateContext()}
-              </div>
-            </div>
-          )}
-        </div>
+        // The checks as tiles, with whatever the picked one is run against
+        // under them. The brief manager and the brief editor are the only
+        // faces that take the panel to full width — they are working on the
+        // briefs themselves rather than on the run being set up.
+        briefSection === "choose" ? (
+          renderValidateChooser()
+        ) : (
+          renderManagedSection({
+            chooseLabel: "Choose a check",
+            manageLabel: "Manage briefs",
+            ariaLabel: "Targeting briefs",
+            view: briefSection,
+            editorFrom: briefEditorReturn,
+            onPick: (next) => {
+              setBriefEditorError(null);
+              setBriefView(next);
+              if (next === "choose") setBriefNotice(null);
+            },
+            children:
+              briefSection === "manage" ? renderBriefManager() : renderBriefEditor(),
+          })
+        )
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           {/* What is about to run, across the top. Which one is picked is the
               question everything below answers to, so it reads as the question
-              before the settings rather than a column beside them. It stays
-              when a panel offers only one, because the card is also where the
-              credit cost of that one is written. */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <h2 style={sectionHeadingStyle}>
-              {mode === "emails" ? "1 · Email search" : "1 · Enrichment type"}
-            </h2>
+              before the settings rather than a column beside them.
 
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))",
-                gap: 12,
-              }}
-            >
-              {checkTypes.map(renderCheckCard)}
+              A panel that offers exactly one — Find emails and Enrich data
+              both do — shows no card at all: a radio group of one is not a
+              choice, and what it costs is written in the footer beside the
+              button that spends it. */}
+          {checkTypes.length > 1 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <h2 style={sectionHeadingStyle}>
+                {mode === "emails" ? "1 · Email search" : "1 · Enrichment type"}
+              </h2>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))",
+                  gap: 12,
+                }}
+              >
+                {checkTypes.map(renderCheckCard)}
+              </div>
             </div>
-          </div>
+          )}
 
           {needsFields ? (
-            renderManagedSection({
-              chooseLabel: "2 · Choose a preset",
-              manageLabel: "Manage presets",
-              ariaLabel: "Presets",
-              view: presetSection,
-              editorFrom: editorReturn,
-              onPick: (next) => {
-                setEditorError(null);
-                setPresetView(next);
-                if (next === "choose") setPresetNotice(null);
-              },
-              children:
-                presetSection === "choose"
-                  ? renderPresetChooser()
-                  : presetSection === "manage"
+            // The chooser stands on its own: with no tabs over it the narrow
+            // panel reads as one question, and Manage presets — the link in
+            // its heading — is what opens the full-width pair of faces that
+            // do have tabs to switch between.
+            presetSection === "choose" ? (
+              renderPresetChooser()
+            ) : (
+              renderManagedSection({
+                chooseLabel: "Choose a task",
+                manageLabel: "Manage presets",
+                ariaLabel: "Presets",
+                view: presetSection,
+                editorFrom: editorReturn,
+                onPick: (next) => {
+                  setEditorError(null);
+                  setPresetView(next);
+                  if (next === "choose") setPresetNotice(null);
+                },
+                children:
+                  presetSection === "manage"
                     ? renderPresetManager()
                     : renderPresetEditor(),
-            })
+              })
+            )
           ) : needsEmailPreset ? (
-            renderManagedSection({
-              chooseLabel: "2. Choose a preset",
-              manageLabel: "Manage presets",
-              ariaLabel: "Email enrichment presets",
-              view: emailPresetSection,
-              editorFrom: emailEditorReturn,
-              onPick: (next) => {
-                setEmailEditorError(null);
-                setEmailPresetView(next);
-                if (next === "choose") setEmailPresetNotice(null);
-              },
-              children:
-                emailPresetSection === "choose"
-                  ? renderEmailPresetChooser()
-                  : emailPresetSection === "manage"
+            // The chooser stands on its own: with no tabs over it the narrow
+            // panel reads as one question, and Manage presets — the link in
+            // its heading — is what opens the full-width pair of faces that
+            // do have tabs to switch between.
+            emailPresetSection === "choose" ? (
+              renderEmailPresetChooser()
+            ) : (
+              renderManagedSection({
+                chooseLabel: "Choose a preset",
+                manageLabel: "Manage presets",
+                ariaLabel: "Email enrichment presets",
+                view: emailPresetSection,
+                editorFrom: emailEditorReturn,
+                onPick: (next) => {
+                  setEmailEditorError(null);
+                  setEmailPresetView(next);
+                  if (next === "choose") setEmailPresetNotice(null);
+                },
+                children:
+                  emailPresetSection === "manage"
                     ? renderEmailPresetManager()
                     : renderEmailPresetEditor(),
-            })
+              })
+            )
           ) : (
             renderNote(
               "Results update the Email Validity score in the grid. No other column is touched."

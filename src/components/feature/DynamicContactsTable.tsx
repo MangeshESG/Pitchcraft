@@ -367,8 +367,25 @@ const COLLAPSED_COLUMNS_KEY = "pk.collapsedColumns.v1";
 const COLLAPSED_COLUMN_WIDTH = "56px";
 
 /**
+ * How much of the column rides with the cursor. Enough rows to recognise the
+ * column by its values, few enough that the card never covers the grid it is
+ * being dropped into.
+ */
+const COLUMN_PREVIEW_ROWS = 6;
+
+/** The carried column, as the card under the cursor draws it. */
+type ColumnDragPreview = {
+  label: string;
+  /** The column's own width on screen, so the card is the size of the hole it left. */
+  width: number;
+  values: string[];
+  /** Rows below the ones shown, counted for the card's footer. */
+  hidden: number;
+};
+
+/**
  * Hides the browser's own drag picture — a washed-out snapshot of the grip —
- * so the only thing travelling with the cursor is the column's name.
+ * so the only thing travelling with the cursor is the column's own card.
  */
 let blankDragImage: HTMLImageElement | null = null;
 const getBlankDragImage = (): HTMLImageElement | null => {
@@ -525,30 +542,91 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   const [headerDragKey, setHeaderDragKey]         = useState<string | null>(null);
   const [headerDragOverKey, setHeaderDragOverKey] = useState<string | null>(null);
   /**
-   * The name that rides with the cursor while a column is being carried.
+   * The column that rides with the cursor while it is being carried.
    *
    * It is moved by writing to the node rather than through state: a drag
    * reports the cursor many times a second, and re-rendering a grid of a
-   * thousand rows at that rate to shift one label would stutter the drag it is
+   * thousand rows at that rate to shift one card would stutter the drag it is
    * meant to describe.
    */
   const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * A snapshot of the column being carried — its width and the first few
+   * values under the heading — so what travels with the cursor is the column
+   * itself rather than a bare name. Read off the rendered grid at the moment
+   * the drag starts, which keeps every custom formatter, link and badge
+   * exactly as the person sees it in the row.
+   */
+  const [headerDragPreview, setHeaderDragPreview] = useState<ColumnDragPreview | null>(null);
+
+  /** The cursor's last horizontal position, for the card's lean. */
+  const lastGhostXRef = useRef(0);
 
   useEffect(() => {
     if (!headerDragKey) return;
     const follow = (e: DragEvent) => {
       const ghost = dragGhostRef.current;
       // A drag ends with a last event at 0,0 in some browsers. Ignore it, so
-      // the label does not jump to the corner on the way out.
+      // the column does not jump to the corner on the way out.
       if (!ghost || (!e.clientX && !e.clientY)) return;
-      const x = Math.min(e.clientX + 14, window.innerWidth - ghost.offsetWidth - 8);
-      const y = Math.min(e.clientY + 18, window.innerHeight - ghost.offsetHeight - 8);
-      ghost.style.transform = `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px)`;
+      const x = Math.min(e.clientX + 16, window.innerWidth - ghost.offsetWidth - 8);
+      const y = Math.min(e.clientY - 18, window.innerHeight - ghost.offsetHeight - 8);
+      // Tilted a touch, the way a card lifts off a table, and leaning into
+      // the direction of travel so the carry reads as movement.
+      const lean = Math.max(-5, Math.min(5, (e.clientX - lastGhostXRef.current) * 0.6));
+      lastGhostXRef.current = e.clientX;
+      ghost.style.transform =
+        `translate(${Math.max(8, x)}px, ${Math.max(8, y)}px) rotate(${(-2.5 + lean).toFixed(2)}deg)`;
       ghost.style.opacity = "1";
     };
     document.addEventListener("dragover", follow);
     return () => document.removeEventListener("dragover", follow);
   }, [headerDragKey]);
+
+
+  /** Reads the carried column straight off the grid as the drag begins. */
+  const captureColumnPreview = (grip: HTMLElement, label: string) => {
+    const cell = grip.closest("th") as HTMLTableCellElement | null;
+    const table = cell?.closest("table") as HTMLTableElement | null;
+    if (!cell) return;
+    const index = cell.cellIndex;
+    const values: string[] = [];
+    let hidden = 0;
+    const bodyRows = Array.from(table?.tBodies?.[0]?.rows || []);
+    bodyRows.forEach((row, i) => {
+      if (i < COLUMN_PREVIEW_ROWS) values.push((row.cells[index]?.textContent || "").trim());
+      else hidden += 1;
+    });
+    setHeaderDragPreview({
+      label,
+      width: Math.round(Math.max(132, Math.min(260, cell.getBoundingClientRect().width))),
+      values,
+      hidden,
+    });
+  };
+
+  /** Puts the grid back the way it was once a carried column is let go. */
+  const endHeaderDrag = () => {
+    setHeaderDragKey(null);
+    setHeaderDragOverKey(null);
+    setHeaderDragPreview(null);
+  };
+
+  /**
+   * The column that has just been dropped. It is tinted for a moment so the
+   * eye can follow where it landed — a grid of fifty columns otherwise gives
+   * no sign that anything moved.
+   */
+  const [landedKey, setLandedKey] = useState<string | null>(null);
+  const landedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const setLandedColumn = (key: string) => {
+    if (landedTimerRef.current) clearTimeout(landedTimerRef.current);
+    setLandedKey(key);
+    landedTimerRef.current = setTimeout(() => setLandedKey(null), 900);
+  };
+  useEffect(() => () => {
+    if (landedTimerRef.current) clearTimeout(landedTimerRef.current);
+  }, []);
 
   /** Which headings are minimised to their glyph. */
   const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(readCollapsedColumns);
@@ -1568,6 +1646,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                           && headerDragIndex < columnIndex
                           ? "is-drop-after"
                           : "",
+                        landedKey === column.key ? "is-landed" : "",
                       ].filter(Boolean).join(" ")}
                       onDragOver={movable ? (e) => {
                         if (!headerDragKey || headerDragKey === column.key) return;
@@ -1586,8 +1665,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       onDrop={movable ? (e) => {
                         e.preventDefault();
                         const from = headerDragKey || e.dataTransfer.getData("text/plain");
-                        setHeaderDragKey(null);
-                        setHeaderDragOverKey(null);
+                        endHeaderDrag();
+                        setLandedColumn(from);
                         moveColumn(from, column.key);
                       } : undefined}
                     >
@@ -1608,6 +1687,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                               draggable
                               onDragStart={(e) => {
                                 setHeaderDragKey(column.key);
+                                lastGhostXRef.current = e.clientX;
+                                captureColumnPreview(e.currentTarget, fullLabel);
                                 e.dataTransfer.effectAllowed = "move";
                                 // Firefox only starts a drag when data is set,
                                 // and only accepts a drag picture afterwards.
@@ -1617,7 +1698,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                                   try { e.dataTransfer.setDragImage(blank, 0, 0); } catch { /* keep the default picture */ }
                                 }
                               }}
-                              onDragEnd={() => { setHeaderDragKey(null); setHeaderDragOverKey(null); }}
+                              onDragEnd={endHeaderDrag}
                               onClick={(e) => e.stopPropagation()}
                               onKeyDown={(e) => {
                                 const moves: Record<string, "left" | "right" | "start" | "end"> = {
@@ -1788,7 +1869,19 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                     <tr key={id || index} className={isSelected ? "is-selected" : ""}>
                       {leadingColumn && !showCheckboxes && renderLeadingBodyCell(item)}
                       {showProfileCol && !showCheckboxes && renderProfileBodyCell(item)}
-                      {visibleColumns.map((column) => {
+                      {visibleColumns.map((column, columnIndex) => {
+                        // The drop mark runs the height of the grid, not just
+                        // the heading, so the landing place is readable while
+                        // the eye is down among the rows.
+                        const dropEdge = headerDragOverKey === column.key
+                          && headerDragKey !== column.key
+                          ? [
+                              "dt-td--drop-target",
+                              headerDragIndex > -1 && headerDragIndex < columnIndex
+                                ? "dt-td--drop-after"
+                                : "",
+                            ].filter(Boolean).join(" ")
+                          : "";
                         // A minimised column keeps its cells so the row stays
                         // one piece, but shows none of their values: the point
                         // of folding it was to stop reading them.
@@ -1796,9 +1889,12 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                           return (
                             <td
                               key={column.key}
-                              className={`dt-td--collapsed${
-                                headerDragKey === column.key ? " dt-td--carried" : ""
-                              }`}
+                              className={[
+                                "dt-td--collapsed",
+                                headerDragKey === column.key ? "dt-td--carried" : "",
+                                landedKey === column.key ? "dt-td--landed" : "",
+                                dropEdge,
+                              ].filter(Boolean).join(" ")}
                               title={`${columnNameMap?.[column.key] || column.label} is minimised`}
                             >
                               <span aria-hidden="true">·</span>
@@ -1827,6 +1923,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                               column.key === "checkbox" ? "dt-td-check" : "",
                               mark ? "dt-td--enriched" : "",
                               carried ? "dt-td--carried" : "",
+                              landedKey === column.key ? "dt-td--landed" : "",
+                              dropEdge,
                             ].filter(Boolean).join(" ")}
                           >
                             {mark
@@ -1877,10 +1975,36 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
       {/* Keep the fixed bar outside scrolling table containers. */}
       {typeof document !== "undefined" && createPortal(renderBulkBar(), document.body)}
 
-      {/* The carried column's name, outside the grid's own scrolling boxes. */}
+      {/* The carried column itself, outside the grid's own scrolling boxes. */}
       {typeof document !== "undefined" && headerDragKey && createPortal(
         <div className="dt-drag-ghost" ref={dragGhostRef} aria-hidden="true">
-          {headerDragLabel}
+          <div
+            className="dt-drag-ghost__card"
+            style={{ width: headerDragPreview?.width || 180 }}
+          >
+            <div className="dt-drag-ghost__head">
+              <svg viewBox="0 0 12 8" className="dt-drag-ghost__grip" aria-hidden="true">
+                {[2, 6, 10].map((cx) =>
+                  [2, 6].map((cy) => (
+                    <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="1" fill="currentColor" />
+                  ))
+                )}
+              </svg>
+              <span className="dt-drag-ghost__title">{headerDragLabel}</span>
+            </div>
+            <div className="dt-drag-ghost__rows">
+              {(headerDragPreview?.values || []).map((value, i) => (
+                <div className="dt-drag-ghost__cell" key={i} style={{ animationDelay: `${i * 22}ms` }}>
+                  {value || "—"}
+                </div>
+              ))}
+            </div>
+            {!!headerDragPreview?.hidden && (
+              <div className="dt-drag-ghost__more">
+                +{headerDragPreview.hidden} more {headerDragPreview.hidden === 1 ? "row" : "rows"}
+              </div>
+            )}
+          </div>
         </div>,
         document.body
       )}
