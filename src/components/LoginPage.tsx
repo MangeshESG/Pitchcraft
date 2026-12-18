@@ -616,7 +616,7 @@ const ForgotPasswordForm: React.FC<ViewProps> = ({ setView }) => {
 
     try {
       const response = await fetch(
-        `${API_BASE_URL}/api/login/restpass_send-otp?email=${email}`,
+        `${API_BASE_URL}/api/login/restpass_send-otp?email=${encodeURIComponent(email)}`,
         { method: "POST" }
       );
 

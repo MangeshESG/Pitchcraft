@@ -37,8 +37,8 @@ const ForgotPasswordPage: React.FC = () => {
         setStep("verifyOtp"); // ✅ move to next step
         startTimer();
       } else {
-        const errorText = await response.text();
-        setError("Failed to send OTP: " + errorText);
+        const error = await response.json().catch(() => null);
+        setError(error?.message || "Could not send the OTP. Please try again.");
       }
     } catch (err: any) {
       setError("Error sending OTP: " + err.message);
