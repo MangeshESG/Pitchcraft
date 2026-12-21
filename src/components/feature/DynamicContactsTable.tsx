@@ -343,7 +343,7 @@ const GridRefreshButton: React.FC<{
       width="16"
       height="16"
       viewBox="0 0 16 16"
-      fill="#3f9f42"
+      fill="#374151"
       className={loading ? "animate-spin" : ""}
     >
       <path d="M8 1.5A6.5 6.5 0 001.5 8a.75.75 0 01-1.5 0A8 8 0 0113.5 2.19V1.25a.75.75 0 011.5 0v3a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h1.44A6.479 6.479 0 008 1.5zm7.25 5.75a.75.75 0 01.75.75A8 8 0 012.5 13.81v.94a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75h3a.75.75 0 010 1.5H3.31A6.5 6.5 0 0014.5 8a.75.75 0 01.75-.75z" />
@@ -1336,14 +1336,28 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
               <p className="dt-detail-desc">{detailDescription}</p>
             )}
           </div>
+          {/* Refresh and the view builder belong to the list on screen, so they
+              sit beside its name; the two actions that change the list stay
+              pinned to the far right. */}
+          {(onRefresh || headerActions) && (
+            <div className="dt-detail-actions dt-detail-actions--inline">
+              {onRefresh && (
+                <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
+              )}
+              {headerActions}
+            </div>
+          )}
           <div className="dt-detail-actions dt-detail-actions--desktop">
-            {onDownload && <button type="button" className="dt-btn-default" onClick={onDownload}>Download</button>}
-            {onRefresh && (
-              <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
+            {onDownload && (
+              <button type="button" className="dt-btn-default" onClick={onDownload}>
+                <svg viewBox="0 0 24 24" width="14" height="14">
+                  <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/>
+                </svg>
+                Download
+              </button>
             )}
-            {headerActions}
             {onAddItem && (
-              <button className="dt-btn-default" onClick={onAddItem}>
+              <button className="dt-btn-tertiary" onClick={onAddItem}>
                 <svg viewBox="0 0 24 24" width="14" height="14">
                   <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" d="M12 5v14M5 12h14"/>
                 </svg>
@@ -1358,13 +1372,20 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
         <div className="dt-custom-header-content">{customHeader}</div>
         {viewMode === "detail" && (onRefresh || onAddItem || onDownload || headerActions) && (
           <div className="dt-detail-actions dt-detail-actions--mobile">
-            {onDownload && <button type="button" className="dt-btn-default" onClick={onDownload}>Download</button>}
             {onRefresh && (
               <GridRefreshButton onClick={onRefresh} loading={isRefreshing} />
             )}
             {headerActions}
+            {onDownload && (
+              <button type="button" className="dt-btn-default" onClick={onDownload}>
+                <svg viewBox="0 0 24 24" width="14" height="14">
+                  <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" d="M12 3v12m0 0l-4-4m4 4l4-4M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/>
+                </svg>
+                Download
+              </button>
+            )}
             {onAddItem && (
-              <button className="dt-btn-default" onClick={onAddItem}>
+              <button className="dt-btn-tertiary" onClick={onAddItem}>
                 <svg viewBox="0 0 24 24" width="14" height="14">
                   <path fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" d="M12 5v14M5 12h14"/>
                 </svg>

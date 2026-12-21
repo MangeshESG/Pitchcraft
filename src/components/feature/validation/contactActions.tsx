@@ -12,8 +12,8 @@ import { RunMode } from "./checkGroups";
  * action, should change one file and appear on all three — the way the
  * toolbar's two buttons already work off `checkGroups`.
  *
- * `open` is given the panel to open and, for a quick task, the check to open
- * it on. Insights has no panel yet, so it is passed nothing and the bar greys
+ * `open` is given the panel to open, and may be given the check to open it
+ * on. Insights has no panel yet, so it is passed nothing and the bar greys
  * it: an entry that says what is coming is worth more than a gap where it will
  * be, and worth more than a button that opens an empty panel.
  */
@@ -32,13 +32,6 @@ export const buildContactActions = (
       </svg>
     ),
     onClick: () => open("emails"),
-    tasks: [
-      {
-        label: "Missing and replacement emails",
-        onClick: () => open("emails", "email_verification"),
-        title: "Searches for an address for every selected contact, and checks the ones already there.",
-      },
-    ],
   },
   {
     key: "enrich",
@@ -50,13 +43,6 @@ export const buildContactActions = (
       </svg>
     ),
     onClick: () => open("enrich"),
-    tasks: [
-      {
-        label: "Fill chosen columns",
-        onClick: () => open("enrich", "data_enhancement"),
-        title: "Customisable Data Enhancement: fills the columns you point it at.",
-      },
-    ],
   },
   {
     key: "insights",
@@ -81,22 +67,5 @@ export const buildContactActions = (
       </svg>
     ),
     onClick: () => open("validate"),
-    tasks: [
-      {
-        label: "Target audience",
-        onClick: () => open("validate", "contact_fit"),
-        title: "Scores each contact against a targeting brief.",
-      },
-      {
-        label: "Data integrity",
-        onClick: () => open("validate", "data_integrity"),
-        title: "Looks for missing, malformed or conflicting data.",
-      },
-      {
-        label: "Employment match",
-        onClick: () => open("validate", "live_contact"),
-        title: "Checks the contact is still in that job at that company.",
-      },
-    ],
   },
 ];

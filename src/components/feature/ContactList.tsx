@@ -68,6 +68,15 @@ import useColumnPreferences from "../../hooks/useColumnPreferences";
 import type { ColumnSnapshot } from "../../api/columnPreferences";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
 import ContactActionBar from "./ContactActionBar";
+import ChecksUpdatesBar from "./validation/ChecksUpdatesBar";
+import {
+  CHECK_TABS,
+  emptyChecksFilter,
+  rowsHaveCheckResults,
+  withChecksFilter,
+  type ChecksFilterState,
+  type ChecksTabKey,
+} from "./validation/checksFilters";
 import { buildContactActions } from "./validation/contactActions";
 import type { RunMode } from "./validation/checkGroups";
 import ValidateContactsButton from "./validation/ValidateContactsButton";
@@ -1423,6 +1432,44 @@ const formatTimeIST = formatUserTime;
    * matches the whole list with the same engine a saved view uses.
    */
   const [detailFiltersJson, setDetailFiltersJson] = useState<string | null>(null);
+  /**
+   * The checks and updates strip: whether it is open, what it is filtered to,
+   * and how many contacts fall in each of the chosen check's categories.
+   *
+   * It narrows the same server-side filter the panel builds, rather than
+   * matching rows in the browser, for the reason recorded above: the rows on
+   * screen are one page of the list, so a category matched here would hide
+   * every contact it matches further down.
+   */
+  const [checksOpen, setChecksOpen] = useState(false);
+  const [checksFilter, setChecksFilter] = useState<ChecksFilterState>(() =>
+    emptyChecksFilter()
+  );
+  const [checksCounts, setChecksCounts] = useState<
+    Partial<Record<ChecksTabKey, number | null>>
+  >({});
+  /**
+   * How many contacts in the list this check still has a correction for, and
+   * how many have had theirs decided.
+   *
+   * Counted by the server like the categories, and like them each number
+   * answers for its own control alone: Suggestions counts the list, not the
+   * category showing beside it. Crossing the two would mean recounting
+   * everything on every tab click, for numbers that would then change under
+   * the user as they browsed.
+   */
+  const [checksDecisionCounts, setChecksDecisionCounts] = useState<{
+    pending: number | null;
+    decided: number | null;
+  }>({ pending: null, decided: null });
+  /**
+   * Bumped when something has happened that changes what the counts say — a
+   * run finishing, a manual refresh. Paging, switching category and the two
+   * decision filters reload the grid too, but cannot change how many contacts
+   * each control answers for, so they deliberately leave the counts alone
+   * rather than spending seven requests to arrive at the same numbers.
+   */
+  const [checksCountsToken, setChecksCountsToken] = useState(0);
   const [detailContacts, setDetailContacts] = useState<Contact[]>([]);
 
   /**
@@ -1582,7 +1629,11 @@ const formatTimeIST = formatUserTime;
     ]
   );
 
-  const filteredDetailContacts = useMemo(() => detailContacts, [detailContacts]);
+  /** Whether any contact on screen has been checked at all. */
+  const detailHasCheckResults = useMemo(
+    () => rowsHaveCheckResults(detailContacts),
+    [detailContacts]
+  );
   const [detailTotalContacts, setDetailTotalContacts] = useState(0);
   const [detailCurrentPage, setDetailCurrentPage] = useState(1);
   const [detailSort, setDetailSort] = useState<{ key: string | null; direction: "asc" | "desc" }>({ key: null, direction: "asc" });
@@ -1606,10 +1657,24 @@ const formatTimeIST = formatUserTime;
   >(null);
 
   // Add after your other fetch functions
+  /**
+   * The filter the grid actually sends: the panel's rules, plus the category
+   * chosen in the checks and updates strip.
+   *
+   * Merged here rather than in the strip so that every path that reloads the
+   * grid — paging, sorting, searching, a finished run, a deleted contact —
+   * sends the same thing, and the strip can never fall out of step with the
+   * rows on screen.
+   */
+  const effectiveDetailFiltersJson = useMemo(
+    () => withChecksFilter(detailFiltersJson, checksOpen ? checksFilter : null),
+    [detailFiltersJson, checksOpen, checksFilter]
+  );
+
   const fetchDetailContacts = async (
     type: "list" | "segment",
     item: any,
-    filtersJsonOverride: string | null = detailFiltersJson
+    filtersJsonOverride: string | null = effectiveDetailFiltersJson
   ) => {
     if (!item?.id || !effectiveUserId) return;
 
@@ -1695,14 +1760,108 @@ const formatTimeIST = formatUserTime;
     });
   };
   // A filter is built against the list it is open on, so opening another list
-  // or segment - or going back out of the detail screen - starts over.
+  // or segment - or going back out of the detail screen - starts over. The
+  // checks strip is the same kind of filter and goes with it.
   useEffect(() => {
     setDetailFiltersJson(null);
+    setChecksOpen(false);
+    setChecksFilter((previous) => emptyChecksFilter(previous.checkType));
   }, [
     viewMode,
     segmentViewMode,
     selectedDataFileForView?.id,
     selectedSegmentForView?.id,
+  ]);
+
+  /**
+   * How many contacts fall in each of the chosen check's categories, and how
+   * many have a correction waiting or decided.
+   *
+   * Counted by the server, one narrow request each, because every one of them
+   * describes the whole list: counting the thirty rows on screen would report
+   * a page rather than a list, and the strip would disagree with itself the
+   * moment anyone turned a page.
+   *
+   * Each number is counted with its own control's filter and nothing else, so
+   * that none of them moves when another control is set — see the note on
+   * checksDecisionCounts.
+   */
+  useEffect(() => {
+    if (!checksOpen || viewMode !== "detail" || !selectedDataFileForView) return;
+    if (!effectiveUserId) return;
+
+    const item = selectedDataFileForView;
+    const tabs = CHECK_TABS[checksFilter.checkType] ?? [];
+    let cancelled = false;
+
+    setChecksCounts(
+      Object.fromEntries(tabs.map((tab) => [tab.key, null])) as Partial<
+        Record<ChecksTabKey, number | null>
+      >
+    );
+    setChecksDecisionCounts({ pending: null, decided: null });
+
+    const countWith = async (
+      state: ChecksFilterState
+    ): Promise<number | null> => {
+      const filtersJson = withChecksFilter(detailFiltersJson, state);
+      // One row is asked for rather than none: the endpoints page from 1, and
+      // the count travels with the page either way.
+      const base = item.id === -1
+        ? `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageNumber=1&pageSize=1`
+        : `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${item.id}&pageNumber=1&pageSize=1`;
+      const url = `${base}&search=${encodeURIComponent(detailSearchQuery.trim())}`;
+
+      try {
+        const response = filtersJson
+          ? await fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ filtersJson }),
+            })
+          : await fetch(url);
+        if (!response.ok) return null;
+        const data = await response.json();
+        return typeof data?.contactCount === "number" ? data.contactCount : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const plain = {
+      checkType: checksFilter.checkType,
+      tab: "all" as ChecksTabKey,
+      suggestionsOnly: false,
+      decidedOnly: false,
+    };
+
+    (async () => {
+      const [categories, pending, decided] = await Promise.all([
+        Promise.all(tabs.map((tab) => countWith({ ...plain, tab: tab.key }))),
+        countWith({ ...plain, suggestionsOnly: true }),
+        countWith({ ...plain, decidedOnly: true }),
+      ]);
+      if (cancelled) return;
+      setChecksCounts(
+        Object.fromEntries(
+          tabs.map((tab, index) => [tab.key, categories[index]])
+        ) as Partial<Record<ChecksTabKey, number | null>>
+      );
+      setChecksDecisionCounts({ pending, decided });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    checksOpen,
+    checksFilter.checkType,
+    viewMode,
+    selectedDataFileForView?.id,
+    effectiveUserId,
+    detailFiltersJson,
+    detailSearchQuery,
+    checksCountsToken,
   ]);
 
   // Effect to fetch contacts when viewing detail
@@ -1714,7 +1873,7 @@ const formatTimeIST = formatUserTime;
 
       return () => window.clearTimeout(timeoutId);
     }
-  }, [viewMode, selectedDataFileForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, detailFiltersJson]);
+  }, [viewMode, selectedDataFileForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, effectiveDetailFiltersJson]);
 
   useEffect(() => {
     if (segmentViewMode === "detail" && selectedSegmentForView) {
@@ -1724,7 +1883,7 @@ const formatTimeIST = formatUserTime;
 
       return () => window.clearTimeout(timeoutId);
     }
-  }, [segmentViewMode, selectedSegmentForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, detailFiltersJson]);
+  }, [segmentViewMode, selectedSegmentForView?.id, detailCurrentPage, detailPageSize, detailSearchQuery, detailSort, effectiveDetailFiltersJson]);
 
   const [renamingListDescription, setRenamingListDescription] = useState("");
 
@@ -2490,6 +2649,25 @@ const formatTimeIST = formatUserTime;
    * way, so the two panels share one handler rather than keeping two copies
    * that have to be changed together.
    */
+  /**
+   * Brings a check's score column into view.
+   *
+   * The strip shows one check at a time, and a category with no column beside
+   * it is a filter whose effect cannot be seen: picking a check therefore
+   * unhides and scrolls to that check's column, the same way a finished run
+   * does. The other checks' columns are left where the person put them —
+   * hiding them would rewrite a saved layout to answer a passing question.
+   */
+  const revealCheckColumn = (checkType: ValidationCheckType) => {
+    if (viewMode !== "detail" || !selectedDataFileForView) return;
+    setValidationColumnToReveal({
+      key: getValidationScoreColumn(checkType),
+      requestId: Date.now(),
+      scopeType: "list",
+      scopeId: selectedDataFileForView.id,
+    });
+  };
+
   const handleValidationRunCompleted = (job: ValidationJob) => {
     if (job.status !== "failed" && job.processedCount > 0) {
       const key = getValidationScoreColumn(job.checkType);
@@ -2503,6 +2681,8 @@ const formatTimeIST = formatUserTime;
     // Pull the new scores into whichever grid is on screen. The selection is
     // deliberately kept: a user who has just validated fifty contacts often
     // wants to run a second check over the same fifty.
+    setChecksCountsToken((token) => token + 1);
+
     if (viewMode === "detail" && selectedDataFileForView) {
       fetchDetailContacts("list", selectedDataFileForView);
     } else if (segmentViewMode === "detail" && selectedSegmentForView) {
@@ -2946,7 +3126,49 @@ const filterFields: any = useMemo(() => {
                   <div style={{ padding: "20px 32px 24px" }}>
                 <DynamicContactsTable
                   key={`list-${effectiveUserId}-${selectedDataFileForView?.id}`}
-                  actionBar={<ContactActionBar actions={buildContactActions(openRun)} />}
+                  actionBar={
+                    <>
+                      <ContactActionBar
+                        actions={buildContactActions(openRun)}
+                        checks={
+                          detailHasCheckResults || checksOpen
+                            ? {
+                                open: checksOpen,
+                                onToggle: () => {
+                                  const opening = !checksOpen;
+                                  setChecksOpen(opening);
+                                  setDetailCurrentPage(1);
+                                  setDetailSelectedContacts(new Set());
+                                  if (opening) {
+                                    setChecksCountsToken((token) => token + 1);
+                                    revealCheckColumn(checksFilter.checkType);
+                                  }
+                                },
+                              }
+                            : undefined
+                        }
+                      />
+                      {checksOpen && (
+                        <ChecksUpdatesBar
+                          state={checksFilter}
+                          counts={checksCounts}
+                          pendingCount={checksDecisionCounts.pending}
+                          decidedCount={checksDecisionCounts.decided}
+                          onChange={(next) => {
+                            if (next.checkType !== checksFilter.checkType)
+                              revealCheckColumn(next.checkType);
+                            setChecksFilter(next);
+                            setDetailCurrentPage(1);
+                            setDetailSelectedContacts(new Set());
+                          }}
+                          onHide={() => {
+                            setChecksOpen(false);
+                            setDetailCurrentPage(1);
+                          }}
+                        />
+                      )}
+                    </>
+                  }
                   revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
                   showDetailToggle
@@ -2963,7 +3185,7 @@ const filterFields: any = useMemo(() => {
                   bulkActions={detailBulkActions}
                   onClearSelection={() => setDetailSelectedContacts(new Set())}
                   customAttributeDefinitions={customFields}
-                  data={filteredDetailContacts}
+                  data={detailContacts}
                   isLoading={isLoadingDetail}
                   search={detailSearchQuery}
                   setSearch={(value) => {
@@ -3209,6 +3431,7 @@ const filterFields: any = useMemo(() => {
                   }
                   onRefresh={() => {
                     if (selectedDataFileForView) {
+                      setChecksCountsToken((token) => token + 1);
                       return fetchDetailContacts("list", selectedDataFileForView);
                     }
                   }}

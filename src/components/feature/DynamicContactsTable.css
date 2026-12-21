@@ -33,7 +33,7 @@
   margin-bottom: 12px;
 }
 .dt-detail-header__info {
-  flex: 1; min-width: 0;
+  flex: 0 1 auto; min-width: 0;
   display: flex; flex-direction: column; gap: 4px;
 }
 .dt-detail-header__top {
@@ -57,7 +57,10 @@
   font-size: 12.5px; color: var(--dt-ink-faint);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.dt-detail-actions { flex-shrink: 0; display: flex; gap: 8px; }
+.dt-detail-actions { flex-shrink: 0; display: flex; gap: 8px; align-items: center; }
+/* Refresh and the view builder follow the list's name; everything after them
+   is pushed to the far edge of the header. */
+.dt-detail-actions--desktop { margin-left: auto; }
 /* A button the surface puts in the header stands the same height as the
    grid's own two beside it. */
 .dt-detail-actions .fb-trigger { height: 36px; }
@@ -960,7 +963,8 @@
     width: 100%;
     justify-content: flex-end;
   }
-  .dt-detail-actions--desktop { display: none; }
+  .dt-detail-actions--desktop,
+  .dt-detail-actions--inline { display: none; }
   .dt-custom-header-row {
     display: flex;
     align-items: flex-start;

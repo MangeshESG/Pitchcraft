@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React from "react";
 
 /**
  * One of the four things that can be done to a list of contacts, as the bar
@@ -14,8 +14,6 @@ export interface ContactAction {
   badge?: string;
   /** Why it is greyed, on hover. */
   title?: string;
-  /** The shortcuts under this entry while Quick tasks is open. */
-  tasks?: { label: string; onClick: () => void; title?: string }[];
 }
 
 const CHEVRON = (
@@ -25,7 +23,11 @@ const CHEVRON = (
 );
 
 /**
- * The four actions over a list of contacts, as one row above the grid.
+ * What a person can ask of the contacts on screen, as one row above the grid.
+ *
+ * On the left, the four tools that go out and do something to the list. On
+ * the right, the control that changes what the list shows about work already
+ * done: the checks and updates strip.
  *
  * They are on the page rather than in the grid's own toolbar because they are
  * what the page is for: a list is opened to find emails for it, enrich it or
@@ -35,27 +37,29 @@ const CHEVRON = (
  * things — which is the distinction that was being lost while the email search
  * sat inside Enrich.
  *
- * Quick tasks fold away because they are the second question. The bar is read
- * on the way to one of four panels; the shortcuts underneath are for somebody
- * who already knows which check they want and would rather not open the panel
- * to pick it.
+ * Each tool opens its own panel, and the checks and presets it offers are
+ * chosen there. They are not repeated on the bar: a shortcut list under the
+ * four entries answered a question nobody had reached yet, and took the room
+ * on the row from the one control that belongs to the grid underneath.
  */
 const ContactActionBar: React.FC<{
   actions: ContactAction[];
   /** Hidden while rows are selected, where the selection bar has the floor. */
   hidden?: boolean;
-}> = ({ actions, hidden = false }) => {
-  const [tasksOpen, setTasksOpen] = useState(false);
-
+  /**
+   * The checks and updates strip, where this grid has results to show.
+   * Omitted where nothing has been checked yet: the control would only ever
+   * open an empty strip.
+   */
+  checks?: { open: boolean; onToggle: () => void };
+}> = ({ actions, hidden = false, checks }) => {
   if (hidden) return null;
-
-  const anyTasks = actions.some((action) => action.tasks?.length);
 
   return (
     <div
       style={{
         display: "flex",
-        alignItems: "flex-start",
+        alignItems: "center",
         gap: 0,
         background: "#fff",
         border: "1px solid #eef0f3",
@@ -129,83 +133,51 @@ const ContactActionBar: React.FC<{
                 <span style={{ color: enabled ? "#9ca3af" : "#cdd2da" }}>{CHEVRON}</span>
               )}
             </button>
-
-            {tasksOpen && (
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "6px 16px",
-                  marginTop: 10,
-                  paddingLeft: 39,
-                }}
-              >
-                {action.tasks?.length ? (
-                  action.tasks.map((task) => (
-                    <button
-                      key={task.label}
-                      type="button"
-                      onClick={task.onClick}
-                      title={task.title}
-                      style={{
-                        padding: 0,
-                        border: 0,
-                        background: "none",
-                        color: "#2d7a30",
-                        fontSize: 13,
-                        fontWeight: 500,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {task.label}
-                    </button>
-                  ))
-                ) : (
-                  <span style={{ fontSize: 13, color: "#c3c9d2" }}>—</span>
-                )}
-              </div>
-            )}
           </div>
         );
       })}
 
-      {anyTasks && (
+      {checks && (
         <button
           type="button"
-          onClick={() => setTasksOpen((open) => !open)}
-          aria-expanded={tasksOpen}
+          onClick={checks.onToggle}
+          aria-pressed={checks.open}
+          title={checks.open ? "Hide checks & updates" : "Show checks & updates"}
           style={{
             display: "inline-flex",
             alignItems: "center",
-            gap: 6,
+            gap: 7,
             flexShrink: 0,
-            padding: 0,
-            border: 0,
-            background: "none",
+            height: 32,
+            padding: "0 12px",
+            border: `1px solid ${checks.open ? "#cfe7d1" : "transparent"}`,
+            borderRadius: 8,
+            // Pale green while it is on, so the row says without being read
+            // that the grid below is filtered to one check's results.
+            background: checks.open ? "#eef7ef" : "none",
             color: "#2d7a30",
             fontSize: 13,
             fontWeight: 600,
             cursor: "pointer",
           }}
         >
-          <svg
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{ transform: tasksOpen ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}
-          >
-            <path d="m7 7 5 5 5-5M7 13l5 5 5-5" />
-          </svg>
-          {tasksOpen ? "Hide tasks" : "Quick tasks"}
+          {checks.open ? (
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18" />
+              <path d="M10.6 5.3A9.6 9.6 0 0 1 12 5.2c5 0 9 4 9.6 6.8a10.6 10.6 0 0 1-3 4.2" />
+              <path d="M6.3 7.3A11 11 0 0 0 2.4 12c.6 2.8 4.6 6.8 9.6 6.8a9.8 9.8 0 0 0 3.6-.7" />
+              <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.4 12C3 9.2 7 5.2 12 5.2s9 4 9.6 6.8c-.6 2.8-4.6 6.8-9.6 6.8s-9-4-9.6-6.8Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          )}
+          {checks.open ? "Hide checks & updates" : "Show checks & updates"}
         </button>
       )}
+
     </div>
   );
 };
