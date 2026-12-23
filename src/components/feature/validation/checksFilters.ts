@@ -28,7 +28,17 @@ export const CHECK_PASS_SCORE = 85;
 /** Below this a check has failed; between the two it needs a person. */
 export const CHECK_REVIEW_SCORE = 50;
 
-export type ChecksTabKey = "all" | "pass" | "review" | "fail" | "none";
+export type ChecksTabKey =
+  | "all"
+  | "pass"
+  | "review"
+  | "fail"
+  | "none"
+  /** The enhancement check only: what the run did to the record. */
+  | "newdata"
+  | "changes"
+  /** The email check only: an address the check put forward. */
+  | "suggested";
 
 export interface ChecksFilterState {
   checkType: ValidationCheckType;
@@ -116,18 +126,66 @@ export const CHECK_TABS: Record<ValidationCheckType, ChecksTab[]> = {
     band("fail", "Outside brief", "The contact falls outside the brief. Their details may still be accurate."),
     NO_RESULT_TAB,
   ],
+  /**
+   * The email check sorts the same way the enhancement check does: an address
+   * it has put forward is the thing to act on, and the score only places the
+   * contacts it left alone. A low score with no address to offer is not a
+   * verdict of its own — there is simply nothing to decide yet — so those
+   * contacts sit in Needs review with the rest of the unresolved ones.
+   */
   email_verification: [
     ALL_TAB,
-    band("pass", "Address supported", "The evidence supports the address held for this person."),
-    band("review", "Needs review", "The address, or a suggested replacement, needs a decision."),
-    band("fail", "No usable address", "The search found nothing that supports an address for this contact."),
+    {
+      key: "pass",
+      label: "Address supported",
+      range: range(CHECK_PASS_SCORE, 100),
+      help: "The evidence supports the address held for this person, and the check offers no other.",
+    },
+    {
+      key: "suggested",
+      label: "Suggested emails",
+      help: "The check put an address forward for this contact, either to fill an empty field or in place of the one held.",
+    },
+    {
+      key: "review",
+      label: "Needs review",
+      range: range(0, CHECK_PASS_SCORE - 1),
+      help: "The address or suggested replacement needs further review.",
+    },
     NO_RESULT_TAB,
   ],
+  /**
+   * The enhancement check sorts by what the run did to the record, not by how
+   * well it scored: a run that filled three empty columns and one that
+   * rewrote three filled ones can share a score and mean opposite things to
+   * the person reading the list. The categories stay exclusive — a contact
+   * the check changed anything on is counted by that change, and the two
+   * score categories cover the contacts it left alone.
+   */
   data_enhancement: [
     ALL_TAB,
-    band("pass", "Confirmed", "Every requested field was established or confirmed."),
-    band("review", "Partial", "Some details were found, but at least one requested field could not be confirmed."),
-    band("fail", "Little found", "Almost nothing could be established for the fields requested."),
+    {
+      key: "pass",
+      label: "Confirmed",
+      range: range(CHECK_PASS_SCORE, 100),
+      help: "Nothing to add: the check confirmed the fields it was asked for and proposes no value.",
+    },
+    {
+      key: "newdata",
+      label: "New data",
+      help: "The check found a value for at least one column this contact had left empty.",
+    },
+    {
+      key: "changes",
+      label: "Changes",
+      help: "The check proposes a different value for at least one column that already held one.",
+    },
+    {
+      key: "review",
+      label: "Partial",
+      range: range(0, CHECK_PASS_SCORE - 1),
+      help: "Nothing to add, and at least one requested field could not be confirmed.",
+    },
     NO_RESULT_TAB,
   ],
 };
@@ -138,15 +196,17 @@ export const CHECKS_BAR_GROUPS: {
   checks: { checkType: ValidationCheckType; label: string }[];
 }[] = [
   {
-    label: "Enrich data",
-    checks: [{ checkType: "data_enhancement", label: "Data Enhancement" }],
+    // A tool with one check is named for the tool, not the check: the menu
+    // row and the strip's title then read as the thing a person came to do.
+    label: "Enrich contacts",
+    checks: [{ checkType: "data_enhancement", label: "Enrich contacts" }],
   },
   {
-    label: "Find emails",
-    checks: [{ checkType: "email_verification", label: "Email validity" }],
+    label: "Find/correct emails",
+    checks: [{ checkType: "email_verification", label: "Find/correct emails" }],
   },
   {
-    label: "Validate",
+    label: "Validate contacts",
     checks: [
       { checkType: "data_integrity", label: "Data Integrity Check" },
       { checkType: "live_contact", label: "Employment Match" },
@@ -191,6 +251,23 @@ const condition = (
  * what lets Suggestions and Decided match the whole list instead of the page
  * the grid happens to be holding.
  */
+/**
+ * The enhancement check's two outcome counts, computed by the server beside
+ * the decision counts below: corrections that fill an empty column, and
+ * corrections that replace a value the record already held. They count what
+ * the run found, whatever has since been decided about it.
+ */
+export const ENHANCEMENT_OUTCOME_KEYS = {
+  newData: "dataEnhancementNewDataSuggestions",
+  changed: "dataEnhancementChangedSuggestions",
+};
+
+/**
+ * The email check's one outcome count: addresses it put forward, whatever has
+ * since been decided about them.
+ */
+export const EMAIL_SUGGESTED_KEY = "emailValiditySuggestedEmails";
+
 export const SUGGESTION_FILTER_KEYS: Record<
   ValidationCheckType,
   { pending: string; decided: string }
@@ -227,27 +304,9 @@ export const SUGGESTION_FILTER_KEYS: Record<
  */
 const stateConditions = (state: ChecksFilterState): FilterCondition[] => {
   const field = VALIDATION_SCORE_KEYS[state.checkType];
-  const parts: [string, string, string][] = [];
-
-  if (field) {
-    switch (state.tab) {
-      case "pass":
-        parts.push([field, "gte", String(CHECK_PASS_SCORE)]);
-        break;
-      case "review":
-        parts.push([field, "gte", String(CHECK_REVIEW_SCORE)]);
-        parts.push([field, "lt", String(CHECK_PASS_SCORE)]);
-        break;
-      case "fail":
-        parts.push([field, "lt", String(CHECK_REVIEW_SCORE)]);
-        break;
-      case "none":
-        parts.push([field, "isEmpty", ""]);
-        break;
-      default:
-        break;
-    }
-  }
+  const parts: [string, string, string][] = field
+    ? categoryParts(state.checkType, state.tab, field)
+    : [];
 
   const decisions = SUGGESTION_FILTER_KEYS[state.checkType];
   if (decisions) {
@@ -258,6 +317,67 @@ const stateConditions = (state: ChecksFilterState): FilterCondition[] => {
   return parts.map(([f, operator, value], index) =>
     condition(f, operator, value, index === 0)
   );
+};
+
+/**
+ * The chosen category as conditions, in the terms its own check sorts by.
+ *
+ * Three checks sort by score alone. The enhancement and email checks sort by
+ * what the run did to the record first — a column filled, a value rewritten,
+ * an address put forward — and fall back to the score only for the contacts
+ * it left untouched. Either way the categories stay exclusive, so the counts
+ * beside them add up to the list.
+ *
+ * "More than none" and "fewer than one" rather than equality because the
+ * counts are numbers the server fills for every contact once a condition
+ * names them, and the filter engine already has both operators.
+ */
+const categoryParts = (
+  checkType: ValidationCheckType,
+  tab: ChecksTabKey,
+  field: string
+): [string, string, string][] => {
+  const untouched: [string, string, string][] =
+    checkType === "data_enhancement"
+      ? [
+          [ENHANCEMENT_OUTCOME_KEYS.newData, "lt", "1"],
+          [ENHANCEMENT_OUTCOME_KEYS.changed, "lt", "1"],
+        ]
+      : checkType === "email_verification"
+        ? [[EMAIL_SUGGESTED_KEY, "lt", "1"]]
+        : [];
+
+  switch (tab) {
+    case "newdata":
+      return [
+        [ENHANCEMENT_OUTCOME_KEYS.newData, "gt", "0"],
+        [ENHANCEMENT_OUTCOME_KEYS.changed, "lt", "1"],
+      ];
+    case "changes":
+      // A run that both filled and rewrote columns is counted by the rewrite:
+      // that is the half a person has to look at.
+      return [[ENHANCEMENT_OUTCOME_KEYS.changed, "gt", "0"]];
+    case "suggested":
+      return [[EMAIL_SUGGESTED_KEY, "gt", "0"]];
+    case "pass":
+      return [...untouched, [field, "gte", String(CHECK_PASS_SCORE)]];
+    case "review":
+      // Where a check has an outcome category, everything below the pass mark
+      // is one unresolved group; where it has none, review is the middle band
+      // and the bottom one is a verdict of its own.
+      return untouched.length
+        ? [...untouched, [field, "lt", String(CHECK_PASS_SCORE)]]
+        : [
+            [field, "gte", String(CHECK_REVIEW_SCORE)],
+            [field, "lt", String(CHECK_PASS_SCORE)],
+          ];
+    case "fail":
+      return [[field, "lt", String(CHECK_REVIEW_SCORE)]];
+    case "none":
+      return [[field, "isEmpty", ""]];
+    default:
+      return [];
+  }
 };
 
 /**

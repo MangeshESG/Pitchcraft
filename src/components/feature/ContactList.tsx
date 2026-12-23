@@ -69,8 +69,12 @@ import type { ColumnSnapshot } from "../../api/columnPreferences";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
 import ContactActionBar from "./ContactActionBar";
 import ChecksUpdatesBar from "./validation/ChecksUpdatesBar";
+import AcceptSuggestionsModal, {
+  type AcceptScope,
+} from "./validation/AcceptSuggestionsModal";
 import {
   CHECK_TABS,
+  checkBarLabel,
   emptyChecksFilter,
   rowsHaveCheckResults,
   withChecksFilter,
@@ -94,6 +98,7 @@ import {
   MANUAL_SCORES_ROW_KEY,
   SUGGESTION_ROW_KEYS,
   VALIDATION_SCORE_KEYS,
+  acceptAllSuggestionsBulk,
   withManualScoreMark,
   type AppliedSuggestion,
   type ValidationCheckType,
@@ -1470,6 +1475,44 @@ const formatTimeIST = formatUserTime;
    * rather than spending seven requests to arrive at the same numbers.
    */
   const [checksCountsToken, setChecksCountsToken] = useState(0);
+  const checksCountsTimerRef = useRef<number | null>(null);
+  /** What the counts on screen were last counted for; see the effect below. */
+  const checksScopeRef = useRef<string | null>(null);
+  /**
+   * Asks for the counts again, shortly after something has changed what they
+   * would say — a correction accepted or dismissed, a score overruled, a
+   * contact deleted.
+   *
+   * Short delay rather than at once because these arrive in bursts: accepting
+   * three corrections in a popover is three calls a second apart, and each
+   * recount is seven requests. Waiting for the burst to stop turns twenty-one
+   * requests into seven, and still has the numbers moving while the user is
+   * looking at them.
+   *
+   * The arithmetic is deliberately left to the server. A correction can move
+   * a contact between categories, out of Suggestions and into Decided at the
+   * same time, and guessing which way from here would put numbers on screen
+   * that quietly drift from the list they claim to describe.
+   */
+  const bumpChecksCounts = useCallback(() => {
+    if (checksCountsTimerRef.current !== null)
+      window.clearTimeout(checksCountsTimerRef.current);
+    checksCountsTimerRef.current = window.setTimeout(() => {
+      checksCountsTimerRef.current = null;
+      setChecksCountsToken((token) => token + 1);
+    }, 500);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (checksCountsTimerRef.current !== null)
+        window.clearTimeout(checksCountsTimerRef.current);
+    },
+    []
+  );
+
+  /** Open while the user is reading what Suggestions > Accept would change. */
+  const [checksAcceptOpen, setChecksAcceptOpen] = useState(false);
   const [detailContacts, setDetailContacts] = useState<Contact[]>([]);
 
   /**
@@ -1558,8 +1601,13 @@ const formatTimeIST = formatUserTime;
 
       setContacts((prev) => prev.map(patchRow));
       setDetailContacts((prev) => prev.map(patchRow));
+
+      // The rows are right now; the strip above them is not. One correction
+      // decided moves that contact out of Suggestions and into Decided, and
+      // can move it between categories as well.
+      bumpChecksCounts();
     },
-    []
+    [bumpChecksCounts]
   );
 
   /**
@@ -1595,8 +1643,12 @@ const formatTimeIST = formatUserTime;
 
       setContacts((prev) => prev.map(patchRow));
       setDetailContacts((prev) => prev.map(patchRow));
+
+      // A score set by hand is a score: the contact leaves whichever category
+      // it was counted in and joins the top one.
+      bumpChecksCounts();
     },
-    []
+    [bumpChecksCounts]
   );
   /** Drops a deleted contact from the rows on screen, without a refetch. */
   const applyContactDeleted = useCallback((contactId: number) => {
@@ -1611,7 +1663,11 @@ const formatTimeIST = formatUserTime;
     // because a delete of the last row must not leave "-1 items".
     setTotalContacts((prev) => Math.max(0, prev - 1));
     setDetailTotalContacts((prev) => Math.max(0, prev - 1));
-  }, []);
+
+    // Every count in the strip describes the list, so a contact leaving it
+    // changes at least All and whichever category it sat in.
+    bumpChecksCounts();
+  }, [bumpChecksCounts]);
 
   const validationFormatters = useMemo(
     () =>
@@ -1794,12 +1850,34 @@ const formatTimeIST = formatUserTime;
     const tabs = CHECK_TABS[checksFilter.checkType] ?? [];
     let cancelled = false;
 
-    setChecksCounts(
-      Object.fromEntries(tabs.map((tab) => [tab.key, null])) as Partial<
-        Record<ChecksTabKey, number | null>
-      >
-    );
-    setChecksDecisionCounts({ pending: null, decided: null });
+    /**
+     * A recount after something changed keeps the old numbers on screen until
+     * the new ones land; one caused by a different question — another check,
+     * another list, a new search or filter — blanks them.
+     *
+     * The difference matters because the second kind makes the numbers wrong
+     * the instant it happens, while the first leaves them a second out of
+     * date at worst. Blanking on every accepted correction would have the
+     * whole strip flickering through "—" while someone works down a list,
+     * which reads as the counts being broken rather than being kept current.
+     */
+    const scope = JSON.stringify([
+      checksFilter.checkType,
+      item.id,
+      detailFiltersJson,
+      detailSearchQuery.trim(),
+    ]);
+    const sameQuestion = checksScopeRef.current === scope;
+    checksScopeRef.current = scope;
+
+    if (!sameQuestion) {
+      setChecksCounts(
+        Object.fromEntries(tabs.map((tab) => [tab.key, null])) as Partial<
+          Record<ChecksTabKey, number | null>
+        >
+      );
+      setChecksDecisionCounts({ pending: null, decided: null });
+    }
 
     const countWith = async (
       state: ChecksFilterState
@@ -1863,6 +1941,66 @@ const formatTimeIST = formatUserTime;
     detailSearchQuery,
     checksCountsToken,
   ]);
+
+  /**
+   * The contacts Suggestions > Accept would cover, with their corrections.
+   *
+   * Asked for from the server rather than taken from the grid, because the
+   * grid holds one page: a dialog that says "all filtered contacts" and then
+   * listed thirty of seven hundred would be lying in the one place it must
+   * not. The category and the search box are part of the scope, so picking
+   * Changes and opening Accept offers exactly the changes.
+   *
+   * The narrower scope is the contacts ticked in the grid, which is the other
+   * way people arrive here: read four rows, tick them, take those.
+   */
+  const loadChecksAcceptContacts = useCallback(
+    async (scope: AcceptScope): Promise<any[]> => {
+      const item = selectedDataFileForView;
+      if (!item || !effectiveUserId) return [];
+
+      if (scope === "selected") {
+        const ids = new Set(Array.from(detailSelectedContacts).map((id) => Number(id)));
+        return detailContacts.filter((row: any) => ids.has(Number(row?.id)));
+      }
+
+      const filtersJson = withChecksFilter(detailFiltersJson, {
+        ...checksFilter,
+        suggestionsOnly: true,
+        decidedOnly: false,
+      });
+
+      // pageSize 0 is the whole match, the same thing the grid's "All" asks
+      // for; the filter travels in the body because the live firewall rejects
+      // a query string carrying JSON.
+      const base =
+        item.id === -1
+          ? `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageNumber=1&pageSize=0`
+          : `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${item.id}&pageNumber=1&pageSize=0`;
+      const url = `${base}&search=${encodeURIComponent(detailSearchQuery.trim())}`;
+
+      const response = filtersJson
+        ? await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ filtersJson }),
+          })
+        : await fetch(url);
+      if (!response.ok) throw new Error("The contacts could not be loaded.");
+
+      const data = await response.json();
+      return Array.isArray(data?.contacts) ? data.contacts : [];
+    },
+    [
+      selectedDataFileForView,
+      effectiveUserId,
+      detailSelectedContacts,
+      detailContacts,
+      detailFiltersJson,
+      detailSearchQuery,
+      checksFilter,
+    ]
+  );
 
   // Effect to fetch contacts when viewing detail
   useEffect(() => {
@@ -3161,6 +3299,7 @@ const filterFields: any = useMemo(() => {
                             setDetailCurrentPage(1);
                             setDetailSelectedContacts(new Set());
                           }}
+                          onAcceptAll={() => setChecksAcceptOpen(true)}
                           onHide={() => {
                             setChecksOpen(false);
                             setDetailCurrentPage(1);
@@ -5074,6 +5213,61 @@ const filterFields: any = useMemo(() => {
           showContactMessage(message, type === "error" ? "error" : type === "info" ? "info" : "success")
         }
       />
+      {/* Suggestions > Accept, with the changes it would make in front of the
+          person making it. Mounted beside the grid rather than inside the
+          strip so it survives the grid rerendering under it while it writes. */}
+      <AcceptSuggestionsModal
+        open={checksAcceptOpen && viewMode === "detail" && !!selectedDataFileForView}
+        checkType={checksFilter.checkType}
+        checkLabel={checkBarLabel(checksFilter.checkType)}
+        categoryLabel={
+          (CHECK_TABS[checksFilter.checkType] ?? []).find(
+            (tab) => tab.key === checksFilter.tab
+          )?.label ?? "All"
+        }
+        clientId={effectiveUserId}
+        selectedCount={detailSelectedContacts.size}
+        loadContacts={loadChecksAcceptContacts}
+        onClose={() => setChecksAcceptOpen(false)}
+        onApplied={(summary) => {
+          setChecksAcceptOpen(false);
+
+          const parts: string[] = [];
+          if (summary.applied > 0)
+            parts.push(
+              `${summary.applied.toLocaleString()} correction${summary.applied === 1 ? "" : "s"} applied`
+            );
+          if (summary.dismissed > 0)
+            parts.push(
+              `${summary.dismissed.toLocaleString()} original${summary.dismissed === 1 ? "" : "s"} kept`
+            );
+          if (parts.length === 0) parts.push("Nothing was changed");
+
+          const refused =
+            summary.refused > 0
+              ? ` ${summary.refused.toLocaleString()} could not be written and ${summary.refused === 1 ? "is" : "are"} still waiting.`
+              : "";
+          showToast(
+            `${parts.join(" and ")} across ${summary.contacts.toLocaleString()} contact${summary.contacts === 1 ? "" : "s"}.${refused}`,
+            summary.refused > 0 ? "warning" : "success"
+          );
+
+          if (summary.contacts > 0) {
+            // The same contacts a moment later, now carrying what was
+            // written: staying on Suggestions would empty the grid at the
+            // exact moment the user wants to see that it worked.
+            setChecksFilter((previous) => ({
+              ...previous,
+              suggestionsOnly: false,
+              decidedOnly: true,
+            }));
+            setDetailCurrentPage(1);
+            setDetailSelectedContacts(new Set());
+            bumpChecksCounts();
+          }
+        }}
+      />
+
       <BulkUpdatePanel
         //isOpen={showBulkUpdatePanel}
         isOpen={showBulkUpdatePanelModal}
@@ -5103,6 +5297,10 @@ const filterFields: any = useMemo(() => {
           } else {
             setSelectedContacts(new Set());
           }
+
+          // It can accept corrections and set scores by hand, both of which
+          // the strip counts.
+          bumpChecksCounts();
         }}
       />
       

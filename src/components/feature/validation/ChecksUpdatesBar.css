@@ -23,31 +23,143 @@
   position: relative;
   flex-shrink: 0;
 }
-.cu-picker select {
-  appearance: none;
-  height: 36px;
-  min-width: 196px;
-  padding: 0 32px 0 12px;
+
+/* The trigger: the chosen check, and the arrow that opens the tools menu.
+   It turns green while the menu is open so the strip shows where the panel
+   hanging below it came from. */
+.cu-picker__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 38px;
+  min-width: 212px;
+  padding: 0 10px 0 14px;
   border: 1px solid #dadde2;
-  border-radius: 8px;
+  border-radius: 10px;
   background: #fff;
   color: #0b1220;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.cu-picker::after {
-  content: "";
+.cu-picker__btn:hover { border-color: #b9c0c7; }
+.cu-picker__btn.is-open {
+  border-color: #3f9f42;
+  box-shadow: 0 0 0 3px rgba(63, 159, 66, 0.12);
+}
+.cu-picker__btn:focus-visible { outline: 2px solid #3f9f42; outline-offset: 1px; }
+.cu-picker__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-picker__caret {
+  display: inline-flex;
+  color: #6b7280;
+  transition: transform 0.18s ease;
+}
+.cu-picker__btn.is-open .cu-picker__caret {
+  transform: rotate(180deg);
+  color: #3f9f42;
+}
+
+/* The menu: the tools in the order they run, each check under its tool. */
+.cu-menu {
   position: absolute;
-  right: 12px; top: 50%;
-  width: 7px; height: 7px;
-  border-right: 1.8px solid #6b7280;
-  border-bottom: 1.8px solid #6b7280;
-  transform: translateY(-70%) rotate(45deg);
-  pointer-events: none;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 50;
+  min-width: 286px;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid #e8eaed;
+  border-radius: 14px;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16);
 }
-.cu-picker select:focus-visible { outline: 2px solid #3f9f42; outline-offset: 1px; }
+
+.cu-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: #374151;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.cu-menu__item + .cu-menu__item,
+.cu-menu__group + .cu-menu__item,
+.cu-menu__item + .cu-menu__group { margin-top: 2px; }
+.cu-menu__item:hover { background: #f4f5f7; }
+.cu-menu__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 18px;
+  color: #6b7280;
+}
+.cu-menu__label {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A tool holding several checks: one row that opens, its checks indented
+   under it, the way the panels above group the same five checks. */
+.cu-menu__parent { font-weight: 600; color: #0b1220; }
+.cu-menu__parent.has-selection .cu-menu__icon { color: #3f9f42; }
+.cu-menu__caret {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: #9ca3af;
+  transform: rotate(-90deg);
+  transition: transform 0.18s ease;
+}
+.cu-menu__caret.is-open { transform: none; }
+.cu-menu__sub { margin-top: 2px; }
+.cu-menu__item--sub { padding-left: 20px; font-size: 13px; }
+
+.cu-menu__item.is-selected {
+  background: #eaf5ea;
+  color: #2d7a30;
+  font-weight: 700;
+}
+.cu-menu__item.is-selected .cu-menu__icon { color: #2d7a30; }
+.cu-menu__item.is-selected:hover { background: #e0f0e1; }
+.cu-menu__tick {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: #2d7a30;
+}
+
+.cu-menu__item.is-disabled {
+  color: #9ca3af;
+  cursor: default;
+}
+.cu-menu__item.is-disabled:hover { background: none; }
+.cu-menu__item.is-disabled .cu-menu__icon { color: #c2c7ce; }
+.cu-menu__soon {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f4f5f7;
+  color: #8b919a;
+  font-size: 11px;
+  font-weight: 600;
+}
 
 .cu-tabs {
   display: flex;
@@ -90,6 +202,12 @@
 .cu-tab--review strong { color: #a16207; }
 .cu-tab--fail strong { color: #b91c1c; }
 .cu-tab--none strong { color: #9ca3af; }
+/* The outcome categories — what a run put forward, rather than how it scored.
+   None of them is a verdict on the contact, so they take their own colours
+   rather than a place on the pass/fail scale. */
+.cu-tab--newdata strong { color: #7c3aed; }
+.cu-tab--changes strong { color: #2563eb; }
+.cu-tab--suggested strong { color: #2563eb; }
 
 .cu-chip,
 .cu-suggestions {
@@ -131,6 +249,22 @@
   border-color: #2d7a30;
   color: #fff;
 }
+
+/* Suggestions: the count, and the two things that can be done with it. */
+.cu-suggest { position: relative; flex-shrink: 0; }
+.cu-suggest__caret {
+  display: inline-flex;
+  margin-left: 2px;
+  transition: transform 0.18s ease;
+}
+.cu-suggest__caret.is-open { transform: rotate(180deg); }
+.cu-menu--right { left: auto; right: 0; min-width: 190px; }
+.cu-menu__item:disabled {
+  color: #b2b7bd;
+  cursor: default;
+}
+.cu-menu__item:disabled .cu-menu__icon { color: #ccd1d7; }
+.cu-menu__item:disabled:hover { background: none; }
 
 .cu-icon-btn {
   display: inline-flex;
@@ -182,7 +316,8 @@
 
 @media (max-width: 760px) {
   .cu-bar { gap: 10px; padding: 10px 12px; }
-  .cu-picker select { min-width: 0; width: 100%; }
+  .cu-picker, .cu-picker__btn { min-width: 0; width: 100%; }
+  .cu-menu { min-width: 0; width: 100%; }
   .cu-tabs { order: 3; width: 100%; flex: 1 1 100%; }
   .cu-key__panel { right: auto; left: 0; width: min(340px, 86vw); }
 }
