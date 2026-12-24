@@ -75,6 +75,8 @@ export interface EnhancementField {
  * the integrity check they are the columns to judge.
  */
 export interface EnrichmentPreset {
+  researchScope?: "organisation" | "contact";
+  destinationAttribute?: string | null;
   id: number;
   /** Which check this preset configures. */
   checkType: PresetCheckType;
@@ -709,6 +711,8 @@ export const deleteBrief = async (
 // --------------------------------------------------------------- presets
 
 const toPreset = (raw: any): EnrichmentPreset => ({
+  researchScope: raw?.researchScope === "contact" ? "contact" : "organisation",
+  destinationAttribute: raw?.destinationAttribute ?? null,
   id: Number(raw?.id) || 0,
   // Absent on a row written before the integrity check had presets, and every
   // one of those was an enrichment preset.
@@ -733,10 +737,13 @@ const toPreset = (raw: any): EnrichmentPreset => ({
  */
 export const fetchEnrichmentPresets = async (
   clientId: string | number,
-  checkType: PresetCheckType = "data_enhancement"
+  checkType: PresetCheckType = "data_enhancement",
+  presetType: "enrichment" | "insights" = "enrichment"
 ): Promise<EnrichmentPreset[]> => {
   const json = await readJson(
-    await fetch(`${BASE}/presets?clientId=${clientId}&checkType=${checkType}`),
+    await fetch(
+      `${BASE}/presets?clientId=${clientId}&checkType=${checkType}&presetType=${presetType}`
+    ),
     "Presets could not be loaded"
   );
 
@@ -761,6 +768,9 @@ export const saveEnrichmentPreset = async (
      * can never move one between dropdowns.
      */
     checkType?: PresetCheckType;
+    presetType?: "enrichment" | "insights";
+    researchScope?: "organisation" | "contact";
+    destinationAttribute?: string;
     name: string;
     description?: string | null;
     isSystem?: boolean;
@@ -800,10 +810,11 @@ export const setDefaultEnrichmentPreset = async (
 
 export const deleteEnrichmentPreset = async (
   clientId: string | number,
-  presetId: number
+  presetId: number,
+  presetType: "enrichment" | "insights" = "enrichment"
 ): Promise<void> => {
   await postJson(
-    `${BASE}/presets/delete/${presetId}?clientId=${clientId}`,
+    `${BASE}/presets/delete/${presetId}?clientId=${clientId}&presetType=${presetType}`,
     {},
     "The preset could not be deleted"
   );

@@ -876,9 +876,11 @@ const ContactViews: React.FC<ContactViewsProps> = ({
 
   /** The check a quick task asked for, handed to whichever panel it belongs to. */
   const [requestedCheck, setRequestedCheck] = useState<ValidationCheckType | null>(null);
+  const [showInsightsPanel, setShowInsightsPanel] = useState(false);
 
   /** Opens one of the three run panels, on a given check where one was asked for. */
-  const openRun = (mode: RunMode, checkType?: ValidationCheckType) => {
+  const openRun = (mode: RunMode, checkType?: ValidationCheckType, insights = false) => {
+    setShowInsightsPanel(insights);
     setRequestedCheck(checkType ?? null);
     dispatch(openPanel(
       mode === "emails" ? "find-emails-view-panel"
@@ -3137,6 +3139,12 @@ const handleDeleteContacts = () => {
           Enhancement — behind the Enrich button. Same panel, its own run. */}
       <ValidationRunPanel
         mode="enrich"
+        insights={showInsightsPanel}
+        onInsightsSaved={() => {
+          if (!selectedView) return;
+          setValidationColumnToReveal({ key: "insightsConfidence", requestId: Date.now(), scopeId: selectedView.id });
+          void fetchContactsForView(selectedView);
+        }}
         isOpen={showEnrichViewContactsPanel}
         initialCheck={requestedCheck}
         isAdmin={isAdmin}

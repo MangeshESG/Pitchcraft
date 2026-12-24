@@ -12,13 +12,11 @@ import { RunMode } from "./checkGroups";
  * action, should change one file and appear on all three — the way the
  * toolbar's two buttons already work off `checkGroups`.
  *
- * `open` is given the panel to open, and may be given the check to open it
- * on. Insights has no panel yet, so it is passed nothing and the bar greys
- * it: an entry that says what is coming is worth more than a gap where it will
- * be, and worth more than a button that opens an empty panel.
+ * Insights opens the enrichment panel on the check that supplies its saved
+ * presets and column selection.
  */
 export const buildContactActions = (
-  open: (mode: RunMode, checkType?: ValidationCheckType) => void
+  open: (mode: RunMode, checkType?: ValidationCheckType, insights?: boolean) => void
 ): ContactAction[] => [
   {
     key: "emails",
@@ -54,8 +52,7 @@ export const buildContactActions = (
         <path d="M12 3a6 6 0 0 1 3.5 10.9c-.5.4-.8 1-.8 1.6H9.3c0-.6-.3-1.2-.8-1.6A6 6 0 0 1 12 3Z" />
       </svg>
     ),
-    badge: "Soon",
-    title: "Not built yet.",
+    onClick: () => open("enrich", "data_enhancement", true),
   },
   {
     key: "validate",

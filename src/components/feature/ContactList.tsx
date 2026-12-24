@@ -489,9 +489,25 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
   const [customFields, setCustomFields] = useState<any[]>([]);
 
   useEffect(() => {
-    fetch(`${API_BASE_URL}/api/Crm/custom-fields?clientId=${effectiveUserId}`)
-      .then((res) => res.json())
-      .then((data) => setCustomFields(data));
+    setCustomFields([]);
+    if (!effectiveUserId) return;
+
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/api/Crm/custom-fields?clientId=${encodeURIComponent(effectiveUserId)}`, {
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error(`Could not load custom fields (${response.status}).`);
+        return response.json();
+      })
+      .then((fields) => {
+        if (!controller.signal.aborted && Array.isArray(fields)) setCustomFields(fields);
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) console.warn("Could not load contact custom fields.", error);
+      });
+
+    return () => controller.abort();
   }, [effectiveUserId, refreshTrigger]);
 
   // Custom attribute columns are keyed by field_name, so the layout needs the
@@ -1395,9 +1411,11 @@ const formatTimeIST = formatUserTime;
    * check".
    */
   const [requestedCheck, setRequestedCheck] = useState<ValidationCheckType | null>(null);
+  const [showInsightsPanel, setShowInsightsPanel] = useState(false);
 
   /** Opens one of the three run panels, on a given check where one was asked for. */
-  const openRun = (mode: RunMode, checkType?: ValidationCheckType) => {
+  const openRun = (mode: RunMode, checkType?: ValidationCheckType, insights = false) => {
+    setShowInsightsPanel(insights);
     setRequestedCheck(checkType ?? null);
     dispatch(openPanel(
       mode === "emails" ? "find-emails-panel"
@@ -5186,6 +5204,19 @@ const filterFields: any = useMemo(() => {
           panel, its own run. */}
       <ValidationRunPanel
         mode="enrich"
+        insights={showInsightsPanel}
+        onInsightsSaved={() => {
+          const reveal = { key: "insightsConfidence", requestId: Date.now() };
+          if (viewMode === "detail" && selectedDataFileForView) {
+            setValidationColumnToReveal({ ...reveal, scopeType: "list", scopeId: selectedDataFileForView.id });
+            void fetchDetailContacts("list", selectedDataFileForView);
+          } else if (segmentViewMode === "detail" && selectedSegmentForView) {
+            setValidationColumnToReveal({ ...reveal, scopeType: "segment", scopeId: selectedSegmentForView.id });
+            void fetchDetailContacts("segment", selectedSegmentForView);
+          } else if (selectedDataFile) {
+            void fetchContacts();
+          }
+        }}
         isOpen={showEnrichContactsPanel}
         initialCheck={requestedCheck}
         isAdmin={userRole === "ADMIN"}

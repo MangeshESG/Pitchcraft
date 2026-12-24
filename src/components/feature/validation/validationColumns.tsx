@@ -33,6 +33,7 @@ import { useGridDetailOn } from "../../common/GridDetailMode";
  * unchanged so saved layouts and API data keep working.
  */
 export const VALIDATION_COLUMN_LABELS: Record<string, string> = {
+  insightsConfidence: "Insights",
   checks: "Checks",
   lastChecked: "Last checked",
   contactFitConfidence: "Target Audience Match",
@@ -189,6 +190,7 @@ export const VALIDATION_HEADER_ICONS: Record<string, React.ReactNode> = {
  * that glyph left to name it.
  */
 export const VALIDATION_SCORE_COLUMNS: string[] = [
+  "insightsConfidence",
   SCORE_COLUMN_BY_CHECK.contact_fit,
   SCORE_COLUMN_BY_CHECK.data_integrity,
   SCORE_COLUMN_BY_CHECK.live_contact,
@@ -211,6 +213,9 @@ export const VALIDATION_SCORE_COLUMNS: string[] = [
  * layout by hand.
  */
 export const VALIDATION_EXCLUDED_FIELDS = [
+  "insightsComments",
+  "insightsCheckedAt",
+  "insightsResultJson",
   "validationSources",
   // Which scores were set by hand. Read by the score cells to explain a 100,
   // never a column: it is a JSON blob, and the auto-generated grid would turn
@@ -249,6 +254,7 @@ export const VALIDATION_EXCLUDED_FIELDS = [
  * until a check has actually been run.
  */
 export const VALIDATION_DEFAULT_VISIBLE_COLUMNS = [
+  "insightsConfidence",
   "checks",
   "contactFitConfidence",
   "dataIntegrityConfidence",
@@ -785,6 +791,28 @@ export const createValidationFormatters = (
   lastChecked: checkedAtCell,
 
   ...byCheck,
+  insightsConfidence: (score, row) => {
+    let result: Record<string, unknown> = {};
+    try {
+      result = JSON.parse(row.insightsResultJson || "{}") ?? {};
+    } catch {
+      // Older or malformed results can still display their stored score.
+    }
+    const suggestions = result["Insight suggestions"];
+    const recommendations = Array.isArray(suggestions)
+      ? suggestions.map((item) =>
+          `${item?.field ?? ""}: ${item?.suggested ?? ""}\n${item?.reason ?? ""}`)
+      : [];
+    return (
+      <ValidationCell
+        score={score}
+        comments={[row.insightsComments, ...recommendations].filter(Boolean).join("\n\n")}
+        sources={parseSources(result.Sources)}
+        checkedAt={row.insightsCheckedAt}
+        hasPendingSuggestion={recommendations.length > 0}
+      />
+    );
+  },
 
   contactFitComments: commentCell,
   dataIntegrityComments: commentCell,

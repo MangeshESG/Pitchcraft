@@ -45,7 +45,13 @@ const PURPOSE_GROUPS: { title: string; blurb: string; keys: string[] }[] = [
   {
     title: "Research",
     blurb: "The models that reach the live web to find things out.",
-    keys: ["web_search", "find_email", "profile_summary", "contact_qa"],
+    keys: [
+      "web_search",
+      "deep_seek_search",
+      "find_email",
+      "profile_summary",
+      "contact_qa",
+    ],
   },
   {
     title: "Audience Assurance",
