@@ -17,3 +17,307 @@
     display: none !important;
   }
 }
+.insights-run-form {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.insights-run-heading,
+.insights-run-checkbox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insights-run-checkbox {
+  justify-content: flex-start;
+}
+
+.insights-run-topics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.insights-run-form select,
+.insights-run-form textarea,
+.insights-run-topics button {
+  border: 1px solid #d6e3da;
+  border-radius: 6px;
+  background: white;
+  padding: 7px;
+  font: inherit;
+}
+
+.insights-run-form label:not(.insights-run-heading, .insights-run-checkbox) > select,
+.insights-run-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  box-sizing: border-box;
+}
+
+.insights-run-topics button[aria-pressed="true"] {
+  border-color: #328747;
+  background: #eaf5ed;
+  color: #246438;
+}
+
+.insights-run-heading > button {
+  border: 0;
+  background: transparent;
+  color: #28733d;
+  cursor: pointer;
+}
+
+.insights-run-form pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.insights-column-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.insights-column-group {
+  border: 1px solid #d6e3da;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.insights-column-group label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+
+.insights-column-group input {
+  flex-shrink: 0;
+  accent-color: #216944;
+}
+
+.insights-column-group-heading {
+  background: #e7f3ea;
+  font-weight: 600;
+}
+.insights-preset-layout {
+  display: grid;
+  grid-template-columns: minmax(175px, 1fr) minmax(0, 3fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.insights-preset-layout aside {
+  padding: 12px;
+  background: #f3f8f4;
+  border-radius: 8px;
+}
+
+.insights-preset-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 14px;
+}
+
+.insights-preset-layout input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d6e3da;
+  border-radius: 6px;
+  background: white;
+  padding: 8px;
+  margin-top: 6px;
+  font: inherit;
+}
+
+.insights-preset-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.insights-preset-list button {
+  text-align: left;
+}
+
+.insights-preset-list small {
+  display: block;
+  margin-top: 4px;
+}
+
+@media (max-width: 600px) {
+  .insights-preset-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.common-side-panel:has(.insights-preset-layout) .common-side-panel-header {
+  background: #e8f4eb !important;
+  padding: 16px !important;
+  color: #172d23;
+  border-radius: 8px 8px 0 0 !important;
+  border-color: #d2e2d6;
+}
+
+.common-side-panel:has(.insights-preset-layout) .common-side-panel-title-group h3 {
+  font-size: 23px !important;
+  font-weight: 700 !important;
+}
+
+.insights-preset-back {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: #50635a;
+  cursor: pointer;
+  font-size: 16px;
+}
+
+.insights-preset-back + button {
+  margin-left: 12px !important;
+  color: #50635a;
+}
+
+.common-side-panel:has(.insights-preset-layout) .common-side-panel-footer {
+  padding: 12px 20px !important;
+  box-shadow: none !important;
+  border-color: #d8e3da !important;
+}
+
+.insights-preset-layout:has(.insights-preset-editor) {
+  min-height: 100%;
+  grid-template-columns: minmax(220px, 23%) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  color: #172d23;
+}
+
+.insights-preset-layout aside.insights-run-form {
+  align-content: start;
+  padding: 20px 15px 20px 8px;
+  background: #f5f8f6;
+  border-radius: 0;
+  border-right: 1px solid #d8e3da;
+}
+
+.insights-preset-layout .insights-preset-editor {
+  gap: 16px;
+  align-content: start;
+  padding: 20px 22px;
+  font-size: 16px;
+}
+
+.insights-preset-editor h4 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.insights-preset-account {
+  border: 1px solid #d2e7d8;
+  border-radius: 7px;
+  padding: 5px 10px;
+  background: #eaf5ed;
+  color: #1d653d;
+  font-size: 14px;
+}
+
+.insights-preset-layout .insights-preset-fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.insights-preset-layout .insights-preset-identity {
+  grid-template-columns: 2fr 3fr;
+  padding-bottom: 15px;
+  border-bottom: 1px solid #d8e3da;
+}
+
+.insights-preset-editor label {
+  font-weight: 600;
+}
+
+.insights-preset-editor label input,
+.insights-preset-editor label select,
+.insights-preset-editor textarea {
+  padding: 12px 14px;
+  font-weight: 400;
+}
+
+.insights-preset-editor small,
+.insights-preset-list small {
+  color: #52695c;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.insights-preset-list .insights-preset-group-title {
+  padding: 5px 14px;
+  color: #5b7063;
+  font-size: 13px;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+
+.insights-preset-layout .insights-preset-list button {
+  min-height: 70px;
+  padding: 12px 15px;
+  font-size: 16px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.insights-preset-layout .insights-preset-list button[aria-pressed="true"] {
+  border-color: #86bd96;
+  background: #e8f4eb;
+}
+
+.insights-preset-list small.insights-preset-draft {
+  color: #925c09;
+}
+
+.insights-preset-footer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+}
+
+.insights-preset-footer span {
+  margin-right: auto;
+  color: #a83424;
+}
+
+.insights-preset-primary,
+.insights-preset-discard {
+  border: 0;
+  border-radius: 8px;
+  padding: 12px 15px;
+  cursor: pointer;
+}
+
+.insights-preset-primary {
+  background: #14241b;
+  color: #fff;
+  font-weight: 700;
+}
+
+.insights-preset-primary:disabled {
+  background: #949c96;
+  cursor: default;
+}
+
+.insights-preset-discard {
+  background: transparent;
+  color: #ad3425;
+}
+
+@media (max-width: 600px) {
+  .insights-preset-layout:has(.insights-preset-editor),
+  .insights-preset-layout .insights-preset-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -19,7 +19,8 @@ export type AiModelPurposeKey =
   | "linkedin_message"
   | "contact_qa"
   | "find_email"
-  | "profile_summary";
+  | "profile_summary"
+  | "deep_seek_search";
 
 /**
  * The purpose a `/api/email-generation/generate` caller declares, when it is
@@ -68,6 +69,7 @@ export const AI_MODEL_PURPOSE_ORDER: AiModelPurposeKey[] = [
   "contact_qa",
   "find_email",
   "profile_summary",
+  "deep_seek_search",
 ];
 
 // Used only when the API can't be reached, so the page still renders something
@@ -121,6 +123,12 @@ const FALLBACK_SETTINGS: Record<
     label: "Profile summary (extension)",
     description:
       "Writes the professional summary from the LinkedIn profile the browser extension captured.",
+    defaultModel: "gpt-5.6-luna",
+  },
+  deep_seek_search: {
+    label: "DeepSeek Search",
+    description:
+      "Selects the model used by the standalone Insights search API. It is not connected to enrichment yet.",
     defaultModel: "gpt-5.6-luna",
   },
 };

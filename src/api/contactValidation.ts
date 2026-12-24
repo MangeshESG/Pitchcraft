@@ -71,6 +71,8 @@ export interface EnhancementField {
  * from, so it is there again next time.
  */
 export interface EnrichmentPreset {
+  researchScope?: "organisation" | "contact";
+  destinationAttribute?: string | null;
   id: number;
   name: string;
   /** What the preset does, in a sentence, shown beside it in the panel. */
@@ -677,6 +679,8 @@ export const deleteBrief = async (
 // --------------------------------------------------------------- presets
 
 const toPreset = (raw: any): EnrichmentPreset => ({
+  researchScope: raw?.researchScope === "contact" ? "contact" : "organisation",
+  destinationAttribute: raw?.destinationAttribute ?? null,
   id: Number(raw?.id) || 0,
   name: raw?.name ?? "",
   description: raw?.description ?? null,
@@ -692,10 +696,11 @@ const toPreset = (raw: any): EnrichmentPreset => ({
 });
 
 export const fetchEnrichmentPresets = async (
-  clientId: string | number
+  clientId: string | number,
+  presetType: "enrichment" | "insights" = "enrichment"
 ): Promise<EnrichmentPreset[]> => {
   const json = await readJson(
-    await fetch(`${BASE}/presets?clientId=${clientId}`),
+    await fetch(`${BASE}/presets?clientId=${clientId}&presetType=${presetType}`),
     "Presets could not be loaded"
   );
 
@@ -714,6 +719,9 @@ export const saveEnrichmentPreset = async (
   clientId: string | number,
   preset: {
     id?: number;
+    presetType?: "enrichment" | "insights";
+    researchScope?: "organisation" | "contact";
+    destinationAttribute?: string;
     name: string;
     description?: string | null;
     isSystem?: boolean;
@@ -753,10 +761,11 @@ export const setDefaultEnrichmentPreset = async (
 
 export const deleteEnrichmentPreset = async (
   clientId: string | number,
-  presetId: number
+  presetId: number,
+  presetType: "enrichment" | "insights" = "enrichment"
 ): Promise<void> => {
   await postJson(
-    `${BASE}/presets/delete/${presetId}?clientId=${clientId}`,
+    `${BASE}/presets/delete/${presetId}?clientId=${clientId}&presetType=${presetType}`,
     {},
     "The preset could not be deleted"
   );
