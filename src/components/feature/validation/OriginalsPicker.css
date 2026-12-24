@@ -1,0 +1,41 @@
+/* The Originals mode control. Sized to sit in the checks strip beside the
+   filters without reading as another filter: the word is grey and small, the
+   way a setting is, because it narrows nothing — it only changes how the rows
+   that are already there are drawn. */
+.op-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: #6b7280;
+}
+
+.op-picker__label {
+  cursor: pointer;
+}
+
+.op-picker__select {
+  height: 32px;
+  min-width: 96px;
+  padding: 0 8px;
+  border: 1px solid #dadde2;
+  border-radius: 8px;
+  background: #fff;
+  color: #0b1220;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.op-picker__select:hover { border-color: #b9c0c7; }
+.op-picker__select:focus-visible {
+  outline: none;
+  border-color: #3f9f42;
+  box-shadow: 0 0 0 3px rgba(63, 159, 66, 0.12);
+}
+
+@media (max-width: 860px) {
+  .op-picker__select { min-width: 84px; }
+}

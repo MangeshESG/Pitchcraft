@@ -62,16 +62,22 @@ export interface EnhancementField {
 }
 
 /**
- * A saved column-and-instruction combination for the enhancement check.
+ * A saved column-and-instruction combination.
  *
- * The same enrichment gets run week after week - the same eight columns, the
- * same paragraph about preferring the company's own website - so a preset is
- * the difference between one click and rebuilding the selection by hand. Held
- * per client, which is the account the panel runs in wherever it was opened
- * from, so it is there again next time.
+ * The same run gets done week after week - the same eight columns, the same
+ * paragraph about preferring the company's own website - so a preset is the
+ * difference between one click and rebuilding the selection by hand. Held per
+ * client, which is the account the panel runs in wherever it was opened from,
+ * so it is there again next time.
+ *
+ * Two checks have them, and they never share a list: the columns mean
+ * different things to each. For enrichment they are the columns to fill; for
+ * the integrity check they are the columns to judge.
  */
 export interface EnrichmentPreset {
   id: number;
+  /** Which check this preset configures. */
+  checkType: PresetCheckType;
   name: string;
   /** What the preset does, in a sentence, shown beside it in the panel. */
   description?: string | null;
@@ -91,6 +97,12 @@ export interface EnrichmentPreset {
   updatedAt?: string | null;
   updatedBy?: string | null;
 }
+
+/**
+ * The checks a preset can belong to. Narrower than ValidationCheckType: the
+ * other three have a fixed subject and nothing to save.
+ */
+export type PresetCheckType = "data_enhancement" | "data_integrity";
 
 export interface ContactFitBrief {
   id: number;
@@ -321,17 +333,37 @@ export interface AppliedSuggestion {
  * writes. The column names are what the grid rows are keyed by, so a row can
  * be patched in place from an accepted suggestion without refetching it.
  *
- * Kept in step with ValidationSuggestionFields on the server — that list is
- * what decides which writes are actually allowed; this one only labels them.
+ * All thirteen contact columns, not only the seven the research checks may
+ * rewrite: the integrity check is pointed at a column list of its own and can
+ * correct any of them. The run stores a label beside each suggestion, so this
+ * table is the fallback rather than the source — but a suggestion written
+ * before labels were stored still has to be named.
+ *
+ * Kept in step with DataEnhancementFields on the server, whose RowKey is why
+ * the columns are camel-cased on one side of the list and not the other: a
+ * row is the API's JSON, so `company_industry` arrives as `companyIndustry`
+ * while `job_title` arrives as it is.
  */
 export const SUGGESTION_FIELDS: Record<string, { label: string; column: string }> = {
   full_name: { label: "Name", column: "full_name" },
+  first_name: { label: "First name", column: "first_name" },
+  last_name: { label: "Last name", column: "last_name" },
   job_title: { label: "Job title", column: "job_title" },
   company_name: { label: "Company", column: "company_name" },
   email: { label: "Email", column: "email" },
   website: { label: "Website", column: "website" },
   country_or_address: { label: "Location", column: "country_or_address" },
   linkedin_url: { label: "LinkedIn URL", column: "linkedin_url" },
+  company_telephone: { label: "Company telephone", column: "companyTelephone" },
+  company_industry: { label: "Company industry", column: "companyIndustry" },
+  company_employee_count: {
+    label: "Company employee count",
+    column: "companyEmployeeCount",
+  },
+  company_linkedin_url: {
+    label: "Company LinkedIn URL",
+    column: "companyLinkedInURL",
+  },
 };
 
 /**
@@ -678,6 +710,9 @@ export const deleteBrief = async (
 
 const toPreset = (raw: any): EnrichmentPreset => ({
   id: Number(raw?.id) || 0,
+  // Absent on a row written before the integrity check had presets, and every
+  // one of those was an enrichment preset.
+  checkType: raw?.checkType === "data_integrity" ? "data_integrity" : "data_enhancement",
   name: raw?.name ?? "",
   description: raw?.description ?? null,
   isSystem: !!raw?.isSystem,
@@ -691,11 +726,17 @@ const toPreset = (raw: any): EnrichmentPreset => ({
   updatedBy: raw?.updatedBy ?? null,
 });
 
+/**
+ * One check's presets. The server scopes the list, so the two checks cannot
+ * show each other's: a column list saved for one of them would be nonsense
+ * read as the other's.
+ */
 export const fetchEnrichmentPresets = async (
-  clientId: string | number
+  clientId: string | number,
+  checkType: PresetCheckType = "data_enhancement"
 ): Promise<EnrichmentPreset[]> => {
   const json = await readJson(
-    await fetch(`${BASE}/presets?clientId=${clientId}`),
+    await fetch(`${BASE}/presets?clientId=${clientId}&checkType=${checkType}`),
     "Presets could not be loaded"
   );
 
@@ -714,6 +755,12 @@ export const saveEnrichmentPreset = async (
   clientId: string | number,
   preset: {
     id?: number;
+    /**
+     * Which check the preset is for. Only read when creating: the server
+     * keeps an existing preset on the check it was written for, so a save
+     * can never move one between dropdowns.
+     */
+    checkType?: PresetCheckType;
     name: string;
     description?: string | null;
     isSystem?: boolean;
@@ -794,9 +841,18 @@ export const runValidation = async (request: {
   checkType: ValidationCheckType;
   contactIds: number[];
   briefId?: number | null;
-  /** Enhancement only: the columns to fill or check. */
+  /**
+   * The columns the run works on.
+   *
+   * Required by the enhancement check, which has no subject without them.
+   * Optional for the integrity check, where they narrow what it judges and
+   * may correct - sending none means the whole record. Ignored by the rest.
+   */
   fields?: string[];
-  /** Enhancement only: what the user asked for, in their own words. */
+  /**
+   * What the user asked for, in their own words. Read by the two checks that
+   * take columns, ignored by the other three.
+   */
   instructions?: string | null;
   /**
    * Enhancement only: keep a copy of every value the run's suggestions

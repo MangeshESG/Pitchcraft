@@ -559,22 +559,73 @@
 }
 .dt-td-check { width: 44px; padding: 0 0 0 16px !important; }
 
-/* ============ ENRICHED CELLS ============ */
-/* A value a validation or enrichment run wrote, rather than one the client
-   uploaded. Tinted rather than badged: on a grid read left to right the point
-   is to see at a glance which columns on this row are no longer the original,
-   and a per-cell badge is invisible until you look for it. The dot is there
-   so the mark is not carried by colour alone, and the whole cell takes a
-   tooltip naming the check, the value it replaced and its evidence. */
-.dt-table td.dt-td--enriched {
+/* The Originals mode where the toolbar carries it: same height as the
+   buttons it stands among, so the row still reads as one line of controls. */
+.dt-toolbar .dt-originals .op-picker__select { height: 38px; }
+
+/* ============ ORIGINAL VALUES ============ */
+/* What the cell said before a check replaced it, under what it says now.
+   Struck through and grey so the eye reads the live value first and the old
+   one only when it is looking for it; `del` rather than a styled span so the
+   "no longer true" is in the markup and not only in the colour. */
+.dt-table td .dt-original {
+  display: block;
+  margin-top: 2px;
+  max-width: 100%;
+  color: #8b93a1;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration-color: #c2c8d2;
+}
+
+/* A whole column of originals, in Separate mode. Greyed as a column, for the
+   same reason the line under a value is: it is the record's past, sitting
+   next to its present, and must never be mistaken for the live field. */
+.dt-table td.dt-td--original,
+.dt-table th.dt-th--original { color: #8b93a1; }
+
+/* ============ CHANGED CELLS ============ */
+/* A cell a check has something to say about. Tinted rather than badged: on a
+   grid read left to right the point is to see at a glance which columns on
+   this row a run has touched, and a per-cell badge is invisible until you
+   look for it. The whole cell opens a card naming the check, the value, and
+   its evidence.
+
+   Two states, and the colours are the whole point of telling them apart:
+
+     pink with a dot    a change is proposed and nobody has decided yet
+     green with a tick  the change was accepted and the record now holds it
+
+   Pink is the one that wants something from you. Green is a record that has
+   been improved and needs nothing, so it must never be the colour that calls
+   for attention — which is the way round these two colours are read
+   everywhere else, on every other screen in the product. Each state also
+   carries a shape, so neither is told by colour alone. */
+.dt-table td.dt-td--proposed,
+.dt-table td.dt-td--accepted {
   position: relative;
-  background: #fdecec;
-  box-shadow: inset 2px 0 0 #e9a6a6;
   cursor: help;
 }
-.dt-table tbody tr:hover td.dt-td--enriched,
-.dt-table tbody tr.is-selected td.dt-td--enriched {
-  background: #fbdede;
+
+.dt-table td.dt-td--proposed {
+  background: #fff1ef;
+  box-shadow: inset 2px 0 0 #dd9696;
+}
+.dt-table tbody tr:hover td.dt-td--proposed,
+.dt-table tbody tr.is-selected td.dt-td--proposed {
+  background: #ffe4e0;
+}
+
+.dt-table td.dt-td--accepted {
+  background: #e1f5e8;
+  box-shadow: inset 2px 0 0 #48a673;
+}
+.dt-table tbody tr:hover td.dt-td--accepted,
+.dt-table tbody tr.is-selected td.dt-td--accepted {
+  background: #d3eedd;
 }
 /*
  * A carried column reads as one block, cells a check rewrote included: while
@@ -586,10 +637,10 @@
 .dt-table tbody tr.is-selected td.dt-td--carried {
   background: var(--dt-brand-50);
 }
-/* Sits in the cell's own padding, out of the text's way: a name cell is an
-   avatar beside two stacked lines, and a dot in the flow would land under it
-   on a line of its own. */
-.dt-table td.dt-td--enriched::after {
+/* Both marks sit in the cell's own padding, out of the text's way: a name
+   cell is an avatar beside two stacked lines, and a glyph in the flow would
+   land under it on a line of its own. */
+.dt-table td.dt-td--proposed::after {
   content: "";
   position: absolute;
   top: 6px;
@@ -597,7 +648,22 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #d96a6a;
+  background: #cb6562;
+  pointer-events: none;
+}
+/* A tick drawn from two borders: the same shape at any zoom, and no glyph to
+   go missing from a font. */
+.dt-table td.dt-td--accepted::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: 5px;
+  height: 9px;
+  border: solid #19743d;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
 }
 
 /* Expanded rows: the comments and corrections are in the cells, so they need

@@ -7,6 +7,7 @@ import {
   type ChecksTabKey,
 } from "./checksFilters";
 import type { ValidationCheckType } from "../../../api/contactValidation";
+import OriginalsPicker from "./OriginalsPicker";
 import "./ChecksUpdatesBar.css";
 
 /**
@@ -477,6 +478,12 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
           </div>
         )}
       </div>
+
+      {/* How the values those corrections replaced are drawn. It sits at
+          this end because it is the only control here that narrows nothing:
+          everything to its left decides which rows are shown, and this one
+          decides how a row that is already shown reads. */}
+      <OriginalsPicker className="cu-originals" />
 
       <button
         type="button"

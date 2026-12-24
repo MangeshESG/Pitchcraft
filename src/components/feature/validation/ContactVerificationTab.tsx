@@ -292,6 +292,7 @@ const ContactVerificationTab: React.FC<ContactVerificationTabProps> = ({
                       {checkedAt ? formatUserDate(parseApiDate(checkedAt)) : "Never run"}
                     </span>
                     <ValidationCell
+                      checkType={check.checkType}
                       score={score}
                       overriddenFrom={score !== raw ? raw : undefined}
                       // The profile reads the same mark the grid does, so a

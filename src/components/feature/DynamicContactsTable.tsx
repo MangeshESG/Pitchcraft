@@ -7,6 +7,8 @@ import CommonSidePanel from "../common/CommonSidePanel";
 import ValidateContactsButton, { ValidationRunProgress } from "./validation/ValidateContactsButton";
 import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCells";
 import EnrichedValueCell from "./validation/EnrichedValueCell";
+import OriginalsPicker from "./validation/OriginalsPicker";
+import { linkOriginalColumns, useHasOriginalsPicker, useOriginalsMode } from "./validation/originalsView";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
 import { lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import type { ColumnPreference, ColumnSnapshot } from "../../api/columnPreferences";
@@ -283,6 +285,21 @@ const clampNode = (node: React.ReactNode): React.ReactNode => {
     hasOwnTooltip ? {} : ({ title: text } as any),
     text.slice(0, MAX_CELL_CHARS).trimEnd() + "…",
   );
+};
+
+/**
+ * The text of a kept original, for the line under the value that replaced it.
+ * Empty where there is nothing worth drawing: no snapshot, or a snapshot that
+ * says the same as the cell — a run that proposed the value already there,
+ * or one accepted and then put back.
+ */
+const originalLineText = (original: any, current: any): string => {
+  if (original === null || original === undefined) return "";
+  const was = String(original).trim();
+  if (!was) return "";
+  const now =
+    current === null || current === undefined ? "" : String(current).trim();
+  return was === now ? "" : was;
 };
 
 const getSafeRenderableValue = (value: any): string => {
@@ -996,7 +1013,80 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     ? sortedData
     : sortedData.slice((currentPage - 1) * (pageSize as number), currentPage * (pageSize as number));
 
-  const visibleColumns = columns.filter((c) => c.visible);
+  /**
+   * How the values a check replaced are drawn: struck through under the new
+   * one, in a column of their own, or not at all. Read from the shared store
+   * rather than a prop because the control is in the checks strip, which
+   * reaches this grid through the opaque `actionBar` slot.
+   */
+  const originalsMode = useOriginalsMode();
+
+  const originalsUnder = originalsMode === "under";
+  /** Whether the checks strip is already offering the control. */
+  const originalsPickerElsewhere = useHasOriginalsPicker();
+
+  /** Each "Original …" column against the column it is a snapshot of. */
+  const originalLinks = useMemo(
+    () => linkOriginalColumns(columns, columnNameMap),
+    [columns, columnNameMap]
+  );
+
+  /**
+   * The columns actually drawn.
+   *
+   * Originals are the mode's to place, not the Columns panel's: ticking ten
+   * snapshot columns one by one is the work the mode exists to replace, so a
+   * snapshot is shown when the mode says to show it and hidden when it does
+   * not, whatever the panel holds. The panel still lists them, and what it
+   * holds is left untouched — turning the mode back Off restores exactly the
+   * grid the user had.
+   *
+   * A snapshot with no column of its own — an attribute deleted since the run
+   * — is the exception. It has nothing to sit under, so outside Off it keeps
+   * whatever place the panel gave it rather than taking the only copy of its
+   * value off the page.
+   */
+  const visibleColumns = useMemo(() => {
+    const shown = columns.filter((c) => c.visible);
+    const { originalKeys, originalByBase, baseByOriginal } = originalLinks;
+    if (originalKeys.size === 0) return shown;
+
+    if (originalsMode !== "separate") {
+      return shown.filter(
+        (c) =>
+          !originalKeys.has(c.key) ||
+          (originalsMode === "under" && !baseByOriginal.has(c.key))
+      );
+    }
+
+    const byKey = new Map(columns.map((c) => [c.key, c]));
+    const emitted = new Set<string>();
+    const out: ColumnConfig[] = [];
+
+    shown.forEach((column) => {
+      // A paired snapshot is drawn beside its own column below, not where the
+      // panel happened to leave it.
+      if (originalKeys.has(column.key) && baseByOriginal.has(column.key)) return;
+
+      out.push(column);
+
+      const originalKey = originalByBase.get(column.key);
+      const original = originalKey ? byKey.get(originalKey) : undefined;
+      if (original && !emitted.has(original.key)) {
+        out.push(original);
+        emitted.add(original.key);
+      }
+    });
+
+    // A snapshot the panel shows whose own column is hidden: it was asked for
+    // explicitly, so it stays, at the end rather than beside nothing.
+    shown.forEach((column) => {
+      if (originalKeys.has(column.key) && baseByOriginal.has(column.key) && !emitted.has(column.key))
+        out.push(column);
+    });
+
+    return out;
+  }, [columns, columnNameMap, originalsMode, originalLinks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     onColumnsSnapshotChange?.(columns.filter((column) => column.key !== "checkbox")
@@ -1567,6 +1657,14 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
               </div>
             )}
 
+            {/* The Originals mode, where nothing else on the page offers it —
+                the checks strip is its home, but the strip can be closed and
+                the mode would then have no way back. Only on a grid that has
+                originals to show: elsewhere it is a control over nothing. */}
+            {originalLinks.originalKeys.size > 0 && !originalsPickerElsewhere && (
+              <OriginalsPicker className="dt-originals" registers={false} />
+            )}
+
             {/* Columns button */}
             <button className="dt-btn-tertiary" onClick={() => { setColumnSearch(""); setShowColumnPanel(true); }}>
               <svg viewBox="0 0 24 24" width="14" height="14">
@@ -1633,7 +1731,14 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                   const headerIcon =
                     headerIcons?.[column.key] ??
                     headerIcons?.[normalizeAttributeKey(column.key)];
-                  const movable = column.key !== "checkbox";
+                  // A snapshot pinned beside its own column cannot be
+                  // dragged anywhere: the mode puts it back. Better that the
+                  // heading does not offer the grip than that the drag lands
+                  // and nothing moves — move the column it belongs to instead.
+                  const pinnedOriginal =
+                    originalsMode === "separate" &&
+                    originalLinks.baseByOriginal.has(column.key);
+                  const movable = column.key !== "checkbox" && !pinnedOriginal;
                   // A heading with no glyph has nothing to stand in for its
                   // words, so it is never offered the minimise control.
                   const collapsible = movable && isCollapsible(column.key) && !!headerIcon;
@@ -1655,6 +1760,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                       className={[
                         column.key === "checkbox" ? "dt-th-check" : "",
                         movable ? "dt-th--movable" : "",
+                        originalLinks.originalKeys.has(column.key) ? "dt-th--original" : "",
                         collapsed ? "dt-th--collapsed" : "",
                         headerDragKey === column.key ? "is-dragging" : "",
                         headerDragOverKey === column.key && headerDragKey !== column.key
@@ -1928,21 +2034,33 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                         // the column that is moving, and the cells are how a
                         // person recognises which one they have hold of.
                         const carried = headerDragKey === column.key;
-                        // Tinted when a check rewrote this cell. Keyed in lower
-                        // case because a generated column keeps whatever
-                        // casing the row carried.
+                        // Tinted when a check has rewritten this cell, or is
+                        // offering to. Keyed in lower case because a generated
+                        // column keeps whatever casing the row carried.
                         const mark = column.key === "checkbox"
                           ? undefined
                           : enriched[column.key.toLowerCase()];
                         const content = isNameCol && !hasCustomFormatter
                           ? renderNameCell(item)
                           : getFormattedValue(item, column, index);
+                        // Under mode: what this cell used to say, beneath what
+                        // it says now. Only where a snapshot was kept — a run
+                        // without "Keep originals" destroyed the old value, and
+                        // a line guessed from anywhere else would be a claim
+                        // the record cannot support.
+                        const originalKey = originalsUnder
+                          ? originalLinks.originalByBase.get(column.key)
+                          : undefined;
+                        const wasValue = originalKey
+                          ? originalLineText(item[originalKey], item[column.key])
+                          : "";
                         const bodyCell = (
                           <td
                             key={column.key}
                             className={[
                               column.key === "checkbox" ? "dt-td-check" : "",
-                              mark ? "dt-td--enriched" : "",
+                              mark ? `dt-td--${mark.state}` : "",
+                              originalLinks.originalKeys.has(column.key) ? "dt-td--original" : "",
                               carried ? "dt-td--carried" : "",
                               landedKey === column.key ? "dt-td--landed" : "",
                               dropEdge,
@@ -1951,6 +2069,16 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                             {mark
                               ? <EnrichedValueCell mark={mark}>{content}</EnrichedValueCell>
                               : content}
+                            {wasValue && (
+                              <del
+                                className="dt-original"
+                                title={`Original ${(columnNameMap?.[column.key] || column.label).toLowerCase()} · ${wasValue}`}
+                              >
+                                {wasValue.length > MAX_CELL_CHARS
+                                  ? wasValue.slice(0, MAX_CELL_CHARS).trimEnd() + "\u2026"
+                                  : wasValue}
+                              </del>
+                            )}
                           </td>
                         );
                         if (column.key === "checkbox" && (leadingColumn || showProfileCol)) {

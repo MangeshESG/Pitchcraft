@@ -4,31 +4,75 @@ import { createPortal } from "react-dom";
 import {
   parseApiDate,
   type ManualScoreMark,
+  type ValidationCheckType,
   type ValidationSource,
 } from "../../../api/contactValidation";
+import { CHECK_PASS_SCORE, CHECK_REVIEW_SCORE, CHECK_TABS } from "./checksFilters";
 import { linkifyText } from "../../../utils/linkify";
 import { useGridDetailMode } from "../../common/GridDetailMode";
 
 /**
- * The confidence bands the checks are scored against.
+ * The three verdicts a score is read as, and the mark each one wears.
  *
- * Six bands rather than a red/amber/green traffic light, because the whole
- * point of the scoring instruction is that the model must use the full range
- * instead of clustering everything at "probably fine". Three colours would
- * flatten 70 and 94 into the same signal and hide exactly the distinction the
- * scores exist to make.
+ * A sign before the number, not a number alone. The score answers "how sure
+ * is the check?", but what a person scanning four hundred rows is actually
+ * asking is "is this one all right?" — and a tick, a query and a cross answer
+ * that at a glance, down a whole column, in a way two digits never do. The
+ * number stays beside the mark, smaller, for the moment the answer is "it
+ * depends how sure".
+ *
+ * Three bands and not six. The earlier six-band scale drew a different colour
+ * at 94 and at 70, which read as six different verdicts — but a check has
+ * three outcomes, the strip above the grid counts them in three categories,
+ * and a cell that disagreed with the count above it is worse than a cell that
+ * says less. The mark is carried by shape as well as colour, so it survives
+ * both colour blindness and a greyscale print.
  */
-const BANDS = [
-  { min: 95, label: "Extremely strong", fg: "#166534", bg: "#dcfce7", border: "#bbf7d0" },
-  { min: 85, label: "Strong", fg: "#15803d", bg: "#f0fdf4", border: "#d5f0da" },
-  { min: 70, label: "Likely, with a caveat", fg: "#a16207", bg: "#fefce8", border: "#fde68a" },
-  { min: 50, label: "Material uncertainty", fg: "#b45309", bg: "#fff7ed", border: "#fed7aa" },
-  { min: 25, label: "Probably fails", fg: "#c2410c", bg: "#fff1f2", border: "#fecdd3" },
-  { min: 0, label: "Fails", fg: "#b91c1c", bg: "#fef2f2", border: "#fecaca" },
-];
+type CheckBand = "pass" | "review" | "fail";
 
-const bandFor = (score: number) =>
-  BANDS.find((band) => score >= band.min) ?? BANDS[BANDS.length - 1];
+const BAND_STYLE: Record<CheckBand, { mark: string; fg: string; bg: string; border: string }> = {
+  pass:   { mark: "\u2713", fg: "#19743d", bg: "#e9f7ec", border: "#cfe9d6" },
+  review: { mark: "?",       fg: "#905207", bg: "#fff5df", border: "#f3dfb0" },
+  fail:   { mark: "\u00d7", fg: "#a32835", bg: "#fff1ef", border: "#f3cfcb" },
+};
+
+/**
+ * Which band a score falls in.
+ *
+ * The same two thresholds the checks strip counts its categories by, from the
+ * one place they are defined. A chip drawing its own line would put a 55 in
+ * the cross while the strip counted it under Review, and the count above the
+ * grid would stop describing the grid.
+ *
+ * Two checks have no failing category at all: the email check and the
+ * enhancement check both read everything under the pass line as something
+ * still to look at, because a low score there means the run found nothing to
+ * say rather than that it found the record wrong. A cross on those would
+ * accuse the record of a fault the check never alleged, so they stop at the
+ * query.
+ */
+const hasFailBand = (checkType?: ValidationCheckType): boolean =>
+  !checkType || (CHECK_TABS[checkType] ?? []).some((tab) => tab.key === "fail");
+
+const bandFor = (score: number, checkType?: ValidationCheckType): CheckBand => {
+  if (score >= CHECK_PASS_SCORE) return "pass";
+  if (score >= CHECK_REVIEW_SCORE) return "review";
+  return hasFailBand(checkType) ? "fail" : "review";
+};
+
+/**
+ * What this check calls that band — "Consistent" for data integrity, "Meets
+ * brief" for the audience match, and so on. The check's own word, because
+ * "Outside brief" and "Issues found" are the same band and mean quite
+ * different things about the contact.
+ */
+const bandWord = (band: CheckBand, checkType?: ValidationCheckType): string => {
+  const tabs = checkType ? CHECK_TABS[checkType] : undefined;
+  return (
+    tabs?.find((tab) => tab.key === band)?.label ??
+    { pass: "Pass", review: "Review", fail: "Fail" }[band]
+  );
+};
 
 /**
  * The contact's LinkedIn column as something a browser can open.
@@ -95,6 +139,11 @@ export interface ValidationCellProps {
    * Checks cell, which has no room for any of that.
    */
   hasPendingSuggestion?: boolean;
+  /**
+   * Which check this score belongs to, so the chip can name its band in the
+   * check's own words. Without one the band is named generically.
+   */
+  checkType?: ValidationCheckType;
 }
 
 /**
@@ -117,6 +166,7 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
   showLinkedInHint = false,
   linkedInUrl,
   hasPendingSuggestion = false,
+  checkType,
 }) => {
   /**
    * The grid's "Details" setting. In a detail mode the comments, the evidence
@@ -193,7 +243,9 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
     return <span style={{ color: "#9ca3af" }}>—</span>;
   }
 
-  const band = bandFor(score);
+  const band = bandFor(score, checkType);
+  const style = BAND_STYLE[band];
+  const word = bandWord(band, checkType);
   const profileUrl = linkedInProfileUrl(linkedInUrl);
   const isOverridden = typeof overriddenFrom === "number";
   const isManual = !!manualMark;
@@ -423,7 +475,8 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
         onMouseLeave={handleMouseLeave}
         onFocus={handleMouseEnter}
         onBlur={handleMouseLeave}
-        title={hasDetail ? undefined : band.label}
+        title={hasDetail ? undefined : `${word} · ${score}%`}
+        aria-label={`${label ? `${label}: ` : ""}${word}, ${score}%`}
         style={{
           display: "inline-flex",
           alignItems: "center",
@@ -431,16 +484,25 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
           padding: "3px 9px",
           whiteSpace: "nowrap",
           borderRadius: 999,
-          border: `1px solid ${band.border}`,
-          background: band.bg,
-          color: band.fg,
+          border: `1px solid ${style.border}`,
+          background: style.bg,
+          color: style.fg,
           fontSize: 12.5,
           fontWeight: 600,
           cursor: hasDetail ? "pointer" : "default",
           lineHeight: 1.4,
         }}
       >
-        {label ? `${label} ${score}` : score}
+        {label && <span>{label}</span>}
+        {/* The verdict, then how sure of it. The mark is set in a weight and
+            size of its own so it reads as a symbol rather than as the first
+            character of the number beside it. */}
+        <span aria-hidden="true" style={{ fontSize: 15, lineHeight: 1, fontWeight: 700 }}>
+          {style.mark}
+        </span>
+        <span style={{ fontSize: 11, fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
+          ({score}%)
+        </span>
         {hasPendingSuggestion && (
           // A correction nobody hovers over is a correction nobody applies.
           // The dot is what makes a fixable row findable by eye down a column
@@ -451,7 +513,7 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
               width: 6,
               height: 6,
               borderRadius: "50%",
-              background: band.fg,
+              background: style.fg,
             }}
           />
         )}
@@ -527,8 +589,8 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
                 marginBottom: 8,
               }}
             >
-              <span style={{ fontWeight: 600, color: band.fg }}>
-                {score} · {band.label}
+              <span style={{ fontWeight: 600, color: style.fg }}>
+                {score}% · {word}
               </span>
               {checkedAt && (
                 <span style={{ fontSize: 11.5, color: "#6b7280" }}>

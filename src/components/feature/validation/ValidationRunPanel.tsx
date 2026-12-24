@@ -91,9 +91,6 @@ const POLL_MS = 3000;
  */
 const MAX_ENHANCEMENT_FIELDS = 25;
 
-/** The API truncates past this; the counter says so before it happens. */
-const MAX_INSTRUCTION_LENGTH = 4000;
-
 /**
  * A numbered step heading — "1 · What do you want to do?".
  *
@@ -206,11 +203,43 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     setCheckType(initialCheck);
   }, [isOpen, initialCheck, mode]);
 
+  /**
+   * The chosen check, folded shut.
+   *
+   * Only ever the chosen one: the others are shut already, because their
+   * settings belong to a run that is not about to happen. Held as the check's
+   * own key rather than as a flag so that picking a different check cannot
+   * leave the new one collapsed because the old one was.
+   */
+  const [collapsedCheck, setCollapsedCheck] = useState<ValidationCheckType | null>(null);
+
   const [briefId, setBriefId] = useState<number | null>(null);
   /** The columns a Customisable Data Enhancement run can be pointed at. */
   const [enhancementFields, setEnhancementFields] = useState<EnhancementField[]>([]);
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
+
+  // ---------- What the Data Integrity check is pointed at ----------
+  //
+  // The same two things the enrichment check saves — a column list and a
+  // sentence — but they mean something close to the opposite: these are the
+  // columns the check *judges*, not the columns it fills. Kept in their own
+  // state for exactly that reason. Both checks live in the same panel, and a
+  // selection carried from one into the other would quietly change what a run
+  // does rather than only which columns it covers.
+  //
+  // Every column ticked is the starting point, which is the run the check has
+  // always done. Unticking is how it is narrowed.
+  const [integrityFields, setIntegrityFields] = useState<string[]>([]);
+  const [integrityInstructions, setIntegrityInstructions] = useState("");
+  const [integrityPresets, setIntegrityPresets] = useState<EnrichmentPreset[]>([]);
+  const [integrityPresetId, setIntegrityPresetId] = useState<number | null>(null);
+  const [isSavingIntegrityPreset, setIsSavingIntegrityPreset] = useState(false);
+  const [integrityPresetError, setIntegrityPresetError] = useState<string | null>(null);
+  const [integrityNotice, setIntegrityNotice] = useState<string | null>(null);
+  /** The name as typed, while a new preset is being written. Null when none is. */
+  const [newIntegrityPresetName, setNewIntegrityPresetName] = useState<string | null>(null);
+  const [newIntegrityPresetIsSystem, setNewIntegrityPresetIsSystem] = useState(false);
 
   /**
    * Keep a copy of every value this run replaces, under an "Original ..."
@@ -411,7 +440,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
   useEffect(() => {
     if (!isOpen || !clientId) return;
-    if (checkType !== "data_enhancement") return;
+    // Both column-driven checks read this list. The integrity check shows
+    // only the contact's own columns out of it, but it is the same fetch and
+    // the same keys, so asking twice would be two requests for one answer.
+    if (checkType !== "data_enhancement" && checkType !== "data_integrity") return;
 
     const requestId = ++fieldsRequestRef.current;
     setIsLoadingFields(true);
@@ -496,7 +528,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           appliedDefaultRef.current = true;
           lastPresetRef.current = fallback.id;
           setSelectedFields(fallback.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
-          setInstructions((fallback.instructions ?? "").slice(0, MAX_INSTRUCTION_LENGTH));
+          setInstructions(fallback.instructions ?? "");
           setPreserveOriginals(fallback.keepOriginal);
           setActivePresetId(fallback.id);
         }
@@ -506,6 +538,68 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         }
       } finally {
         if (presetsRequestRef.current === requestId) setIsLoadingPresets(false);
+      }
+    })();
+  }, [isOpen, clientId, checkType]);
+
+  // ---------- The Data Integrity check's presets ----------
+  //
+  // A separate list from the enrichment presets, fetched separately, because
+  // the server keeps them apart: a column list saved for one check would be
+  // nonsense read as the other's.
+
+  const integrityPresetsRequestRef = useRef(0);
+
+  /** The default is applied once per opening, as the enrichment one is. */
+  const appliedIntegrityDefaultRef = useRef(false);
+  /**
+   * Whether the user has touched this check's form in this opening.
+   *
+   * Two things arrive late and both want to fill the form in — the column
+   * list, which seeds it with the whole record, and the default preset. Either
+   * landing on top of a selection someone has already made would undo a
+   * decision they watched themselves make, so both ask this first.
+   */
+  const integrityTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!isOpen) {
+      appliedIntegrityDefaultRef.current = false;
+      integrityTouchedRef.current = false;
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !clientId) return;
+    if (checkType !== "data_integrity") return;
+
+    const requestId = ++integrityPresetsRequestRef.current;
+
+    (async () => {
+      try {
+        const saved = await fetchEnrichmentPresets(clientId, "data_integrity");
+
+        if (integrityPresetsRequestRef.current !== requestId) return;
+
+        setIntegrityPresets(saved);
+
+        // The account's own default wins over the shared one, which stands in
+        // only for an account that has not chosen a default of its own.
+        const fallback =
+          saved.find((preset) => preset.isDefault && !preset.isSystem) ??
+          saved.find((preset) => preset.isDefault);
+
+        // Only over an untouched form: a user who has already unticked three
+        // columns must not watch the selection be replaced by a late reply.
+        if (fallback && !appliedIntegrityDefaultRef.current && !integrityTouchedRef.current) {
+          appliedIntegrityDefaultRef.current = true;
+          setIntegrityPresetId(fallback.id);
+          setIntegrityFields(fallback.fields);
+          setIntegrityInstructions(fallback.instructions ?? "");
+        }
+      } catch (loadError: any) {
+        if (integrityPresetsRequestRef.current === requestId) {
+          setError(loadError?.message ?? "The presets could not be loaded.");
+        }
       }
     })();
   }, [isOpen, clientId, checkType]);
@@ -522,6 +616,190 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    */
   const canEditPreset = (preset: EnrichmentPreset) => !preset.isSystem || isAdmin;
 
+  // ---------- The Data Integrity check's columns ----------
+
+  /**
+   * The columns this check can be pointed at: the contact's own, never the
+   * account's custom attributes.
+   *
+   * It judges the standard record — whether a name is contaminated, whether an
+   * email and a website disagree — and an attribute an account invented is not
+   * something it has a rule for. The server drops them from this check too, so
+   * offering them here would be offering a run that quietly did less than the
+   * panel said it would.
+   */
+  const integrityColumns = useMemo(
+    () => enhancementFields.filter((field) => !field.isCustom),
+    [enhancementFields]
+  );
+
+  /** The two boxes the picker draws: the person, then their employer. */
+  const integrityGroups = useMemo(() => {
+    // The same split the enrichment picker makes, and deliberately the same
+    // rule: a column belongs to the employer if it is named for the company
+    // or is the website, which is the company's.
+    const isCompany = (key: string) => key.startsWith("company") || key === "website";
+
+    return [
+      {
+        key: "contact" as const,
+        title: "Contact",
+        note: "About the person",
+        items: integrityColumns.filter((field) => !isCompany(field.key)),
+      },
+      {
+        key: "company" as const,
+        title: "Company",
+        note: "About their employer",
+        items: integrityColumns.filter((field) => isCompany(field.key)),
+      },
+    ].filter((group) => group.items.length > 0);
+  }, [integrityColumns]);
+
+  /**
+   * Starts the form on the whole record.
+   *
+   * The check's own history is the reason: before it could be narrowed it read
+   * every column, so that — not an empty picker — is what "I have not chosen
+   * anything" has always meant here. A default preset, when there is one,
+   * lands on top of this.
+   */
+  useEffect(() => {
+    if (integrityColumns.length === 0) return;
+    if (integrityTouchedRef.current) return;
+    if (integrityFields.length > 0) return;
+
+    setIntegrityFields(integrityColumns.map((field) => field.key));
+  }, [integrityColumns, integrityFields.length]);
+
+  const toggleIntegrityField = (key: string) => {
+    integrityTouchedRef.current = true;
+    setIntegrityNotice(null);
+
+    setIntegrityFields((current) =>
+      current.includes(key)
+        ? current.filter((chosen) => chosen !== key)
+        : [...current, key]
+    );
+  };
+
+  /** Ticks or clears a whole box at once, from its heading. */
+  const toggleIntegrityGroup = (keys: string[], on: boolean) => {
+    integrityTouchedRef.current = true;
+    setIntegrityNotice(null);
+
+    setIntegrityFields((current) =>
+      on
+        ? [...current, ...keys.filter((key) => !current.includes(key))]
+        : current.filter((chosen) => !keys.includes(chosen))
+    );
+  };
+
+  const activeIntegrityPreset = useMemo(
+    () => integrityPresets.find((preset) => preset.id === integrityPresetId) ?? null,
+    [integrityPresets, integrityPresetId]
+  );
+
+  /**
+   * Whether the form still matches the preset it was filled from. A preset
+   * that has been edited on screen is no longer the thing it names, so the
+   * picker says "Custom" rather than going on claiming to be it.
+   */
+  const integrityMatchesPreset = useMemo(() => {
+    if (!activeIntegrityPreset) return false;
+
+    const saved = [...activeIntegrityPreset.fields].sort();
+    const now = [...integrityFields].sort();
+
+    return (
+      saved.length === now.length &&
+      saved.every((key, index) => key === now[index]) &&
+      (activeIntegrityPreset.instructions ?? "").trim() === integrityInstructions.trim()
+    );
+  }, [activeIntegrityPreset, integrityFields, integrityInstructions]);
+
+  /** Fills the form from a preset. Nothing is run — that is still a click away. */
+  const applyIntegrityPreset = (preset: EnrichmentPreset | null) => {
+    integrityTouchedRef.current = true;
+    setIntegrityPresetError(null);
+    setIntegrityNotice(null);
+    setNewIntegrityPresetName(null);
+    setIntegrityPresetId(preset?.id ?? null);
+
+    if (!preset) return;
+
+    setIntegrityFields(
+      preset.fields.length > 0
+        ? preset.fields
+        : integrityColumns.map((field) => field.key)
+    );
+    setIntegrityInstructions(preset.instructions ?? "");
+  };
+
+  /**
+   * Saves the columns and the sentence on screen, either as a new preset or
+   * over the one they came from.
+   */
+  const saveIntegrityPreset = async (asNew: boolean) => {
+    const existing = asNew ? null : activeIntegrityPreset;
+    const name = asNew ? (newIntegrityPresetName ?? "").trim() : existing?.name.trim() ?? "";
+
+    if (!name) {
+      setIntegrityPresetError("Give the preset a name.");
+      return;
+    }
+
+    if (integrityFields.length === 0) {
+      setIntegrityPresetError("Tick at least one column for this preset to check.");
+      return;
+    }
+
+    setIntegrityPresetError(null);
+    setIsSavingIntegrityPreset(true);
+
+    try {
+      const saved = await saveEnrichmentPreset(clientId, {
+        id: existing?.id ?? undefined,
+        checkType: "data_integrity",
+        name,
+        description: existing?.description ?? null,
+        // Refused by the server for anyone but an admin, so the flag is sent
+        // as what it is — a request — rather than as the decision.
+        isSystem: isAdmin ? (asNew ? newIntegrityPresetIsSystem : !!existing?.isSystem) : false,
+        fields: integrityFields,
+        instructions: integrityInstructions.trim() || null,
+        // Which preset is the default is a separate decision, and editing the
+        // columns of the default one must not quietly demote it.
+        isDefault: existing?.isDefault ?? false,
+        updatedBy: String(clientId),
+      });
+
+      setIntegrityPresets((current) => {
+        const without = current.filter((preset) => preset.id !== saved.id);
+
+        const rest = saved.isDefault
+          ? without.map((preset) => ({ ...preset, isDefault: false }))
+          : without;
+
+        return [...rest, saved].sort(
+          (a, b) =>
+            Number(b.isDefault) - Number(a.isDefault) ||
+            Number(b.isSystem) - Number(a.isSystem) ||
+            a.name.localeCompare(b.name)
+        );
+      });
+
+      setIntegrityPresetId(saved.id);
+      setNewIntegrityPresetName(null);
+      setNewIntegrityPresetIsSystem(false);
+      setIntegrityNotice(asNew ? `“${saved.name}” created.` : `“${saved.name}” updated.`);
+    } catch (saveError: any) {
+      setIntegrityPresetError(saveError?.message ?? "The preset could not be saved.");
+    } finally {
+      setIsSavingIntegrityPreset(false);
+    }
+  };
+
   /** No preset applied: the columns and instruction belong to this run alone. */
   const isCustomSelection = activePresetId === null;
 
@@ -537,7 +815,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     lastPresetRef.current = preset.id;
     setActivePresetId(preset.id);
     setSelectedFields(preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
-    setInstructions((preset.instructions ?? "").slice(0, MAX_INSTRUCTION_LENGTH));
+    setInstructions(preset.instructions ?? "");
     setPreserveOriginals(preset.keepOriginal);
   };
 
@@ -567,7 +845,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     setEditorDescription(preset?.description ?? "");
     setEditorIsSystem(!!preset?.isSystem);
     setEditorFields(preset ? preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS) : []);
-    setEditorInstructions((preset?.instructions ?? "").slice(0, MAX_INSTRUCTION_LENGTH));
+    setEditorInstructions(preset?.instructions ?? "");
     setEditorKeepOriginal(preset ? preset.keepOriginal : true);
     setEditorSearch("");
     setEditorGroupFilter("all");
@@ -704,6 +982,142 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    * change a word of it, who has the description to tell the briefs apart.
    */
   const briefTextIsHidden = !!activeBrief?.isSystem && !isAdmin;
+
+  // ---------- The brief, written where it is chosen ----------
+  //
+  // The card holds the brief itself rather than its name and a paragraph
+  // nobody can touch: the wording *is* the check, so the place to fix a line
+  // of it is the place it is about to be run from.
+  //
+  // The draft is state of its own rather than the brief object. A brief is
+  // shared by every run that uses it, so an edit abandoned halfway — by
+  // switching briefs, switching checks or closing the panel — has to leave
+  // the saved one exactly as it was.
+
+  const [briefDraftName, setBriefDraftName] = useState("");
+  const [briefDraftDescription, setBriefDraftDescription] = useState("");
+  const [briefDraftText, setBriefDraftText] = useState("");
+  /** True while the card is writing a brief that does not exist yet. */
+  const [isWritingNewBrief, setIsWritingNewBrief] = useState(false);
+  const [briefDraftError, setBriefDraftError] = useState<string | null>(null);
+
+  // Refilled from whichever brief is chosen, and from a save's reply, which
+  // is what puts the server's trimming on screen rather than what was typed.
+  useEffect(() => {
+    if (isWritingNewBrief) return;
+
+    setBriefDraftName(activeBrief?.name ?? "");
+    setBriefDraftDescription(activeBrief?.description ?? "");
+    setBriefDraftText(activeBrief?.briefText ?? "");
+    setBriefDraftError(null);
+  }, [activeBrief, isWritingNewBrief]);
+
+  /** Whether there is anything to save: a new brief, or an edited one. */
+  const briefDraftIsDirty =
+    isWritingNewBrief ||
+    (!!activeBrief &&
+      (briefDraftName.trim() !== activeBrief.name.trim() ||
+        briefDraftDescription.trim() !== (activeBrief.description ?? "").trim() ||
+        briefDraftText.trim() !== activeBrief.briefText.trim()));
+
+  /** Empties the card's fields for a brief that does not exist yet. */
+  const startNewBrief = () => {
+    setIsWritingNewBrief(true);
+    setBriefDraftName("");
+    setBriefDraftDescription("");
+    setBriefDraftText("");
+    setBriefDraftError(null);
+    setBriefNotice(null);
+  };
+
+  /** Back to whichever brief is chosen, losing whatever was typed over it. */
+  const cancelBriefDraft = () => {
+    setIsWritingNewBrief(false);
+    setBriefDraftName(activeBrief?.name ?? "");
+    setBriefDraftDescription(activeBrief?.description ?? "");
+    setBriefDraftText(activeBrief?.briefText ?? "");
+    setBriefDraftError(null);
+  };
+
+  /**
+   * Stores the card's brief: a new one, or an edit to the one being run.
+   *
+   * An edit reaches every run that uses the brief, which is the point of a
+   * brief and also the reason a system one is admin-only — the server refuses
+   * either way, and the card hides the fields rather than offering a save it
+   * knows will come back a 403.
+   */
+  const saveBriefDraft = async () => {
+    const name = briefDraftName.trim();
+    const description = briefDraftDescription.trim();
+    const text = briefDraftText.trim();
+
+    if (!name) {
+      setBriefDraftError("Give the brief a name.");
+      return;
+    }
+
+    if (!description) {
+      setBriefDraftError(
+        "Describe what this brief is for — the description is what users read when they pick it."
+      );
+      return;
+    }
+
+    if (!text) {
+      setBriefDraftError(
+        "Write the criteria themselves: who belongs in the audience, and who does not."
+      );
+      return;
+    }
+
+    const edited = isWritingNewBrief ? null : activeBrief;
+
+    setBriefDraftError(null);
+    setIsSavingBrief(true);
+
+    try {
+      const saved = await saveBrief(clientId, {
+        id: edited?.id ?? undefined,
+        name,
+        description,
+        // A brief written from this card belongs to the account. Promoting one
+        // to a system brief is a decision with its own tick box, under Manage
+        // briefs, rather than something a quick edit can do by accident.
+        isSystem: isAdmin ? !!edited?.isSystem : false,
+        briefText: text,
+        isDefault: edited?.isDefault ?? false,
+        updatedBy: String(clientId),
+      });
+
+      setBriefs((current) => {
+        const without = current.filter((brief) => brief.id !== saved.id);
+
+        // The server clears the flag on whatever else held it, so this list
+        // has to as well — otherwise two rows would wear the default mark.
+        const rest = saved.isDefault
+          ? without.map((brief) => ({ ...brief, isDefault: false }))
+          : without;
+
+        return [...rest, saved].sort(
+          (a, b) =>
+            Number(b.isDefault) - Number(a.isDefault) ||
+            Number(b.isSystem) - Number(a.isSystem) ||
+            a.name.localeCompare(b.name)
+        );
+      });
+
+      // A new brief is the one the run will use: writing one and then having
+      // to find it in the dropdown is a step with no decision in it.
+      setIsWritingNewBrief(false);
+      setBriefId(saved.id);
+      setBriefNotice(edited ? `“${saved.name}” updated.` : `“${saved.name}” created.`);
+    } catch (saveError: any) {
+      setBriefDraftError(saveError?.message ?? "The brief could not be saved.");
+    } finally {
+      setIsSavingBrief(false);
+    }
+  };
 
   /** Opens the editor on a copy of a brief, or on a blank one. */
   const openBriefEditor = (brief: ContactFitBrief | null, from: "choose" | "manage") => {
@@ -975,9 +1389,19 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         contactIds,
         briefId: selected?.requiresBrief ? briefId : null,
         // Sent only for the check that reads them, so a stale selection left
-        // behind by switching checks cannot travel with a different run.
-        fields: selected?.requiresFields ? selectedFields : undefined,
-        instructions: selected?.requiresFields ? instructions.trim() || null : undefined,
+        // behind by switching checks cannot travel with a different run. The
+        // two column-driven checks keep separate state for exactly this
+        // reason, and each run carries its own.
+        fields: selected?.requiresFields
+          ? selectedFields
+          : checkType === "data_integrity"
+            ? integrityFields
+            : undefined,
+        instructions: selected?.requiresFields
+          ? instructions.trim() || null
+          : checkType === "data_integrity"
+            ? integrityInstructions.trim() || null
+            : undefined,
         // Travels with the run rather than with the accept: the copy can only
         // be taken at the moment a value is replaced, which is a click the
         // user makes later, from the grid, where this panel is long closed.
@@ -1252,7 +1676,11 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     (!selected?.requiresBrief || !!briefId) &&
     // A run with no columns has nothing to ask for, and the API refuses it -
     // so the button says so before the click rather than after it.
-    (!selected?.requiresFields || selectedFields.length > 0);
+    (!selected?.requiresFields || selectedFields.length > 0) &&
+    // The integrity check is never sent an empty list: the server reads one
+    // as "the whole record", so a user who had just cleared every box would
+    // get the widest run of all back from the narrowest selection.
+    (checkType !== "data_integrity" || integrityFields.length > 0);
 
   const progress = useMemo(() => {
     if (!job || job.contactCount === 0) return 0;
@@ -1263,7 +1691,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const contactCount = contactIds.length;
   const plural = contactCount === 1 ? "" : "s";
   const needsFields = !!selected?.requiresFields;
-  const noFieldsYet = needsFields && selectedFields.length === 0;
+  const noFieldsYet =
+    (needsFields && selectedFields.length === 0) ||
+    (checkType === "data_integrity" && integrityFields.length === 0);
 
   /**
    * The preset section only exists for the check that has presets, so every
@@ -2407,18 +2837,12 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                 Additional instructions{" "}
                 <span style={{ fontWeight: 400, color: "#56625a" }}>— optional</span>
               </label>
-
-              <span style={{ fontSize: 12, color: "#56625a" }}>
-                {instructions.length} / {MAX_INSTRUCTION_LENGTH}
-              </span>
             </div>
 
             <textarea
               id="enrich-instructions"
               value={instructions}
-              onChange={(e) =>
-                setInstructions(e.target.value.slice(0, MAX_INSTRUCTION_LENGTH))
-              }
+              onChange={(e) => setInstructions(e.target.value)}
               disabled={isRunning}
               rows={7}
               placeholder={
@@ -2789,18 +3213,12 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               Additional instructions{" "}
               <span style={{ fontWeight: 400, color: "#56625a" }}>— optional</span>
             </label>
-
-            <span style={{ fontSize: 12, color: "#56625a" }}>
-              {editorInstructions.length} / {MAX_INSTRUCTION_LENGTH}
-            </span>
           </div>
 
           <textarea
             id="preset-editor-instructions"
             value={editorInstructions}
-            onChange={(e) =>
-              setEditorInstructions(e.target.value.slice(0, MAX_INSTRUCTION_LENGTH))
-            }
+            onChange={(e) => setEditorInstructions(e.target.value)}
             rows={9}
             placeholder="Tell the AI how to research these columns."
             style={{
@@ -4800,12 +5218,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       </div>
     ) : null;
 
-  /** The "2 · …" heading over the validate panel's settings column. */
-  // Target Audience Match is not here: its brief has a section of its own,
-  // with the tabs over it, rather than a picker in this column.
-  const validateConfigTitle =
-    checkType === "data_integrity" ? "What gets checked" : "How it works";
-
   /** Which columns of the record a check reads, as chips. */
   const renderFieldsUsed = (fields: string[]) => (
     <div
@@ -4845,76 +5257,24 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    * The validate panel's left column: what this particular check needs from
    * the user, or — where it needs nothing — what it is about to look at.
    */
-  const renderValidateConfig = () => {
-    // Keyed off the check itself rather than off `selected`, which is null
-    // for the moment before the check list arrives — long enough to show the
-    // wrong check's settings under the right check's heading.
-    if (checkType === "data_integrity") {
-      // What "complete, clean and logically consistent" comes down to on a
-      // record. Duplicates are the one item not left to the model: they are
-      // an exact comparison across the whole selection, made in code.
-      const items = [
-        "Fields that are missing",
-        "Generic or malformed email addresses",
-        "Contaminated names and job titles",
-        "Website and email domains that disagree",
-        "Duplicate records in this selection",
-      ];
+  /**
+   * The card body for a check with nothing to set: what it is about to do,
+   * and which columns of the record it reads to do it.
+   *
+   * The two checks that *are* configurable have bodies of their own. This is
+   * what is left — a check whose subject is fixed, where the only useful
+   * thing to show is what fixed means.
+   */
+  const renderValidateConfig = () => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "#1f2a1f" }}>
+        Looks for current public evidence that each person still works at the company on
+        their record, in that role.
+      </p>
 
-      return (
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            border: "1px solid #dfe6dc",
-            borderRadius: 10,
-            overflow: "hidden",
-          }}
-        >
-          {items.map((item, index) => (
-            <div
-              key={item}
-              style={{
-                display: "flex",
-                gap: 10,
-                alignItems: "flex-start",
-                padding: "12px 14px",
-                borderTop: index === 0 ? "none" : "1px solid #eef1ec",
-              }}
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="#2e7d32"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                style={{ flexShrink: 0, marginTop: 2 }}
-              >
-                <path d="M5 12.5l4.5 4.5L19 7.5" />
-              </svg>
-
-              <span style={{ fontSize: 13, lineHeight: 1.5, color: "#1f2a1f" }}>{item}</span>
-            </div>
-          ))}
-        </div>
-      );
-    }
-
-    return (
-      <>
-        <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: "#1f2a1f" }}>
-          Looks for current public evidence that each person still works at the company on
-          their record, in that role.
-        </p>
-
-        {renderFieldsUsed(["Full name", "Company", "Job title"])}
-      </>
-    );
-  };
+      {renderFieldsUsed(["Full name", "Company", "Job title"])}
+    </div>
+  );
 
   /** The validate panel's right column: what the run leaves behind. */
   const renderValidateContext = () => (
@@ -4954,6 +5314,663 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     </>
   );
 
+  /** A label over a control inside a check's card. */
+  const cardLabelStyle: React.CSSProperties = {
+    fontSize: 12.5,
+    fontWeight: 600,
+    color: "#26392b",
+  };
+
+  /** The hint beside one, naming where the text ends up. */
+  const cardHintStyle: React.CSSProperties = {
+    fontSize: 11.5,
+    fontWeight: 400,
+    color: "#7b8a7e",
+  };
+
+  const cardRowStyle: React.CSSProperties = {
+    display: "flex",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: 10,
+  };
+
+  const cardFieldStyle: React.CSSProperties = {
+    width: "100%",
+    padding: "10px 12px",
+    borderRadius: 10,
+    border: "1px solid #cfd9cb",
+    fontFamily: "inherit",
+    fontSize: 13,
+    lineHeight: 1.55,
+    color: "#1f2a1f",
+    background: "#fff",
+    boxSizing: "border-box",
+  };
+
+  const cardSelectStyle: React.CSSProperties = {
+    height: 42,
+    padding: "0 10px",
+    borderRadius: 10,
+    border: "1px solid #cfd9cb",
+    fontFamily: "inherit",
+    fontSize: 13.5,
+    color: "#1f2a1f",
+    boxSizing: "border-box",
+  };
+
+  /** A line of feedback under a card's controls: a save, or a refusal. */
+  const renderCardNote = (text: string, tone: "ok" | "bad") => (
+    <span
+      style={{
+        fontSize: 12,
+        lineHeight: 1.5,
+        color: tone === "bad" ? "#b91c1c" : "#2b6c2e",
+      }}
+    >
+      {text}
+    </span>
+  );
+
+  /**
+   * The Data Integrity check's own settings, inside its card: which saved
+   * preset, which columns of the record it judges, and anything the user
+   * wants to add in their own words.
+   */
+  const renderIntegrityConfig = () => {
+    const systemPresets = integrityPresets.filter((preset) => preset.isSystem);
+    const accountPresets = integrityPresets.filter((preset) => !preset.isSystem);
+
+    const total = integrityColumns.length;
+    const chosen = integrityFields.length;
+    const everyColumn = total > 0 && chosen >= total;
+
+    const writingNew = newIntegrityPresetName !== null;
+    const canSaveOver =
+      !!activeIntegrityPreset &&
+      canEditPreset(activeIntegrityPreset) &&
+      !integrityMatchesPreset &&
+      !writingNew;
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        {/* ---------- Which preset ---------- */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={cardRowStyle}>
+            <span style={cardLabelStyle}>Preset</span>
+
+            {!writingNew && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => {
+                  setNewIntegrityPresetName("");
+                  setNewIntegrityPresetIsSystem(false);
+                  setIntegrityPresetError(null);
+                  setIntegrityNotice(null);
+                }}
+                style={linkButtonStyle(isRunning)}
+              >
+                + New preset
+              </button>
+            )}
+          </div>
+
+          <select
+            value={integrityPresetId ?? ""}
+            aria-label="Preset"
+            disabled={isRunning || writingNew}
+            onChange={(e) =>
+              applyIntegrityPreset(
+                integrityPresets.find(
+                  (preset) => preset.id === Number(e.target.value)
+                ) ?? null
+              )
+            }
+            style={{
+              ...cardSelectStyle,
+              background: isRunning || writingNew ? "#f6f8f5" : "#fff",
+              cursor: isRunning || writingNew ? "not-allowed" : "pointer",
+            }}
+          >
+            {/* No preset is a real answer here rather than an empty one: the
+                check has a subject of its own, so the columns on screen are a
+                complete setting whether or not anything saved matches them. */}
+            <option value="">Custom — this run only</option>
+
+            {systemPresets.length > 0 && (
+              <optgroup label="System presets">
+                {systemPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                    {preset.isDefault ? " · default" : ""}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+
+            {accountPresets.length > 0 && (
+              <optgroup label="Account presets">
+                {accountPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.name}
+                    {preset.isDefault ? " · default" : ""}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+
+          {activeIntegrityPreset?.description && !writingNew && (
+            <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
+              {activeIntegrityPreset.description}
+              {activeIntegrityPreset.isSystem && " · Managed by admin"}
+            </p>
+          )}
+
+          {/* A preset that has been edited on screen is no longer the thing it
+              names, and the two ways out of that are the two buttons. */}
+          {!integrityMatchesPreset && !!activeIntegrityPreset && !writingNew && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12, color: "#7b8a7e" }}>
+                Edited since it was loaded.
+              </span>
+
+              {canSaveOver && (
+                <button
+                  type="button"
+                  disabled={isRunning || isSavingIntegrityPreset}
+                  onClick={() => void saveIntegrityPreset(false)}
+                  style={linkButtonStyle(isRunning || isSavingIntegrityPreset)}
+                >
+                  {isSavingIntegrityPreset ? "Saving…" : "Save changes"}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={isRunning || isSavingIntegrityPreset}
+                onClick={() => applyIntegrityPreset(activeIntegrityPreset)}
+                style={linkButtonStyle(isRunning || isSavingIntegrityPreset)}
+              >
+                Undo
+              </button>
+            </div>
+          )}
+
+          {/* ---------- Naming a new one ---------- */}
+          {writingNew && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+                padding: 12,
+                borderRadius: 10,
+                border: "1px solid #dceadd",
+                background: "#f7faf6",
+              }}
+            >
+              <input
+                type="text"
+                value={newIntegrityPresetName ?? ""}
+                aria-label="Preset name"
+                placeholder="Preset name"
+                autoFocus
+                disabled={isSavingIntegrityPreset}
+                onChange={(e) => setNewIntegrityPresetName(e.target.value)}
+                style={cardFieldStyle}
+              />
+
+              {/* Refused by the server for anyone else, so it is only offered
+                  to someone it would work for. */}
+              {isAdmin && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={newIntegrityPresetIsSystem}
+                    disabled={isSavingIntegrityPreset}
+                    onChange={(e) => setNewIntegrityPresetIsSystem(e.target.checked)}
+                    style={{ width: 15, height: 15, marginTop: 2, accentColor: "#2e7d32" }}
+                  />
+
+                  <span style={{ fontSize: 12.5, color: "#3d473f" }}>
+                    System preset{" "}
+                    <span style={cardHintStyle}>Shared with every account.</span>
+                  </span>
+                </label>
+              )}
+
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={isSavingIntegrityPreset}
+                  onClick={() => void saveIntegrityPreset(true)}
+                  style={{
+                    ...defaultButtonStyle,
+                    height: 36,
+                    padding: "0 14px",
+                    fontSize: 13,
+                    cursor: isSavingIntegrityPreset ? "not-allowed" : "pointer",
+                    opacity: isSavingIntegrityPreset ? 0.6 : 1,
+                  }}
+                >
+                  {isSavingIntegrityPreset ? "Saving…" : "Save preset"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSavingIntegrityPreset}
+                  onClick={() => {
+                    setNewIntegrityPresetName(null);
+                    setIntegrityPresetError(null);
+                  }}
+                  style={{
+                    ...lessPriorityButtonStyle,
+                    height: 36,
+                    padding: "0 14px",
+                    fontSize: 13,
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {integrityPresetError && renderCardNote(integrityPresetError, "bad")}
+          {integrityNotice && !integrityPresetError && renderCardNote(integrityNotice, "ok")}
+        </div>
+
+        {/* ---------- Which columns ---------- */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={cardRowStyle}>
+            <span style={cardLabelStyle}>
+              Fields to validate{" "}
+              <span style={cardHintStyle}>
+                ({chosen}/{total || chosen})
+              </span>
+            </span>
+
+            <button
+              type="button"
+              disabled={isRunning || total === 0}
+              onClick={() => {
+                integrityTouchedRef.current = true;
+                setIntegrityNotice(null);
+                setIntegrityFields(
+                  everyColumn ? [] : integrityColumns.map((field) => field.key)
+                );
+              }}
+              style={linkButtonStyle(isRunning || total === 0)}
+            >
+              {everyColumn ? "Clear all" : "Select all"}
+            </button>
+          </div>
+
+          {total === 0 ? (
+            <span style={{ fontSize: 12.5, color: "#7b8a7e" }}>
+              {isLoadingFields ? "Loading columns…" : "The column list is empty."}
+            </span>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(min(210px, 100%), 1fr))",
+                gap: 10,
+              }}
+            >
+              {integrityGroups.map((group) => {
+                const keys = group.items.map((field) => field.key);
+                const all = keys.every((key) => integrityFields.includes(key));
+                const some = !all && keys.some((key) => integrityFields.includes(key));
+
+                return (
+                  <div
+                    key={group.key}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 7,
+                      padding: 12,
+                      borderRadius: 10,
+                      border: "1px solid #dfe6dc",
+                      background: "#fff",
+                    }}
+                  >
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        cursor: isRunning ? "not-allowed" : "pointer",
+                      }}
+                      title={group.note}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={all}
+                        // Half a box is its own state: without it a group with
+                        // three of seven ticked reads as none ticked.
+                        ref={(node) => {
+                          if (node) node.indeterminate = some;
+                        }}
+                        disabled={isRunning}
+                        onChange={() => toggleIntegrityGroup(keys, !all)}
+                        style={{ width: 15, height: 15, accentColor: "#2e7d32" }}
+                      />
+
+                      <span style={{ fontSize: 13, fontWeight: 600, color: "#1f2a1f" }}>
+                        {group.title}
+                      </span>
+
+                      <span style={cardHintStyle}>{group.note}</span>
+                    </label>
+
+                    {group.items.map((field) => (
+                      <label
+                        key={field.key}
+                        title={field.description || undefined}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          paddingLeft: 2,
+                          cursor: isRunning ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={integrityFields.includes(field.key)}
+                          disabled={isRunning}
+                          onChange={() => toggleIntegrityField(field.key)}
+                          style={{ width: 15, height: 15, accentColor: "#2e7d32" }}
+                        />
+
+                        <span style={{ fontSize: 12.5, color: "#3d473f" }}>{field.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {chosen === 0 && total > 0 && (
+            <span style={{ fontSize: 12, lineHeight: 1.5, color: "#b45309" }}>
+              Tick at least one column. A check with none has nothing to look at.
+            </span>
+          )}
+        </div>
+
+        {/* ---------- Anything else, in their own words ---------- */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <label htmlFor="integrity-instructions" style={cardLabelStyle}>
+            Special instructions <span style={cardHintStyle}>— optional</span>
+          </label>
+
+          <textarea
+            id="integrity-instructions"
+            value={integrityInstructions}
+            disabled={isRunning}
+            onChange={(e) => {
+              integrityTouchedRef.current = true;
+              setIntegrityNotice(null);
+              setIntegrityInstructions(e.target.value);
+            }}
+            rows={4}
+            placeholder="For example, ignore N/A in Country/address."
+            style={{
+              ...cardFieldStyle,
+              background: isRunning ? "#f6f8f5" : "#fff",
+              resize: "vertical",
+            }}
+          />
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * The Target Audience Match check's card: which brief scores the contacts,
+   * and the brief itself, open for editing where it is about to be used.
+   */
+  const renderBriefConfig = () => {
+    const accountBriefs = briefs.filter((brief) => !brief.isSystem);
+    const systemBriefs = briefs.filter((brief) => brief.isSystem);
+
+    const editable = isWritingNewBrief || (!!activeBrief && canEditBrief(activeBrief));
+    const locked = isRunning || isSavingBrief;
+
+    if (briefs.length === 0 && !isWritingNewBrief) {
+      return (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            gap: 12,
+            padding: 14,
+            borderRadius: 10,
+            border: "1px dashed #cfd9cb",
+          }}
+        >
+          <span style={{ fontSize: 12.5, lineHeight: 1.55, color: "#56625a" }}>
+            No briefs yet. Target Audience Match scores every contact against one —
+            which companies belong in the audience, and which job titles — so write the
+            first one before running the check.
+          </span>
+
+          <button
+            type="button"
+            onClick={startNewBrief}
+            disabled={isRunning}
+            style={{
+              ...defaultButtonStyle,
+              height: 38,
+              padding: "0 15px",
+              fontSize: 13,
+              cursor: isRunning ? "not-allowed" : "pointer",
+              opacity: isRunning ? 0.5 : 1,
+            }}
+          >
+            + New brief
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div style={cardRowStyle}>
+            <span style={cardLabelStyle}>Targeting brief</span>
+
+            {!isWritingNewBrief && (
+              <button
+                type="button"
+                disabled={locked}
+                onClick={startNewBrief}
+                style={linkButtonStyle(locked)}
+              >
+                + New brief
+              </button>
+            )}
+          </div>
+
+          <select
+            value={isWritingNewBrief ? "" : briefId ?? ""}
+            aria-label="Targeting brief"
+            disabled={locked || isWritingNewBrief}
+            onChange={(e) => setBriefId(Number(e.target.value) || null)}
+            style={{
+              ...cardSelectStyle,
+              background: locked || isWritingNewBrief ? "#f6f8f5" : "#fff",
+              cursor: locked || isWritingNewBrief ? "not-allowed" : "pointer",
+            }}
+          >
+            {isWritingNewBrief && <option value="">New brief</option>}
+
+            {/* Grouped, so the shared briefs and the account's own are told
+                apart without reading the suffix on every row. */}
+            {systemBriefs.length > 0 && (
+              <optgroup label="System briefs">
+                {systemBriefs.map((brief) => (
+                  <option key={brief.id} value={brief.id}>
+                    {brief.name}
+                    {brief.isDefault ? " · default" : ""}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+
+            {accountBriefs.length > 0 && (
+              <optgroup label="Account briefs">
+                {accountBriefs.map((brief) => (
+                  <option key={brief.id} value={brief.id}>
+                    {brief.name}
+                    {brief.isDefault ? " · default" : ""}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+        </div>
+
+        {/* A system brief is the admin's wording rather than the user's. It
+            still scores every contact; it is simply not shown to someone who
+            could not change a word of it, who has the description to tell the
+            briefs apart. */}
+        {briefTextIsHidden ? (
+          <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, color: "#56625a" }}>
+            {activeBrief?.description || "No description was saved for this brief."}
+            {" · Managed by admin"}
+          </p>
+        ) : (
+          <>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label htmlFor="brief-draft-name" style={cardLabelStyle}>
+                Brief name
+              </label>
+
+              <input
+                id="brief-draft-name"
+                type="text"
+                value={briefDraftName}
+                readOnly={!editable}
+                disabled={locked}
+                onChange={(e) => setBriefDraftName(e.target.value)}
+                placeholder="What this audience is called"
+                style={{
+                  ...cardFieldStyle,
+                  background: editable && !locked ? "#fff" : "#f8faf8",
+                }}
+              />
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label htmlFor="brief-draft-description" style={cardLabelStyle}>
+                Brief description <span style={cardHintStyle}>Shown in results</span>
+              </label>
+
+              <textarea
+                id="brief-draft-description"
+                value={briefDraftDescription}
+                readOnly={!editable}
+                disabled={locked}
+                onChange={(e) => setBriefDraftDescription(e.target.value)}
+                rows={3}
+                placeholder="One sentence saying who this brief is for."
+                style={{
+                  ...cardFieldStyle,
+                  background: editable && !locked ? "#fff" : "#f8faf8",
+                  resize: "vertical",
+                }}
+              />
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label htmlFor="brief-draft-text" style={cardLabelStyle}>
+                Targeting criteria <span style={cardHintStyle}>Used to score contacts</span>
+              </label>
+
+              <textarea
+                id="brief-draft-text"
+                value={briefDraftText}
+                readOnly={!editable}
+                disabled={locked}
+                onChange={(e) => setBriefDraftText(e.target.value)}
+                rows={8}
+                placeholder="Which companies belong in the audience, and which job titles."
+                style={{
+                  ...cardFieldStyle,
+                  background: editable && !locked ? "#fff" : "#f8faf8",
+                  resize: "vertical",
+                }}
+              />
+            </div>
+          </>
+        )}
+
+        {/* What a save did is reported once, over the whole section, where
+            the brief manager's own notices appear too. */}
+        {briefDraftError && renderCardNote(briefDraftError, "bad")}
+
+        {/* An edit reaches every run that uses the brief, so it is worth
+            saying so beside the button that does it. */}
+        {editable && briefDraftIsDirty && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <span style={{ fontSize: 11.5, lineHeight: 1.5, color: "#7b8a7e" }}>
+              {isWritingNewBrief
+                ? "Saved to this account, for any run."
+                : "Changes apply to every run that uses this brief."}
+            </span>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={cancelBriefDraft}
+                style={{
+                  ...lessPriorityButtonStyle,
+                  height: 36,
+                  padding: "0 14px",
+                  fontSize: 13,
+                }}
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => void saveBriefDraft()}
+                style={{
+                  ...defaultButtonStyle,
+                  height: 36,
+                  padding: "0 14px",
+                  fontSize: 13,
+                  cursor: locked ? "not-allowed" : "pointer",
+                  opacity: locked ? 0.6 : 1,
+                }}
+              >
+                {isSavingBrief ? "Saving…" : isWritingNewBrief ? "Create brief" : "Save brief"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   /**
    * One check as a tile.
    *
@@ -4965,16 +5982,20 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    */
   const renderCheckTile = (type: CheckTypeInfo) => {
     const isSelected = type.key === checkType;
-    // Target Audience Match is the only check with anything of its own to
-    // edit: the brief it scores against. The rest are the check itself.
-    const editable =
-      type.key === "contact_fit" && !!activeBrief && canEditBrief(activeBrief);
+    const isExpanded = isSelected && collapsedCheck !== type.key;
 
     return (
       <div
         key={type.key}
         role="presentation"
-        onClick={isRunning ? undefined : () => setCheckType(type.key)}
+        onClick={
+          isRunning
+            ? undefined
+            : () => {
+                setCheckType(type.key);
+                setCollapsedCheck(null);
+              }
+        }
         style={{
           // A point less padding under the thicker selected border, so the
           // tile does not grow by a pixel as it is picked.
@@ -4993,7 +6014,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             aria-label={VALIDATION_CHECK_LABELS[type.key] || type.label}
             checked={isSelected}
             disabled={isRunning}
-            onChange={() => setCheckType(type.key)}
+            // Picking a check opens it: the settings are the reason to pick
+            // one, and arriving at a shut card would hide them behind a
+            // second click nobody asked for.
+            onChange={() => {
+              setCheckType(type.key);
+              setCollapsedCheck(null);
+            }}
             style={{
               width: 16,
               height: 16,
@@ -5016,54 +6043,97 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             </span>
           </div>
 
-          {editable && (
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={(e) => {
-                e.stopPropagation();
-                setCheckType(type.key);
-                openBriefEditor(activeBrief, "choose");
-              }}
-              style={{ ...linkButtonStyle(isRunning), flexShrink: 0, marginTop: 1 }}
-            >
-              ✎ Edit
-            </button>
-          )}
-        </div>
+          {/* Folds the chosen check's settings away, for reading the list of
+              checks without a form in the middle of it.
 
-        {/* What the picked one will actually score against. Only on the
-            picked one: on the rest it names a brief nobody is running. */}
-        {isSelected && type.key === "contact_fit" && activeBrief && (
-          <div
+              On a check that is not chosen it picks that check instead, open:
+              the arrow points at settings, and settings are for the run being
+              set up, so there is nothing for it to open on a check that is
+              not the one about to run. */}
+          <button
+            type="button"
+            disabled={isRunning}
+            aria-expanded={isExpanded}
+            aria-label={
+              isExpanded
+                ? `Hide ${VALIDATION_CHECK_LABELS[type.key] || type.label} settings`
+                : `Show ${VALIDATION_CHECK_LABELS[type.key] || type.label} settings`
+            }
+            onClick={(e) => {
+              // The card beneath this selects the check; without this a
+              // click meant to fold it would unfold it again on the way out.
+              e.stopPropagation();
+
+              if (!isSelected) {
+                setCheckType(type.key);
+                setCollapsedCheck(null);
+                return;
+              }
+
+              setCollapsedCheck(isExpanded ? type.key : null);
+            }}
             style={{
-              display: "flex",
+              flexShrink: 0,
+              display: "inline-flex",
               alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
-              gap: 10,
-              marginTop: 10,
-              paddingTop: 10,
-              borderTop: "1px solid #dceadd",
-              fontSize: 12.5,
-              color: "#2b6c2e",
+              justifyContent: "center",
+              width: 26,
+              height: 26,
+              padding: 0,
+              border: 0,
+              borderRadius: 7,
+              background: "transparent",
+              color: isSelected ? "#2b6c2e" : "#8a978c",
+              cursor: isRunning ? "not-allowed" : "pointer",
             }}
           >
-            <span>Brief · {activeBrief.name}</span>
-
-            {canEditBrief(activeBrief) && (
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openBriefEditor(activeBrief, "choose");
-                }}
-                style={linkButtonStyle(isRunning)}
+            <span
+              aria-hidden="true"
+              style={{
+                display: "inline-flex",
+                transform: isExpanded ? "rotate(180deg)" : "none",
+                transition: "transform 120ms ease",
+              }}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               >
-                ⇄ Edit brief
-              </button>
-            )}
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+          </button>
+        </div>
+
+        {/* What the picked check is run against, inside the card that picks
+            it. Only on the picked one: a column list under a check nobody is
+            running is a setting for a run that is not about to happen.
+
+            Clicks stop here. The card itself selects the check, and a tick
+            box inside it would otherwise be selecting the check again on its
+            way past. */}
+        {isExpanded && (
+          <div
+            role="presentation"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              marginTop: 12,
+              paddingTop: 12,
+              borderTop: "1px solid #dceadd",
+              cursor: "default",
+            }}
+          >
+            {type.key === "data_integrity"
+              ? renderIntegrityConfig()
+              : type.key === "contact_fit"
+                ? renderBriefConfig()
+                : renderValidateConfig()}
           </div>
         )}
       </div>
@@ -5079,9 +6149,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
    * themselves rather than on the run being set up.
    */
   const renderValidateChooser = () => {
-    const accountBriefs = briefs.filter((brief) => !brief.isSystem);
-    const systemBriefs = briefs.filter((brief) => brief.isSystem);
-
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         {briefNotice && (
@@ -5132,133 +6199,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {checkTypes.map(renderCheckTile)}
         </div>
-
-        {needsBrief ? (
-          briefs.length === 0 ? (
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "flex-start",
-                gap: 12,
-                padding: 16,
-                borderRadius: 10,
-                border: "1px dashed #cfd9cb",
-              }}
-            >
-              <span style={{ fontSize: 13, lineHeight: 1.55, color: "#56625a" }}>
-                No briefs yet. Target Audience Match scores every contact against one —
-                which companies belong in the audience, and which job titles — so write
-                the first one before running the check.
-              </span>
-
-              <button
-                type="button"
-                onClick={() => openBriefEditor(null, "choose")}
-                disabled={isRunning}
-                style={{
-                  ...defaultButtonStyle,
-                  height: 40,
-                  padding: "0 16px",
-                  cursor: isRunning ? "not-allowed" : "pointer",
-                  opacity: isRunning ? 0.5 : 1,
-                }}
-              >
-                + New brief
-              </button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
-                Targeting brief
-              </span>
-
-              <select
-                value={briefId ?? ""}
-                aria-label="Targeting brief"
-                disabled={isRunning}
-                onChange={(e) => setBriefId(Number(e.target.value) || null)}
-                style={{
-                  height: 42,
-                  padding: "0 10px",
-                  borderRadius: 10,
-                  border: "1px solid #cfd9cb",
-                  background: isRunning ? "#f6f8f5" : "#fff",
-                  fontFamily: "inherit",
-                  fontSize: 13.5,
-                  color: "#1f2a1f",
-                  cursor: isRunning ? "not-allowed" : "pointer",
-                }}
-              >
-                {/* Grouped, so the shared briefs and the account's own are
-                    told apart without reading the suffix on every row. */}
-                {systemBriefs.length > 0 && (
-                  <optgroup label="System briefs">
-                    {systemBriefs.map((brief) => (
-                      <option key={brief.id} value={brief.id}>
-                        {brief.name}
-                        {brief.isDefault ? " · default" : ""}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-
-                {accountBriefs.length > 0 && (
-                  <optgroup label="Account briefs">
-                    {accountBriefs.map((brief) => (
-                      <option key={brief.id} value={brief.id}>
-                        {brief.name}
-                        {brief.isDefault ? " · default" : ""}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
-
-              {activeBrief && (
-                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: "#56625a" }}>
-                  {activeBrief.description || "No description was saved for this brief."}
-                  {activeBrief.isSystem && " · Managed by admin"}
-                </p>
-              )}
-
-              {/* The wording every contact is scored against. Read-only: a
-                  brief is shared by every run that uses it, so changing one
-                  is an edit to the brief rather than a setting on this run. */}
-              {!briefTextIsHidden && (
-                <textarea
-                  id="validation-brief-text"
-                  aria-label="Targeting instructions"
-                  value={activeBrief?.briefText ?? ""}
-                  readOnly
-                  rows={5}
-                  placeholder="This brief is empty."
-                  style={{
-                    width: "100%",
-                    padding: "12px 14px",
-                    borderRadius: 10,
-                    border: "1px solid #cfd9cb",
-                    fontSize: 13,
-                    lineHeight: 1.6,
-                    fontFamily: "inherit",
-                    color: "#1f2a1f",
-                    background: "#f8faf8",
-                    boxSizing: "border-box",
-                    resize: "vertical",
-                  }}
-                />
-              )}
-            </div>
-          )
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: "#56625a" }}>
-              {validateConfigTitle}
-            </span>
-
-            {renderValidateConfig()}
-          </div>
-        )}
 
         {renderValidateContext()}
       </div>

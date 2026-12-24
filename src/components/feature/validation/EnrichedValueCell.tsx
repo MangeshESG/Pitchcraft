@@ -7,8 +7,8 @@ import EvidenceDisclosure from "./EvidenceDisclosure";
 import type { EnrichedCell } from "./enrichedCells";
 
 /**
- * A grid cell a check rewrote, with the card explaining where the value came
- * from.
+ * A grid cell a check rewrote, or is offering to rewrite, with the card
+ * explaining where the value came from.
  *
  * The same white popover the score chips open, for the same reason: the
  * evidence behind a change runs to a paragraph with URLs in it, and the
@@ -173,9 +173,9 @@ const EnrichedValueCell: React.FC<{
               textAlign: "left",
             }}
           >
-            {/* What happened, in one line: the field and the shape of the
-                change. The check that did it moves down to the evidence,
-                which is the only question it answers. */}
+            {/* What happened, or what is being offered, in one line: the
+                field and the shape of the change. The check that did it moves
+                down to the evidence, which is the only question it answers. */}
             <div
               style={{
                 display: "flex",
@@ -186,7 +186,13 @@ const EnrichedValueCell: React.FC<{
               }}
             >
               <span style={{ fontWeight: 600 }}>
-                {mark.previous ? `${mark.fieldLabel} replaced` : `${mark.fieldLabel} added`}
+                {mark.state === "proposed"
+                  ? mark.previous
+                    ? `${mark.fieldLabel} \u2014 change proposed`
+                    : `${mark.fieldLabel} \u2014 value proposed`
+                  : mark.previous
+                    ? `${mark.fieldLabel} replaced`
+                    : `${mark.fieldLabel} added`}
               </span>
               {mark.at && (
                 <span style={{ fontSize: 11.5, color: "#6b7280", whiteSpace: "nowrap" }}>
@@ -195,15 +201,30 @@ const EnrichedValueCell: React.FC<{
               )}
             </div>
 
-            {/* The before and after: what this cell says now only means
-                something beside what it replaced. */}
+            {/* The before and after: what this cell says only means
+                something beside what it replaced, or would replace. The old
+                value is struck through only once it has actually gone \u2014 on a
+                proposal it is still the saved value, and crossing it out would
+                say the decision had been taken. */}
             <div style={{ wordBreak: "break-word" }}>
-              <span style={{ color: "#9ca3af", textDecoration: "line-through" }}>
+              <span
+                style={{
+                  color: "#9ca3af",
+                  textDecoration:
+                    mark.state === "accepted" ? "line-through" : undefined,
+                }}
+              >
                 {mark.previous ?? "(empty)"}
               </span>
               <span style={{ color: "#9ca3af", margin: "0 6px" }}>→</span>
               <span style={{ fontWeight: 600 }}>{mark.value}</span>
             </div>
+
+            {mark.state === "proposed" && (
+              <div style={{ marginTop: 6, fontSize: 12, color: "#a32835", fontWeight: 600 }}>
+                Waiting for a decision. The record still holds the saved value.
+              </div>
+            )}
 
             {mark.reason && (
               // Folded, as it is on a correction waiting to be accepted. The

@@ -280,6 +280,10 @@
   transition: background 0.15s;
 }
 .cu-icon-btn:hover { background: #f4f5f7; }
+/* The display mode, not a filter: held a little apart from the controls that
+   narrow the list, and before the eye, which keeps the far right. */
+.cu-originals { margin-left: 2px; }
+
 .cu-hide { margin-left: auto; }
 
 .cu-key { position: relative; flex-shrink: 0; }

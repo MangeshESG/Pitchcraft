@@ -421,6 +421,7 @@ const scoreCell =
     return (
       <CellStack>
         <ValidationCell
+          checkType={check.checkType}
           score={score}
           overriddenFrom={score !== raw ? raw : undefined}
           manualMark={manualMarkFor(row, check.checkType)}
@@ -546,6 +547,7 @@ const checksCell = (actions?: CheckActionHandlers) => (value: any, row: any) => 
         return (
           <ValidationCell
             key={check.key}
+            checkType={check.checkType}
             label={check.short}
             score={score}
             overriddenFrom={score !== raw ? raw : undefined}

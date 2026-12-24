@@ -18,10 +18,10 @@ import { VALIDATION_CHECK_LABELS } from "./validationColumns";
  * indistinguishable from a hand-typed one. So the cells a check replaced are
  * tinted, and say what they replaced.
  *
- * Read from the accepted suggestions the row already carries rather than from
- * a new column: a write only ever happens by accepting one, so the suggestion
- * list is the record of every change a check made — including the evidence it
- * gave, which is what the tint's tooltip shows.
+ * Read from the suggestions the row already carries rather than from a new
+ * column: a write only ever happens by accepting one, so the suggestion list
+ * is the record of every change a check made and every change it is still
+ * offering — including the evidence, which is what the tint's card shows.
  */
 
 /**
@@ -54,15 +54,29 @@ const ROW_KEYS_BY_FIELD: Record<string, string[]> = {
 
 const CUSTOM_PREFIX = "custom:";
 
-/** What one check wrote into one cell, and what it replaced. */
+/**
+ * Whether a cell is holding a change that has happened or one that is being
+ * offered.
+ *
+ * The two are opposite states and must never look alike: a green cell is a
+ * record that has been improved and needs nothing, a pink one is a record
+ * waiting on a person. Pink therefore marks what is proposed — the cell that
+ * still wants a decision — and green marks what was accepted, which is also
+ * the way round the colours already read everywhere else in the product.
+ */
+export type EnrichedCellState = "proposed" | "accepted";
+
+/** What one check wrote into one cell, or is offering to, and what it replaces. */
 export interface EnrichedCell {
+  state: EnrichedCellState;
   checkType: ValidationCheckType;
   /** The check as the run panel names it, e.g. "Customisable Data Enhancement". */
   checkLabel: string;
   /** The column as the correction card names it, e.g. "Job title". */
   fieldLabel: string;
-  /** What the record said before. Null where the column was empty. */
+  /** What the record says now. Null where the column is empty. */
   previous: string | null;
+  /** What it would say, or does say once accepted. */
   value: string;
   /** The evidence the check gave for the change. */
   reason?: string | null;
@@ -88,8 +102,16 @@ const rowKeysFor = (suggestion: ValidationSuggestion): string[] => {
   return ROW_KEYS_BY_FIELD[field.toLowerCase()] ?? [field];
 };
 
-/** Later of two accepts, with an unstamped one always losing to a stamped one. */
-const isNewer = (candidate: EnrichedCell, existing: EnrichedCell): boolean => {
+/**
+ * Which of two marks on the same cell the cell should wear.
+ *
+ * A change still waiting always beats one already made, whatever their dates:
+ * the accepted one is history, and the waiting one is the only one that asks
+ * anything of the person reading the grid. Between two of a kind the later
+ * wins, with an unstamped one losing to a stamped one.
+ */
+const wins = (candidate: EnrichedCell, existing: EnrichedCell): boolean => {
+  if (candidate.state !== existing.state) return candidate.state === "proposed";
   if (!candidate.at) return false;
   if (!existing.at) return true;
   return parseApiDate(candidate.at) > parseApiDate(existing.at);
@@ -115,9 +137,13 @@ export const enrichedCellsForRow = (row: any): Record<string, EnrichedCell> => {
     if (!raw) return;
 
     parseSuggestions(raw)
-      .filter((suggestion) => suggestion.status === "accepted")
+      .filter(
+        (suggestion) =>
+          suggestion.status === "accepted" || suggestion.status === "pending"
+      )
       .forEach((suggestion) => {
         const mark: EnrichedCell = {
+          state: suggestion.status === "pending" ? "proposed" : "accepted",
           checkType,
           checkLabel: VALIDATION_CHECK_LABELS[checkType],
           fieldLabel: suggestionLabel(suggestion),
@@ -130,9 +156,8 @@ export const enrichedCellsForRow = (row: any): Record<string, EnrichedCell> => {
         rowKeysFor(suggestion).forEach((key) => {
           const slot = key.toLowerCase();
           const existing = marks[slot];
-          // Two checks can both have corrected the same column — the latest
-          // accept is the one whose value the cell is actually showing.
-          if (!existing || isNewer(mark, existing)) marks[slot] = mark;
+          // Two checks can both have something to say about the same column.
+          if (!existing || wins(mark, existing)) marks[slot] = mark;
         });
       });
   });
