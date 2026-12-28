@@ -30,6 +30,31 @@ interface ColumnConfig {
   sortable?: boolean;
 }
 
+/**
+ * One heading set over a run of columns — see `columnGroups`.
+ *
+ * `columns` names every column that belongs under the heading, in the order
+ * they are meant to read. Which of them the band actually covers is worked out
+ * from where they are, not from this list.
+ */
+export interface ColumnGroup {
+  /** Stable id, used for the band's own class so a group can be styled. */
+  key: string;
+  label: string;
+  columns: string[];
+  /**
+   * What a column is called once the band above it carries the group's name.
+   *
+   * A score column is headed "Employment Match" when it stands alone, because
+   * alone it has to say which check it belongs to. Under a band already
+   * saying Employment Match it only has to say which part it is — "Score" —
+   * and repeating the check's name would print it twice in two rows. Applied
+   * only where the band is actually drawn, so a column dragged out from under
+   * one gets its full name back.
+   */
+  shortLabels?: Record<string, string>;
+}
+
 type PageSize = number | "All";
 
 export interface BulkAction {
@@ -136,6 +161,34 @@ interface DynamicContactsTableProps {
    * heading once the words have gone.
    */
   collapsibleColumns?: string[];
+  /**
+   * Headings that span several columns, drawn as a band above the column
+   * headings proper.
+   *
+   * For a question with more than one part: the two research checks each ask
+   * about the company and about the job title and then say how sure they are,
+   * which is three columns answering one thing. Three headings each repeating
+   * the check's name would spend the width saying it three times and still not
+   * say the three belong together.
+   *
+   * Membership rather than position. The band spans whichever of a group's
+   * columns happen to be adjacent, so hiding one, minimising one or dragging
+   * one out simply narrows the band — a group whose columns a user has
+   * scattered gets a band over each piece, which is the truth about where they
+   * now are. Columns in no group sit under a blank stretch of band.
+   */
+  columnGroups?: ColumnGroup[];
+  /**
+   * Keys that start hidden while no loaded row has a value for them.
+   *
+   * The grid's habit is to show a column its rows are empty for, and for most
+   * columns that is right — an empty column says "nothing here yet", which is
+   * information. It is wrong for a column whose emptiness would read as an
+   * answer rather than as an absence; those wait until something fills them.
+   * Still listed in the Columns panel, so a user who wants the empty column
+   * can have it.
+   */
+  hideWhenEmptyColumns?: string[];
   searchFields?: string[];
   primaryKey?: string;
 
@@ -465,6 +518,8 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   compactIconColumns,
   headerIcons,
   collapsibleColumns,
+  columnGroups,
+  hideWhenEmptyColumns,
   searchFields = [],
   primaryKey = "id",
   viewMode = "table",
@@ -689,10 +744,20 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
       const sample = dataArray.find((item) => item[key] !== null && item[key] !== undefined)?.[key];
       const type = detectColumnType(key, sample);
+      // A column whose blankness would be read as an answer decides for
+      // itself: present when something has filled it, absent until then.
+      //
+      // It has to decide both halves, not just the hiding. Each grid passes
+      // its own default-visible list, and a column added to the product after
+      // that list was written is in nobody's — so leaving the showing to
+      // `getDefaultVisibility` means a column that can never appear however
+      // much data arrives. Checked against this page rather than the whole
+      // list, because this page is what the user is looking at.
+      const sparse = !!hideWhenEmptyColumns?.includes(key);
       generated.push({
         key,
         label: columnNameMap?.[key] || generateLabel(key),
-        visible: getDefaultVisibility(key, type),
+        visible: sparse ? sample !== undefined : getDefaultVisibility(key, type),
         type,
         searchable: ["string", "email", "url"].includes(type || "string"),
         sortable: true,
@@ -704,7 +769,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     const order = new Map(defaultVisibleColumns.map((key, index) => [key, index]));
     const rank = (key: string) => key === "checkbox" ? -1 : order.get(key) ?? defaultVisibleColumns.length;
     return generated.sort((a, b) => rank(a.key) - rank(b.key));
-  }, [showCheckboxes, excludeFields, includeFields, customFormatters, defaultVisibleColumns, columnNameMap, persistedColumnLayout, customAttributeDefinitions, loadedAttributes]); // eslint-disable-line
+  }, [showCheckboxes, excludeFields, includeFields, customFormatters, defaultVisibleColumns, columnNameMap, persistedColumnLayout, customAttributeDefinitions, loadedAttributes, hideWhenEmptyColumns]); // eslint-disable-line
 
   const detectColumnType = (key: string, value: any): ColumnConfig["type"] => {
     const k = key.toLowerCase();
@@ -851,14 +916,14 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
 
     if (customColumns) {
       isInitializedRef.current = true;
-      setColumns(applyLayout(rememberNaturalOrder(available), persistedColumnLayout));
+      setColumns(applyLayout(rememberNaturalOrder(available), persistedColumnLayout, columnGroups));
       return;
     }
 
     setColumns((current) => {
       if (!isInitializedRef.current) {
         isInitializedRef.current = true;
-        return applyLayout(rememberNaturalOrder(available), persistedColumnLayout);
+        return applyLayout(rememberNaturalOrder(available), persistedColumnLayout, columnGroups);
       }
 
       const known = new Set(current.map((column) => column.key));
@@ -866,9 +931,10 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
       if (additions.length === 0) return current;
 
       naturalOrderRef.current = [...naturalOrderRef.current, ...additions.map((column) => column.key)];
-      return applyLayout([...current, ...additions], persistedColumnLayout);
+      return applyLayout([...current, ...additions], persistedColumnLayout, columnGroups);
     });
-  }, [processedData, customColumns, autoGenerateColumns, generateColumnsFromData, persistedColumnLayout]);
+  }, [processedData, customColumns, autoGenerateColumns, generateColumnsFromData,
+      persistedColumnLayout, columnGroups]);
 
   useEffect(() => {
     if (!revealColumn) return;
@@ -896,7 +962,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   // The layout can land after the columns are built (it is fetched separately).
   useEffect(() => {
     if (persistedColumnLayout.length === 0) return;
-    setColumns((prev) => (prev.length > 0 ? applyLayout(prev, persistedColumnLayout) : prev));
+    setColumns((prev) => (prev.length > 0 ? applyLayout(prev, persistedColumnLayout, columnGroups) : prev));
   }, [persistedColumnLayout]); // eslint-disable-line
 
   useEffect(() => { setShowColumnPanel(false); setDetailMode("off"); }, [currentTab]);
@@ -1088,6 +1154,16 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
     return out;
   }, [columns, columnNameMap, originalsMode, originalLinks]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Which group a column belongs under, if any. */
+  const groupByColumn = useMemo(() => {
+    const map = new Map<string, ColumnGroup>();
+    (columnGroups || []).forEach((group) =>
+      group.columns.forEach((key) => map.set(key, group))
+    );
+    return map;
+  }, [columnGroups]);
+
+
   useEffect(() => {
     onColumnsSnapshotChange?.(columns.filter((column) => column.key !== "checkbox")
       .map(({ key, label, visible, type }) => ({ key, label, visible, type })));
@@ -1188,6 +1264,84 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
   const fullNameVisible = columns.some((c) => c.key === "full_name" && c.visible);
   const showProfileCol = !!onOpenProfile && !fullNameVisible && !leadingColumn;
   const totalColSpan = visibleColumns.length + (showProfileCol ? 1 : 0) + (leadingColumn ? 1 : 0);
+
+  /**
+   * The band above the headings, as a run of cells to span.
+   *
+   * Built from the columns as they actually stand, so a group that has been
+   * split by a drag, a hidden column or a minimised one gets a band over each
+   * surviving run rather than one band reaching across a column that is not
+   * the check's. The leading and profile columns belong to no group and fall
+   * into the blank stretches, in the same order the heading row places them.
+   */
+  const headerBands = useMemo(() => {
+    const none = {
+      bands: [] as { key: string | null; label: string; span: number }[],
+      shortLabels: new Map<string, string>(),
+    };
+    if (!columnGroups?.length) return none;
+
+    // One entry per header cell, in the order the heading row prints them,
+    // each carrying its group and the column it stands for. The leading and
+    // profile cells stand for no column, which is what null says here.
+    const slots: { group: ColumnGroup | null; key: string | null }[] = [];
+    const extras = () => {
+      if (leadingColumn) slots.push({ group: null, key: null });
+      if (showProfileCol) slots.push({ group: null, key: null });
+    };
+
+    if (!showCheckboxes) extras();
+    visibleColumns.forEach((column) => {
+      slots.push({ group: groupByColumn.get(column.key) ?? null, key: column.key });
+      if (column.key === "checkbox" && (leadingColumn || showProfileCol)) extras();
+    });
+
+    // Runs of neighbouring cells that share a group.
+    const runs: { group: ColumnGroup | null; keys: (string | null)[] }[] = [];
+    slots.forEach((slot) => {
+      const last = runs[runs.length - 1];
+      if (last && (last.group?.key ?? null) === (slot.group?.key ?? null)) last.keys.push(slot.key);
+      else runs.push({ group: slot.group, keys: [slot.key] });
+    });
+
+    /*
+     * A band over a single column is dropped.
+     *
+     * It would either repeat the heading directly beneath it word for word —
+     * the check's name twice, in two rows, saying nothing the second time —
+     * or, worse, label a stray member sitting on its own far from the rest of
+     * its group, which puts the check's name over a column that is not
+     * answering the check. A heading alone already names one column; the band
+     * exists for the case a heading cannot cover, which is several columns
+     * answering together.
+     */
+    const drawn = runs.map((run) => (run.keys.length > 1 ? run : { group: null, keys: run.keys }));
+
+    if (!drawn.some((run) => run.group)) return none;
+
+    const bands: { key: string | null; label: string; span: number }[] = [];
+    const shortLabels = new Map<string, string>();
+
+    drawn.forEach((run) => {
+      const last = bands[bands.length - 1];
+      // Dropping a band can leave two blank stretches side by side.
+      if (!run.group && last && last.key === null) last.span += run.keys.length;
+      else bands.push({
+        key: run.group?.key ?? null,
+        label: run.group?.label ?? "",
+        span: run.keys.length,
+      });
+
+      // Only a column a band is really drawn over gives up its full name.
+      if (!run.group?.shortLabels) return;
+      run.keys.forEach((key) => {
+        const short = key ? run.group!.shortLabels![key] : undefined;
+        if (key && short) shortLabels.set(key, short);
+      });
+    });
+
+    return { bands, shortLabels };
+  }, [columnGroups, groupByColumn, visibleColumns, leadingColumn, showProfileCol, showCheckboxes]);
   /** The carried column's name, as the chip under the cursor shows it. */
   const headerDragLabel = headerDragKey
     ? columnNameMap?.[headerDragKey]
@@ -1721,12 +1875,38 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
             className={`dt-table${showDetails ? " dt-table--details" : ""}${abbreviateIcons ? " dt-table--abbr" : ""}`}
           >
             <thead>
+              {headerBands.bands.length > 0 && (
+                <tr className="dt-band-row">
+                  {headerBands.bands.map((band, index) => (
+                    <th
+                      // The run's place in the band is its identity: two
+                      // pieces of one split group are the same group.
+                      key={`${band.key ?? "none"}-${index}`}
+                      colSpan={band.span}
+                      className={[
+                        "dt-band",
+                        band.key ? `dt-band--${band.key}` : "dt-band--none",
+                      ].join(" ")}
+                      // A blank stretch is spacing, not a heading over nothing.
+                      scope={band.key ? "colgroup" : undefined}
+                      aria-hidden={band.key ? undefined : true}
+                    >
+                      {band.key ? <span className="dt-band__label">{band.label}</span> : null}
+                    </th>
+                  ))}
+                </tr>
+              )}
               <tr>
                 {leadingColumn && !showCheckboxes && leadingHeaderCell}
                 {showProfileCol && !showCheckboxes && profileHeaderCell}
                 {visibleColumns.map((column, columnIndex) => {
                   const isSorted = sortConfig.key === column.key;
                   const fullLabel = columnNameMap?.[column.key] || column.label;
+                  // Shortened only under a band carrying the group's name.
+                  // The full name stays on the drag chip, the tooltip and the
+                  // screen-reader label: those are read away from the band,
+                  // where "Score" alone would not say score of what.
+                  const displayLabel = headerBands.shortLabels.get(column.key) ?? fullLabel;
                   const isIconColumn = iconColumnKeys.has(normalizeAttributeKey(column.key));
                   const headerIcon =
                     headerIcons?.[column.key] ??
@@ -1914,12 +2094,12 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                               {isIconColumn ? (
                                 <abbr className="dt-th-abbr dt-th-text" title={fullLabel}>
                                   <span className="dt-th-abbr__short">
-                                    {abbreviateLabel(fullLabel)}
+                                    {abbreviateLabel(displayLabel)}
                                   </span>
-                                  <span className="dt-th-abbr__full">{fullLabel}</span>
+                                  <span className="dt-th-abbr__full">{displayLabel}</span>
                                 </abbr>
                               ) : (
-                                <span className="dt-th-text">{fullLabel}</span>
+                                <span className="dt-th-text">{displayLabel}</span>
                               )}
                               {sortable && (
                                 <svg viewBox="0 0 24 24" className={`dt-sort-icon${isSorted ? " is-active" : ""}`}>
@@ -2320,7 +2500,11 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
  * custom attribute, a newly returned field) keep their default visibility and
  * are appended after the saved ones. The selection checkbox always leads.
  */
-function applyLayout(cols: ColumnConfig[], layout: ColumnPreference[]): ColumnConfig[] {
+function applyLayout(
+  cols: ColumnConfig[],
+  layout: ColumnPreference[],
+  groups?: ColumnGroup[]
+): ColumnConfig[] {
   if (!layout || layout.length === 0) return cols;
 
   const positionByKey = new Map<string, ColumnPreference>();
@@ -2343,6 +2527,52 @@ function applyLayout(cols: ColumnConfig[], layout: ColumnPreference[]): ColumnCo
   saved.sort(
     (a, b) => (positionByKey.get(a.key)!.sortOrder) - (positionByKey.get(b.key)!.sortOrder)
   );
+
+  /*
+   * A column that joins a group a user already has goes in beside its
+   * siblings, not at the far end with the other newcomers.
+   *
+   * The end is the right place for a new column nobody asked for — it is out
+   * of the way and easy to find. It is the wrong place for one that only means
+   * anything next to the column it belongs with: "Company" four columns right
+   * of every other heading, under a band of its own, says nothing about the
+   * check that produced it. So a newcomer with a group is placed against the
+   * nearest sibling already in the layout, in the order the group declares.
+   *
+   * Only the newcomer moves. Gathering the whole group would be tidier and
+   * quite wrong — a user whose saved layout puts Email near the name has put
+   * it there on purpose, and a new column elsewhere in its group is no reason
+   * to drag it across the grid.
+   */
+  if (groups?.length && appended.length) {
+    const groupByKey = new Map<string, ColumnGroup>();
+    groups.forEach((group) => group.columns.forEach((key) => groupByKey.set(key, group)));
+
+    const placed = appended.filter((col) => {
+      const group = groupByKey.get(col.key);
+      if (!group) return false;
+
+      const rank = group.columns.indexOf(col.key);
+      // Nearest sibling already present, preferring the one this column should
+      // follow; failing that, the one it should precede.
+      const before = group.columns.slice(0, rank).reverse()
+        .map((key) => saved.findIndex((c) => c.key === key)).find((index) => index > -1);
+      const after = group.columns.slice(rank + 1)
+        .map((key) => saved.findIndex((c) => c.key === key)).find((index) => index > -1);
+
+      if (before !== undefined) saved.splice(before + 1, 0, col);
+      else if (after !== undefined) saved.splice(after, 0, col);
+      else return false;
+
+      return true;
+    });
+
+    return [
+      ...checkbox,
+      ...saved,
+      ...appended.filter((col) => !placed.includes(col)),
+    ];
+  }
 
   return [...checkbox, ...saved, ...appended];
 }

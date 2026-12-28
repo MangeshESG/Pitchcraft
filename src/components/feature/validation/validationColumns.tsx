@@ -1,5 +1,6 @@
 import React from "react";
 import ValidationCell, { parseSources } from "./ValidationCell";
+import VerdictCell from "./VerdictCell";
 import CheckActions from "./CheckActions";
 import {
   acceptAllSuggestions,
@@ -45,6 +46,14 @@ export const VALIDATION_COLUMN_LABELS: Record<string, string> = {
   liveContactConfidence: "Employment Match",
   liveContactComments: "Employment Match comments",
   liveContactCheckedAt: "Employment Match last checked",
+  // Short, because the group heading above these carries the check's name:
+  // "Employment Match · Company" reads as one heading in two rows, and
+  // repeating the check in every sub-column would leave no room for the word
+  // that distinguishes them.
+  liveContactCompanyVerdict: "Company",
+  liveContactTitleVerdict: "Job title",
+  contactFitCompanyVerdict: "Company",
+  contactFitRoleVerdict: "Job title",
   emailValidityConfidence: "Email validity",
   emailValidityComments: "Email validity comments",
   emailCheckedAt: "Email last checked",
@@ -256,13 +265,101 @@ export const VALIDATION_EXCLUDED_FIELDS = [
 export const VALIDATION_DEFAULT_VISIBLE_COLUMNS = [
   "insightsConfidence",
   "checks",
+  // The two research checks lead with the halves of the question and close
+  // with the score, so a row reads left to right as the check's own sentence:
+  // right company, right role, and this sure of it.
+  "contactFitCompanyVerdict",
+  "contactFitRoleVerdict",
   "contactFitConfidence",
   "dataIntegrityConfidence",
+  "liveContactCompanyVerdict",
+  "liveContactTitleVerdict",
   "liveContactConfidence",
   "emailValidityConfidence",
   "dataEnhancementConfidence",
   "lastChecked",
   "isVerified",
+];
+
+/**
+ * The check columns that make a heading of their own, spanning the columns
+ * beneath them.
+ *
+ * A check is one question, and two of them answer it in three parts — so three
+ * separate headings each repeating "Employment Match" would cost three columns
+ * of width to say one thing, and would not say that the three belong together.
+ * The band above them says the check's name once and the columns underneath
+ * say which part each one is.
+ *
+ * Membership, not position: the grid spans whichever of a group's columns are
+ * actually next to each other. Drag one out from under its band and the band
+ * closes over what is left rather than stretching across a column that is no
+ * longer the check's — which is also how a hidden column costs the band
+ * nothing.
+ */
+export const VALIDATION_COLUMN_GROUPS = [
+  {
+    key: "contact_fit",
+    label: VALIDATION_CHECK_LABELS.contact_fit,
+    columns: [
+      "contactFitCompanyVerdict",
+      "contactFitRoleVerdict",
+      SCORE_COLUMN_BY_CHECK.contact_fit,
+    ],
+    // Under the band the score is just the score; the band says whose.
+    shortLabels: { [SCORE_COLUMN_BY_CHECK.contact_fit]: "Score" },
+  },
+  {
+    key: "data_integrity",
+    label: VALIDATION_CHECK_LABELS.data_integrity,
+    columns: [SCORE_COLUMN_BY_CHECK.data_integrity],
+  },
+  {
+    key: "live_contact",
+    label: VALIDATION_CHECK_LABELS.live_contact,
+    columns: [
+      "liveContactCompanyVerdict",
+      "liveContactTitleVerdict",
+      SCORE_COLUMN_BY_CHECK.live_contact,
+    ],
+    shortLabels: { [SCORE_COLUMN_BY_CHECK.live_contact]: "Score" },
+  },
+  {
+    key: "email_verification",
+    label: VALIDATION_CHECK_LABELS.email_verification,
+    // The saved address and the one this check replaced belong under this
+    // heading as much as the evidence score does, and they join it the moment
+    // a user puts them there — "Separate" originals mode, or the column panel.
+    // Listing them costs nothing while they sit elsewhere.
+    columns: ["email", "Original Email", SCORE_COLUMN_BY_CHECK.email_verification],
+    shortLabels: {
+      email: "Saved email",
+      [SCORE_COLUMN_BY_CHECK.email_verification]: "Address evidence",
+    },
+  },
+  {
+    key: "data_enhancement",
+    label: VALIDATION_CHECK_LABELS.data_enhancement,
+    columns: [SCORE_COLUMN_BY_CHECK.data_enhancement],
+  },
+];
+
+/**
+ * Columns that stay out of the grid until something has actually filled them.
+ *
+ * Every other check column is shown empty, which is honest for a score: a blank
+ * score column says "this check has not run". These four cannot say that. They
+ * arrive on every row as null for every contact checked before the two research
+ * prompts were asked for them, so an empty Company column next to a full score
+ * column would read as "the check ran and found nothing", which is a verdict,
+ * and the wrong one. Better to show nothing until a run fills them, and let
+ * them appear on their own when it does.
+ */
+export const VALIDATION_SPARSE_COLUMNS = [
+  "contactFitCompanyVerdict",
+  "contactFitRoleVerdict",
+  "liveContactCompanyVerdict",
+  "liveContactTitleVerdict",
 ];
 
 /**
@@ -813,6 +910,19 @@ export const createValidationFormatters = (
       />
     );
   },
+
+  contactFitCompanyVerdict: (value) => (
+    <VerdictCell value={value} criterion="company" checkType="contact_fit" />
+  ),
+  contactFitRoleVerdict: (value) => (
+    <VerdictCell value={value} criterion="role" checkType="contact_fit" />
+  ),
+  liveContactCompanyVerdict: (value) => (
+    <VerdictCell value={value} criterion="company" checkType="live_contact" />
+  ),
+  liveContactTitleVerdict: (value) => (
+    <VerdictCell value={value} criterion="role" checkType="live_contact" />
+  ),
 
   contactFitComments: commentCell,
   dataIntegrityComments: commentCell,

@@ -563,6 +563,63 @@
    buttons it stands among, so the row still reads as one line of controls. */
 .dt-toolbar .dt-originals .op-picker__select { height: 38px; }
 
+/* ============ GROUPED CHECK HEADINGS ============ */
+/*
+ * The band above the column headings: one heading set over the columns that
+ * answer one check. Styled as a quieter strip than the headings themselves —
+ * it names the group, the row beneath it names the columns, and a band drawn
+ * as loudly as a heading would compete with the thing it is labelling.
+ *
+ * Both header rows are sticky, so the second one is held exactly the band's
+ * height below the first. The height is a variable because that offset has to
+ * be the same number in both places, and two numbers that must agree are one
+ * number with a name.
+ */
+.dt-table {
+  --dt-band-h: 27px;
+}
+.dt-table thead .dt-band-row {
+  background: var(--dt-bg);
+  border-bottom: none;
+}
+.dt-table th.dt-band {
+  height: var(--dt-band-h);
+  padding: 0 10px;
+  top: 0;
+  z-index: 3;
+  text-align: center;
+  letter-spacing: 0.06em;
+  color: #2f6f45;
+  background: #eef7f0;
+  border-bottom: 1px solid #d3e7d8;
+  /* The band is a label, never a control: nothing in it is clickable, so it
+     must not answer the pointer like the headings below it do. */
+  cursor: default;
+}
+.dt-table th.dt-band:hover { color: #2f6f45; }
+/* Separates one check's band from the next without boxing each one in. */
+.dt-table th.dt-band + th.dt-band { border-left: 1px solid #d3e7d8; }
+/* The stretches between groups carry no heading, so they carry no tint. */
+.dt-table th.dt-band--none {
+  background: var(--dt-bg);
+  border-bottom-color: var(--dt-line);
+  border-left: none;
+}
+.dt-table th.dt-band--none + th.dt-band { border-left: none; }
+.dt-table .dt-band__label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Held below the band rather than under it. */
+.dt-table thead .dt-band-row ~ tr th { top: var(--dt-band-h); }
+
+/* A single mark under a one-word heading, centred in its column. */
+.dt-table td .vc-verdict-wrap {
+  display: flex;
+  justify-content: center;
+}
+
 /* ============ ORIGINAL VALUES ============ */
 /* What the cell said before a check replaced it, under what it says now.
    Struck through and grey so the eye reads the live value first and the old

@@ -28,9 +28,18 @@ import { useGridDetailMode } from "../../common/GridDetailMode";
  * says less. The mark is carried by shape as well as colour, so it survives
  * both colour blindness and a greyscale print.
  */
-type CheckBand = "pass" | "review" | "fail";
+export type CheckBand = "pass" | "review" | "fail";
 
-const BAND_STYLE: Record<CheckBand, { mark: string; fg: string; bg: string; border: string }> = {
+/**
+ * Exported because the per-criterion verdict chips beside a score are the same
+ * three marks in the same three colours, and they have to be: "Company ✓, job
+ * title ?, 72%" is read across as one sentence, so a second palette next door
+ * would read as a second scale.
+ */
+export const CHECK_BAND_STYLE: Record<
+  CheckBand,
+  { mark: string; fg: string; bg: string; border: string }
+> = {
   pass:   { mark: "\u2713", fg: "#19743d", bg: "#e9f7ec", border: "#cfe9d6" },
   review: { mark: "?",       fg: "#905207", bg: "#fff5df", border: "#f3dfb0" },
   fail:   { mark: "\u00d7", fg: "#a32835", bg: "#fff1ef", border: "#f3cfcb" },
@@ -244,7 +253,7 @@ const ValidationCell: React.FC<ValidationCellProps> = ({
   }
 
   const band = bandFor(score, checkType);
-  const style = BAND_STYLE[band];
+  const style = CHECK_BAND_STYLE[band];
   const word = bandWord(band, checkType);
   const profileUrl = linkedInProfileUrl(linkedInUrl);
   const isOverridden = typeof overriddenFrom === "number";
