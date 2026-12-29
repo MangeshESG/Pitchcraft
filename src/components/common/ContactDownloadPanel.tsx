@@ -3,21 +3,22 @@ import CommonSidePanel from "./CommonSidePanel";
 
 export type DownloadColumn = { key: string; header: string; getValue?: (contact: any) => any };
 export type DownloadFormat = "csv" | "xlsx";
-export type DownloadMode = "populated" | "all" | "manual";
+export type DownloadMode = "populated" | "all" | "visible" | "manual";
 
 type Props = {
   isOpen: boolean;
   onClose: () => void;
   contacts: any[];
   columns: DownloadColumn[];
+  visibleColumnKeys?: string[];
   loading?: boolean;
   chosenIds?: string[];
   onDownload: (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => void;
 };
 
-const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, columns, loading = false, chosenIds, onDownload }) => {
+const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, columns, visibleColumnKeys, loading = false, chosenIds, onDownload }) => {
   const [contactScope, setContactScope] = useState<"all" | "chosen">("all");
-  const [mode, setMode] = useState<"populated" | "all" | "manual">("populated");
+  const [mode, setMode] = useState<DownloadMode>("populated");
   const [selected, setSelected] = useState<string[]>([]);
   const [format, setFormat] = useState<DownloadFormat>("xlsx");
   const [search, setSearch] = useState("");
@@ -29,7 +30,9 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
     return value !== null && value !== undefined && value !== "";
   })), [columns, exportContacts]);
   const activeKeys = mode === "populated" ? populated.map((column) => column.key)
-    : mode === "all" ? columns.map((column) => column.key) : selected;
+    : mode === "all" ? columns.map((column) => column.key)
+    : mode === "visible" ? (visibleColumnKeys ?? []).filter((key) => columns.some((column) => column.key === key))
+    : selected;
 
   useEffect(() => {
     if (isOpen) { setContactScope("all"); setMode("populated"); setSelected([]); setFormat("xlsx"); setSearch(""); setColumnTab("system"); }
@@ -54,15 +57,17 @@ const ContactDownloadPanel: React.FC<Props> = ({ isOpen, onClose, contacts, colu
       </select>
     </>}
     <label className="mb-1 block text-sm font-semibold">Columns to download</label>
-    <select value={mode} onChange={(event) => setMode(event.target.value as "populated" | "all" | "manual")}
+    <select value={mode} onChange={(event) => setMode(event.target.value as DownloadMode)}
       className="w-full rounded-lg border border-gray-300 p-2 text-sm">
       <option value="populated">All populated columns</option>
       <option value="all">All columns (including empty)</option>
+      <option value="visible">All visible columns</option>
       <option value="manual">Choose columns manually</option>
     </select>
     {mode === "populated" ?
       <p className="mt-1 text-xs text-gray-500">{columns.length - populated.length} completely empty columns will be excluded.</p> :
       mode === "all" ? <p className="mt-1 text-xs text-gray-500">Empty columns will also be included.</p> :
+      mode === "visible" ? <p className="mt-1 text-xs text-gray-500">Exports columns shown in this grid, including empty ones.</p> :
       <div className="mt-3 rounded-lg border border-gray-200 p-3">
         <div className="mb-3 flex border-b border-gray-200" role="tablist" aria-label="Column types">
           {(["system", "custom"] as const).map((tab) => <button key={tab} type="button" role="tab"

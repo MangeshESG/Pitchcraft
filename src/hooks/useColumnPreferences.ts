@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ColumnPreference,
   ColumnPreferenceScope,
+  columnLayoutCacheKey,
+  readCachedColumnLayout,
   fetchColumnPreferences,
   resetColumnPreferences,
   saveColumnPreferences,
@@ -15,17 +17,7 @@ export interface ColumnLike {
 
 const EMPTY_LAYOUT: ColumnPreference[] = [];
 const SAVE_DEBOUNCE_MS = 600;
-const cacheKeyFor = (clientId: string | number, scope: ColumnPreferenceScope) =>
-  `contactlist_column_layout_${clientId}_${scope.scopeType}_${scope.scopeId}`;
-
-const readCachedLayout = (key: string): ColumnPreference[] => {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) || "null");
-    return Array.isArray(parsed) ? parsed : EMPTY_LAYOUT;
-  } catch {
-    return EMPTY_LAYOUT;
-  }
-};
+const readCachedLayout = (key: string) => readCachedColumnLayout(key) ?? EMPTY_LAYOUT;
 
 const writeCachedLayout = (key: string, layout: ColumnPreference[]) => {
   try {
@@ -74,7 +66,7 @@ export const useColumnPreferences = (
 ) => {
   const scopeType = scope?.scopeType;
   const scopeId = scope?.scopeId;
-  const key = clientId && scope ? cacheKeyFor(clientId, scope) : "";
+  const key = clientId && scope ? columnLayoutCacheKey(clientId, scope) : "";
   const [state, setState] = useState<{ key: string; layout: ColumnPreference[]; loaded: boolean }>({
     key: "", layout: EMPTY_LAYOUT, loaded: false,
   });

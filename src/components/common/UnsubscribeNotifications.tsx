@@ -30,9 +30,9 @@ interface NotificationPreference {
 const alertKey = (source: NotificationItem["source"]) =>
   source === "UnsubscribeByToken" || source === "OneClick" ? "Unsubscribes" : source;
 
-const playAlert = () => {
+const playAlert = (context: AudioContext | null) => {
+  if (context?.state !== "running") return;
   try {
-    const context = new AudioContext();
     const oscillator = context.createOscillator();
     const gain = context.createGain();
     oscillator.type = "sine";
@@ -42,7 +42,10 @@ const playAlert = () => {
     oscillator.connect(gain).connect(context.destination);
     oscillator.start();
     oscillator.stop(context.currentTime + 0.25);
-    oscillator.onended = () => { void context.close(); };
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    };
   } catch { /* Browsers may block sound until the user interacts with the page. */ }
 };
 
@@ -76,6 +79,27 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
   const preferencesRef = useRef<NotificationPreference[]>([]);
   const seenNotificationId = useRef<number | null>(null);
   const previousEmailCount = useRef<number | null>(null);
+  const alertAudio = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    const enableAudio = () => {
+      try {
+        const context = alertAudio.current ?? (alertAudio.current = new AudioContext());
+        if (context.state !== "running") void context.resume().catch(() => {});
+      } catch {
+        // The browser can disable Web Audio.
+      }
+    };
+    window.addEventListener("click", enableAudio, true);
+    window.addEventListener("keydown", enableAudio, true);
+    return () => {
+      window.removeEventListener("click", enableAudio, true);
+      window.removeEventListener("keydown", enableAudio, true);
+      const context = alertAudio.current;
+      alertAudio.current = null;
+      if (context && context.state !== "closed") void context.close().catch(() => {});
+    };
+  }, []);
   const emailEnabled = preferences.find(item => item.sourceKey === "UnreadEmails")?.isEnabled !== false;
   const totalUnread = unreadCount + (emailEnabled ? unreadEmailCount ?? 0 : 0);
   const [loading, setLoading] = useState(true);
@@ -126,7 +150,7 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
     setMarkingRead(false);
     let pending = false;
     const load = async () => {
-      if (!clientId || pending || document.visibilityState === "hidden") {
+      if (!clientId || pending) {
         if (!clientId) setLoading(false);
         return;
       }
@@ -138,7 +162,7 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
         const newestId = page.items[0]?.id ?? 0;
         if (seenNotificationId.current !== null && newestId > seenNotificationId.current &&
           page.items.some(item => item.id > seenNotificationId.current! && preferencesRef.current.find(p => p.sourceKey === alertKey(item.source))?.voiceAlertEnabled)) {
-          playAlert();
+          playAlert(alertAudio.current);
         }
         seenNotificationId.current = Math.max(seenNotificationId.current ?? 0, newestId);
         setFeed({ items: page.items.filter(item => item.isRead === false), hasMore: page.hasMore, cursor: page.nextCursor });
@@ -169,7 +193,7 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
     const controller = new AbortController();
     let pending = false;
     const loadUnreadEmails = async () => {
-      if (!clientId || !token || pending || document.visibilityState === "hidden") return;
+      if (!clientId || !token || pending) return;
       pending = true;
       try {
         const response = await request(`${API_BASE_URL}/api/Inbox/unread-count?clientId=${encodeURIComponent(clientId)}`, controller.signal, undefined, true);
@@ -179,7 +203,7 @@ const UnsubscribeNotifications: React.FC<{ clientId?: string; token: string | nu
         if (!controller.signal.aborted) {
           if (previousEmailCount.current !== null && count > previousEmailCount.current &&
             preferencesRef.current.find(item => item.sourceKey === "UnreadEmails")?.voiceAlertEnabled &&
-            preferencesRef.current.find(item => item.sourceKey === "UnreadEmails")?.isEnabled !== false) playAlert();
+            preferencesRef.current.find(item => item.sourceKey === "UnreadEmails")?.isEnabled !== false) playAlert(alertAudio.current);
           previousEmailCount.current = count;
           setUnreadEmailCount(count);
           setEmailCountError(false);

@@ -65,7 +65,7 @@ import { faEdit,faTrashAlt,faCircleXmark ,faFileLines   } from "@fortawesome/fre
 import { closePanel, openPanel } from "../../slices/panelSlice";
 import { defaultButtonStyle, lessPriorityButtonStyle } from "../../styles/buttonStyles";
 import useColumnPreferences from "../../hooks/useColumnPreferences";
-import type { ColumnSnapshot } from "../../api/columnPreferences";
+import { getExportVisibleColumnKeys, type ColumnSnapshot } from "../../api/columnPreferences";
 import ValidationRunPanel from "./validation/ValidationRunPanel";
 import ContactActionBar from "./ContactActionBar";
 import ChecksUpdatesBar from "./validation/ChecksUpdatesBar";
@@ -458,7 +458,7 @@ const DataCampaigns: React.FC<DataCampaignsProps> = ({
 
   // Segments state - moved before usage to fix TDZ error
   const [segments, setSegments] = useState<Segment[]>([]);
-  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; type: "List" | "Segment"; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
+  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; type: "List" | "Segment"; contacts: any[]; loading: boolean; chosenIds?: string[]; visibleColumnKeys?: string[] } | null>(null);
   const downloadRequestRef = useRef(0);
 
   // Lightweight views summary - used for the header KPI strip (count + "added this month")
@@ -2446,6 +2446,7 @@ const formatTimeIST = formatUserTime;
         { key: "dataIntegrityConfidence", header: "Data Integrity Check", dateKey: "dataIntegrityCheckedAt" },
         { key: "liveContactConfidence", header: "Employment Match", dateKey: "liveContactCheckedAt" },
         { key: "emailValidityConfidence", header: "Email Validity", dateKey: "emailCheckedAt" },
+        { key: "dataEnhancementConfidence", header: "Data Enhancement", dateKey: "dataEnhancementCheckedAt" },
       ].map(({ key, header, dateKey }) => ({
         key,
         header,
@@ -2459,6 +2460,7 @@ const formatTimeIST = formatUserTime;
           );
         },
       })),
+      { key: "insightsConfidence", header: "Insights", getValue: (contact: any) => contact.insightsConfidence ?? contact.validation?.insightsConfidence },
     ];
 
 
@@ -2632,19 +2634,38 @@ const formatTimeIST = formatUserTime;
     setListActionsAnchor(null);
     try {
 
-      // Fetch all contacts for this list
-      const response = await fetch(
-        file.id === -1
-          ? `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageSize=0`
-          : `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${file.id}&pageSize=0`
+      const contacts: any[] = [];
+      if (file.id === -1) {
+        // All contacts spans every list. Keep each request to the API's
+        // normal page limit so related fields are loaded for a bounded batch.
+        let totalPages = 1;
+        for (let pageNumber = 1; pageNumber <= totalPages; pageNumber++) {
+          const response = await fetch(
+            `${API_BASE_URL}/api/Crm/allcontacts/list-by-clientId?clientId=${effectiveUserId}&pageSize=200&pageNumber=${pageNumber}`
+          );
+          if (!response.ok) throw new Error(`Failed to fetch contacts on page ${pageNumber}`);
+          const data = await response.json();
+          if (requestId !== downloadRequestRef.current) return;
+          if (!Array.isArray(data.contacts)) throw new Error("Invalid contacts response");
+          contacts.push(...data.contacts);
+          totalPages = data.totalPages ?? 1;
+        }
+      } else {
+        const response = await fetch(
+          `${API_BASE_URL}/api/Crm/contacts/List-by-CleinteId?clientId=${effectiveUserId}&dataFileId=${file.id}&pageSize=0`
+        );
+        if (!response.ok) throw new Error("Failed to fetch contacts");
+        const data: ContactsResponse = await response.json();
+        contacts.push(...(data.contacts || []));
+      }
+
+      if (requestId !== downloadRequestRef.current) return;
+      const visibleColumnKeys = await getExportVisibleColumnKeys(
+        effectiveUserId, { scopeType: "list", scopeId: file.id },
+        viewMode === "detail" && selectedDataFileForView?.id === file.id ? listColumns : [],
+        getDownloadColumns(contacts).map(({ key }) => key), defaultVisibleColumns
       );
-
-      if (!response.ok) throw new Error("Failed to fetch contacts");
-
-      const data: ContactsResponse = await response.json();
-      const contacts = data.contacts || [];
-
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: file.name, id: file.id, type: "List", contacts, loading: false, chosenIds });
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: file.name, id: file.id, type: "List", contacts, loading: false, chosenIds, visibleColumnKeys });
     } catch (error) {
       console.error("Error downloading list:", error);
       if (requestId === downloadRequestRef.current) {
@@ -2673,7 +2694,12 @@ const formatTimeIST = formatUserTime;
       const data = await response.json();
       const contacts = data.contacts || [];
 
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: segment.name, id: segment.id, type: "Segment", contacts, loading: false, chosenIds });
+      const visibleColumnKeys = await getExportVisibleColumnKeys(
+        effectiveUserId, { scopeType: "segment", scopeId: segment.id },
+        segmentViewMode === "detail" && selectedSegmentForView?.id === segment.id ? segmentColumns : [],
+        getDownloadColumns(contacts).map(({ key }) => key), defaultVisibleColumns
+      );
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: segment.name, id: segment.id, type: "Segment", contacts, loading: false, chosenIds, visibleColumnKeys });
     } catch (error) {
       console.error("Error downloading segment:", error);
       if (requestId === downloadRequestRef.current) {
@@ -5300,6 +5326,7 @@ const filterFields: any = useMemo(() => {
       />
 
       <BulkUpdatePanel
+        columnLabels={columnNameMap}
         //isOpen={showBulkUpdatePanel}
         isOpen={showBulkUpdatePanelModal}
         onClose={() => 
@@ -5340,6 +5367,7 @@ const filterFields: any = useMemo(() => {
         onClose={() => { downloadRequestRef.current++; setDownloadTarget(null); }}
         contacts={downloadTarget?.contacts || []}
         columns={getDownloadColumns(downloadTarget?.contacts || [])}
+        visibleColumnKeys={downloadTarget?.visibleColumnKeys}
         loading={downloadTarget?.loading}
         chosenIds={downloadTarget?.chosenIds}
         onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => {
@@ -5348,6 +5376,7 @@ const filterFields: any = useMemo(() => {
           try {
             const contacts = chosenOnly ? downloadTarget.contacts.filter((contact) => downloadTarget.chosenIds?.includes(String(contact.id))) : downloadTarget.contacts;
             const columns = getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key));
+            if (mode === "visible") columns.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
             await downloadContactsFile(contacts, columns, filename, format);
             setDownloadTarget(null);
             void notifyContactDownload({ clientId: Number(effectiveUserId), sourceType: downloadTarget.type,
