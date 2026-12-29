@@ -1414,7 +1414,7 @@ const formatTimeIST = formatUserTime;
   const [showInsightsPanel, setShowInsightsPanel] = useState(false);
 
   /** Opens one of the three run panels, on a given check where one was asked for. */
-  const openRun = (mode: RunMode, checkType?: ValidationCheckType, insights = false) => {
+  const openRun = useCallback((mode: RunMode, checkType?: ValidationCheckType, insights = false) => {
     setShowInsightsPanel(insights);
     setRequestedCheck(checkType ?? null);
     dispatch(openPanel(
@@ -1422,7 +1422,25 @@ const formatTimeIST = formatUserTime;
         : mode === "enrich" ? "enrich-contacts-panel"
         : "validate-contacts-panel"
     ));
-  };
+  }, [dispatch]);
+
+  const handledContactTask = useRef<string | null>(null);
+  const contactTask = searchParams.get("contactTask");
+  useEffect(() => {
+    if (searchParams.get("tab") !== "DataCampaigns" || activeSubTab !== "List" ||
+        searchParams.get("dataFileId") !== "-1" || selectedDataFileForView?.id !== -1 ||
+        viewMode !== "detail" || !viewNavigationToken) return;
+
+    const taskKey = `${viewNavigationToken}:${contactTask}`;
+    if (handledContactTask.current === taskKey) return;
+    switch (contactTask) {
+      case "findEmails": openRun("emails", "email_verification"); break;
+      case "enrich": openRun("enrich", "data_enhancement"); break;
+      case "employmentMatch": openRun("validate", "live_contact"); break;
+      default: return;
+    }
+    handledContactTask.current = taskKey;
+  }, [activeSubTab, contactTask, openRun, searchParams, selectedDataFileForView?.id, viewMode, viewNavigationToken]);
 
   /** The same, for the Enrich panel's run — the two can be in flight at once. */
   const [activeEnrichJob, setActiveEnrichJob] = useState<ValidationJob | null>(null);

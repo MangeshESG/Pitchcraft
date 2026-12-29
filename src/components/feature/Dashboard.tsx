@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import API_BASE_URL from "../../config";
+import DashboardWorkspaces from "./DashboardWorkspaces";
 import FavoriteContactStar, { FAVORITES_CHANGED_EVENT } from "../common/FavoriteContactStar";
 import FavoriteCollectionStar, { COLLECTION_FAVORITES_CHANGED, fetchFavoriteCollections } from "../common/FavoriteCollectionStar";
 import {
@@ -998,6 +999,8 @@ const PostOnboardingView: React.FC<{
           </select>
         </div>
       </div>
+
+      <DashboardWorkspaces />
 
       {/* KPI tiles */}
       <div className="grid grid-cols-[minmax(90px,0.5fr)_repeat(5,minmax(180px,1fr))] gap-4 overflow-x-auto pb-2">
