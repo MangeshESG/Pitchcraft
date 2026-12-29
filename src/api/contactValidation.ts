@@ -189,7 +189,8 @@ export interface EmailStageProgress {
 
 export interface ValidationJob {
   id: number;
-  checkType: ValidationCheckType;
+  /** "insights" is a run of the Insights panel, which is not a check. */
+  checkType: ValidationCheckType | "insights";
   status: ValidationJobStatus;
   briefId?: number | null;
   modelName?: string | null;

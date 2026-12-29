@@ -128,8 +128,8 @@ const FALLBACK_SETTINGS: Record<
   deep_seek_search: {
     label: "DeepSeek Search",
     description:
-      "Selects the model used by the standalone Insights search API. It is not connected to enrichment yet.",
-    defaultModel: "gpt-5.6-luna",
+      "Runs the first web search of an Insights run. Qwen then checks the findings and writes the answer.",
+    defaultModel: "deepseek-v4-flash",
   },
 };
 

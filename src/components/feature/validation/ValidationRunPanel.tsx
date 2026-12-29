@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import CommonSidePanel from "../../common/CommonSidePanel";
 import API_BASE_URL from "../../../config";
 import { readStoredToken } from "../../../utils/session";
+import { InsightAnswerBody } from "./InsightAnswerCell";
+import { parseInsightText } from "./insightAnswer";
 import "./ValidationRunPanel.css";
 import {
   ValidationCheckGlyph,
@@ -95,6 +97,32 @@ const POLL_MS = 3000;
  * columns and have the run refused.
  */
 const MAX_ENHANCEMENT_FIELDS = 25;
+
+/** One contact's outcome from an Insights run. */
+interface InsightRunResult {
+  contactId: number;
+  name: string;
+  /**
+   * "confirmed" is an existing answer that still holds, "kept" one that
+   * somebody filled in while the research was running.
+   */
+  status: "saved" | "confirmed" | "kept" | "not_found" | "failed";
+  value?: string | null;
+  confidence?: number | null;
+  comments?: string | null;
+}
+
+const INSIGHT_STATUS_WORDS: Record<InsightRunResult["status"], string> = {
+  saved: "Saved",
+  confirmed: "Already up to date",
+  kept: "Not replaced",
+  not_found: "Nothing found",
+  failed: "No result returned",
+};
+
+/** A number, a date or a pick list cannot hold a written answer. */
+const holdsInsight = (field: EnhancementField) =>
+  ["", "text", "longtext"].includes((field.fieldType ?? "").trim().toLowerCase());
 
 /**
  * A numbered step heading — "1 · What do you want to do?".
@@ -226,10 +254,14 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
   const [instructions, setInstructions] = useState("");
   const [researchScope, setResearchScope] = useState("organisation");
-  const [editorResearchScope, setEditorResearchScope] = useState<"organisation" | "contact">("organisation");
-  const [editorDestination, setEditorDestination] = useState("");
-  const [insightsPresetSearch, setInsightsPresetSearch] = useState("");
+  /** The name as typed, while a new Insights preset is being written. Null when none is. */
+  const [newInsightsPresetName, setNewInsightsPresetName] = useState<string | null>(null);
+  const [newInsightsPresetIsSystem, setNewInsightsPresetIsSystem] = useState(false);
+  const [insightsPresetError, setInsightsPresetError] = useState<string | null>(null);
+  const [insightsPresetNotice, setInsightsPresetNotice] = useState<string | null>(null);
   const [checkExistingInsights, setCheckExistingInsights] = useState(false);
+  /** The attribute picked by hand; empty follows the active preset's own. */
+  const [pickedAnswerKey, setPickedAnswerKey] = useState("");
 
   // ---------- What the Data Integrity check is pointed at ----------
   //
@@ -351,7 +383,9 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [job, setJob] = useState<ValidationJob | null>(null);
-  const [insightsResult, setInsightsResult] = useState("");
+  const [insightsResults, setInsightsResults] = useState<InsightRunResult[]>([]);
+  /** What the last Insights click left out, or why it started nothing. */
+  const [insightsNote, setInsightsNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -360,10 +394,12 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   // poll loop reads the callers' latest callbacks rather than the ones that
   // existed when the run was started.
   const onCompletedRef = useRef(onCompleted);
+  const onInsightsSavedRef = useRef(onInsightsSaved);
   const onShowMessageRef = useRef(onShowMessage);
   const modeRef = useRef(mode);
   useEffect(() => {
     onCompletedRef.current = onCompleted;
+    onInsightsSavedRef.current = onInsightsSaved;
     onShowMessageRef.current = onShowMessage;
     modeRef.current = mode;
   });
@@ -832,8 +868,14 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const applyPreset = (preset: EnrichmentPreset) => {
     lastPresetRef.current = preset.id;
     setActivePresetId(preset.id);
+    setPickedAnswerKey("");
     if (!insights) setSelectedFields(preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
-    if (insights) setResearchScope(preset.researchScope ?? "organisation");
+    if (insights) {
+      setResearchScope(preset.researchScope ?? "organisation");
+      setNewInsightsPresetName(null);
+      setInsightsPresetError(null);
+      setInsightsPresetNotice(null);
+    }
     setInstructions(preset.instructions ?? "");
     setPreserveOriginals(preset.keepOriginal);
   };
@@ -860,9 +902,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     if (preset && !canEditPreset(preset)) return;
 
     setEditorPresetId(preset?.id ?? null);
-    setEditorName(preset?.name ?? (insights ? "Untitled preset" : ""));
-    setEditorResearchScope(preset?.researchScope ?? "organisation");
-    setEditorDestination(preset?.destinationAttribute ?? "");
+    setEditorName(preset?.name ?? "");
     setEditorDescription(preset?.description ?? "");
     setEditorIsSystem(!!preset?.isSystem);
     setEditorFields(preset ? preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS) : []);
@@ -901,12 +941,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
       return;
     }
 
-    if (insights && (!editorInstructions.trim() || !editorDestination.trim())) {
-      setEditorError("Add a research question and a destination attribute.");
-      return;
-    }
-
-    if (!insights && editorFields.length === 0) {
+    if (editorFields.length === 0) {
       setEditorError("Pick at least one column for this preset to fill or check.");
       return;
     }
@@ -918,16 +953,14 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
     try {
       const saved = await saveEnrichmentPreset(clientId, {
-        presetType: insights ? "insights" : "enrichment",
+        presetType: "enrichment",
         id: editorPresetId ?? undefined,
         name,
         description,
         // Refused by the server for anyone but an admin, so the flag is sent
         // as what it is — a request — rather than as the decision.
         isSystem: isAdmin ? editorIsSystem : false,
-        fields: insights ? [] : editorFields,
-        researchScope: insights ? editorResearchScope : undefined,
-        destinationAttribute: insights ? editorDestination.trim() : undefined,
+        fields: editorFields,
         instructions: editorInstructions.trim() || null,
         keepOriginal: editorKeepOriginal,
         // Which preset is the default is a separate decision, and editing the
@@ -1348,6 +1381,8 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     setError(null);
     setIsStarting(false);
     setJob((current) => (current && !current.isFinished ? current : null));
+    setInsightsResults([]);
+    setInsightsNote(null);
     // A half-finished edit from last time is not what the next run is about.
     setPresetView("choose");
     setPresetNotice(null);
@@ -1362,6 +1397,23 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     onJobChange?.(job);
   }, [job, onJobChange]);
 
+  /** The per-contact answers of an Insights run, listed once it has ended. */
+  const loadInsightsResults = useCallback(
+    async (jobId: number) => {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/api/insights-search/job/${jobId}/results?clientId=${clientId}`,
+          { headers: { Authorization: `Bearer ${readStoredToken()}` } }
+        );
+        const body = await response.json();
+        if (response.ok) setInsightsResults(body.results ?? []);
+      } catch {
+        // Only a preview: the answers are saved and the grid shows them.
+      }
+    },
+    [clientId]
+  );
+
   // ---------- Follow a running job ----------
   const poll = useCallback(
     async (jobId: number) => {
@@ -1374,7 +1426,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           return;
         }
 
-        onCompletedRef.current?.(latest);
+        if (latest.checkType === "insights") {
+          // The answers are in a custom attribute, not in a check's column.
+          if (latest.processedCount > 0) onInsightsSavedRef.current?.();
+          void loadInsightsResults(jobId);
+        } else {
+          onCompletedRef.current?.(latest);
+        }
 
         if (latest.status === "failed") {
           onShowMessageRef.current?.(
@@ -1390,7 +1448,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           onShowMessageRef.current?.(
             `${latest.processedCount} contact${
               latest.processedCount === 1 ? "" : "s"
-            } ${modeRef.current === "enrich" ? "enriched" : "validated"}.`,
+            } ${
+              latest.checkType === "insights"
+                ? "researched"
+                : modeRef.current === "enrich"
+                  ? "enriched"
+                  : "validated"
+            }.`,
             "success"
           );
         }
@@ -1398,7 +1462,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         setError(pollError?.message ?? "The run status could not be read.");
       }
     },
-    [clientId]
+    [clientId, loadInsightsResults]
   );
 
   useEffect(() => {
@@ -1407,9 +1471,102 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     };
   }, []);
 
+  const customAttributes = useMemo(
+    () => enhancementFields.filter((field) => field.isCustom),
+    [enhancementFields]
+  );
+
+  /** The attribute name the active Insights preset saves into. */
+  const presetDestination = insights
+    ? presets.find((preset) => preset.id === activePresetId)?.destinationAttribute?.trim() ?? ""
+    : "";
+
+  const answerField =
+    customAttributes.find((field) => field.key === pickedAnswerKey) ??
+    customAttributes.find(
+      (field) =>
+        holdsInsight(field) &&
+        !!presetDestination &&
+        field.label.trim().toLowerCase() === presetDestination.toLowerCase()
+    ) ??
+    null;
+
+  // ---------- Managing Insights presets ----------
+  //
+  // In place, as the Data Integrity check does it: the form on screen is the
+  // preset, so it is edited there and saved from there.
+
+  const activeInsightsPreset = insights
+    ? presets.find((preset) => preset.id === activePresetId) ?? null
+    : null;
+
+  const insightsMatchesPreset =
+    !!activeInsightsPreset &&
+    (activeInsightsPreset.instructions ?? "").trim() === instructions.trim() &&
+    (activeInsightsPreset.researchScope ?? "organisation") === researchScope &&
+    // No attribute resolved means this account lacks the preset's own one,
+    // which is not an edit.
+    (!answerField ||
+      answerField.label.trim().toLowerCase() === presetDestination.toLowerCase());
+
+  /** Saves the form on screen, as a new preset or over the one it came from. */
+  const saveInsightsPreset = async (asNew: boolean) => {
+    const existing = asNew ? null : activeInsightsPreset;
+    const name = asNew ? (newInsightsPresetName ?? "").trim() : existing?.name.trim() ?? "";
+    const destination = answerField?.label.trim() || presetDestination;
+
+    if (!name) {
+      setInsightsPresetError("Give the preset a name.");
+      return;
+    }
+
+    if (!instructions.trim() || !destination) {
+      setInsightsPresetError("Add a research question and an answer attribute below first.");
+      return;
+    }
+
+    setInsightsPresetError(null);
+    setInsightsPresetNotice(null);
+    setIsSavingPreset(true);
+
+    try {
+      const saved = await saveEnrichmentPreset(clientId, {
+        presetType: "insights",
+        id: existing?.id ?? undefined,
+        name,
+        description: existing?.description ?? null,
+        // Refused by the server for anyone but an admin.
+        isSystem: isAdmin ? (asNew ? newInsightsPresetIsSystem : !!existing?.isSystem) : false,
+        fields: [],
+        researchScope: researchScope === "contact" ? "contact" : "organisation",
+        destinationAttribute: destination,
+        instructions: instructions.trim(),
+        keepOriginal: existing?.keepOriginal ?? true,
+        isDefault: existing?.isDefault ?? false,
+        updatedBy: String(clientId),
+      });
+
+      setPresets((current) =>
+        asNew
+          ? [...current, saved]
+          : current.map((preset) => (preset.id === saved.id ? saved : preset))
+      );
+      applyPreset(saved);
+      setNewInsightsPresetIsSystem(false);
+      setInsightsPresetNotice(asNew ? `“${saved.name}” created.` : `“${saved.name}” updated.`);
+    } catch (saveError: any) {
+      setInsightsPresetError(saveError?.message ?? "The preset could not be saved.");
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
   const runInsights = async () => {
+    if (!answerField) return;
+
     setError(null);
-    setInsightsResult("");
+    setInsightsResults([]);
+    setInsightsNote(null);
     setIsStarting(true);
     try {
       const token = readStoredToken();
@@ -1424,29 +1581,34 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         body: JSON.stringify({
           clientId,
           contactIds,
-          fields: selectedFields,
+          answerAttribute: answerField.key,
+          updateExisting: checkExistingInsights,
           userInstructions: [
             instructions.trim(),
             researchScope === "organisation"
               ? "Research once per organisation and share relevant findings with its contacts."
               : "Research each contact individually and match findings to the correct contact ID.",
-            checkExistingInsights
-              ? "Review existing answers as well as empty fields."
-              : "Suggest answers only for empty fields and leave existing answers unchanged.",
           ].join("\n"),
         }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message ?? "Insights could not be generated.");
-      onInsightsSaved?.();
-      const content = String(result.content ?? "");
-      try {
-        setInsightsResult(JSON.stringify(JSON.parse(content), null, 2));
-      } catch {
-        setInsightsResult(content);
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) {
+        throw new Error(result?.message ?? "Insights could not be started.");
       }
+
+      const skipped: number = result.skippedCount ?? 0;
+      if (!result.job) {
+        setInsightsNote("Every selected contact already has an answer, so nothing was researched.");
+        return;
+      }
+      if (skipped > 0) {
+        setInsightsNote(`${skipped} skipped because they already have an answer.`);
+      }
+
+      setJob(result.job);
+      pollRef.current = setTimeout(() => poll(result.job.id), POLL_MS);
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Insights could not be generated.");
+      setError(error instanceof Error ? error.message : "Insights could not be started.");
     } finally {
       setIsStarting(false);
     }
@@ -4839,7 +5001,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         >
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <span>
-              {RUN_WORDS[mode].Noun}
+              {job.checkType === "insights" ? "Research" : RUN_WORDS[mode].Noun}
               {job.status === "cancelled"
                 ? " stopped"
                 : job.isFinished
@@ -4934,7 +5096,21 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             enrich proposes what is missing, and "70 and above" means nothing
             to a column that has just been filled in for the first time. */}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          {job.checkType === "email_verification" ? (
+          {job.checkType === "insights" ? (
+            <>
+              {renderRunStat(job.proposedUpdateCount, "Answers found")}
+
+              {renderRunStat(job.inconclusiveCount, "Nothing found", "muted")}
+
+              {renderRunStat(job.webSearchCalls, "Web searches", "muted")}
+
+              {renderRunStat(
+                job.creditsCharged,
+                job.isFinished ? "Credits charged" : "Estimated credits",
+                "muted"
+              )}
+            </>
+          ) : job.checkType === "email_verification" ? (
             // The email search is read by what it did to the address column,
             // not by a score: an address for somebody who had none is a
             // different result from a different address for somebody who did.
@@ -6280,188 +6456,200 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   };
 
   if (insights) {
-    const managing = presetView !== "choose";
     const question = instructions;
-    const companyKeys = new Set([
-      "company_name", "company_industry", "company_employee_count",
-      "company_telephone", "website", "company_linkedin_url",
-    ]);
-    const columnGroups = [
-      { label: "Contact", fields: enhancementFields.filter((field) => !field.isCustom && !companyKeys.has(field.key)) },
-      { label: "Company", fields: enhancementFields.filter((field) => !field.isCustom && companyKeys.has(field.key)) },
-      { label: "Custom attributes", fields: enhancementFields.filter((field) => field.isCustom) },
-    ];
-    const toggleColumns = (keys: string[], checked: boolean) => {
-      setSelectedFields((current) => checked
-        ? Array.from(new Set([...current, ...keys])).slice(0, MAX_ENHANCEMENT_FIELDS)
-        : current.filter((key) => !keys.includes(key)));
-    };
+    const writingNew = newInsightsPresetName !== null;
+    const presetBusy = isStarting || isSavingPreset;
+
+    // Said next to the button, so a click that cannot do anything is explained.
+    const blockedBecause =
+      contactCount === 0
+        ? "Select at least one contact."
+        : !question.trim()
+          ? "Add a research question."
+          : !answerField
+            ? "Choose an answer attribute."
+            : null;
+    const canResearch = !isStarting && !isRunning && !blockedBecause;
+
     return (
       <CommonSidePanel
         isOpen={isOpen}
         onClose={onClose}
-        title={managing ? "Manage presets" : "Insights"}
-        subtitle={managing ? `Insights · Contacts · ${contactCount} selected` : undefined}
-        icon={managing ? <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#167345" strokeWidth="1.8" aria-hidden="true"><path d="M9 18h6m-5 3h4M9 15c0-2-3-3-3-6a6 6 0 1 1 12 0c0 3-3 4-3 6" /></svg> : undefined}
-        headerContent={managing && (
-          <button type="button" className="insights-preset-back" onClick={() => setPresetView("choose")}>
-            ‹ &nbsp; Back to tasks
-          </button>
-        )}
-        width={managing ? "min(1380px, 100vw)" : "min(420px, 100vw)"}
-        bodyPadding={managing ? "0" : "18px"}
-        footerContent={presetView === "editor" ? (
-          <div className="insights-preset-footer">
-            <span role={editorError ? "alert" : undefined}>
-              {editorError || ((!editorInstructions.trim() || !editorDestination.trim()) && "Add a question and a destination attribute.")}
-            </span>
-            <button type="button" className="insights-preset-discard" onClick={() => setPresetView("manage")}>Discard</button>
-            <button type="button" className="insights-preset-primary"
-              disabled={isSavingPreset || !editorName.trim() || !editorDescription.trim() || !editorInstructions.trim() || !editorDestination.trim()}
-              onClick={savePresetEditor}>Save preset</button>
-          </div>
-        ) : !managing && (
+        title="Insights"
+        width="min(420px, 100vw)"
+        bodyPadding="18px"
+        footerContent={
           <div style={{ width: "100%" }}>
-            <strong>{contactCount} contacts selected</strong>
-            <div style={{ textAlign: "right", marginTop: 8 }}>
-              <button type="button" style={defaultButtonStyle} onClick={runInsights}
-                disabled={!canStart || !selectedFields.length || !question.trim() || contactCount > 10}>
-                {isStarting ? "Researching…" : "Research"}
+            {job && <div style={{ marginBottom: 12 }}>{renderProgress()}</div>}
+            <strong>{contactCount} contact{plural} selected</strong>
+            {blockedBecause && !isRunning && (
+              <p role="status" style={{ margin: "6px 0 0", fontSize: 12.5, color: "#b91c1c" }}>
+                {blockedBecause}
+              </p>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+              {isRunning && (
+                <button type="button" onClick={() => void stop()}
+                  disabled={isStopping || job?.status === "cancelling"}
+                  style={lessPriorityButtonStyle}>
+                  {isStopping || job?.status === "cancelling" ? "Stopping…" : "Stop"}
+                </button>
+              )}
+              <button type="button" onClick={runInsights} disabled={!canResearch}
+                style={{
+                  ...defaultButtonStyle,
+                  cursor: canResearch ? "pointer" : "not-allowed",
+                  opacity: canResearch ? 1 : 0.5,
+                }}>
+                {isStarting ? "Starting…" : isRunning ? "Researching…" : "Research"}
               </button>
             </div>
           </div>
-        )}
+        }
       >
         {error && <p role="alert">{error}</p>}
-        {managing ? (
-          <div className="insights-preset-layout">
-            <aside className="insights-run-form">
-              <button type="button" className="insights-preset-primary" onClick={() => openPresetEditor(null, "manage")}>+ New preset</button>
-              <input aria-label="Search presets" placeholder="Search presets" value={insightsPresetSearch}
-                onChange={(event) => setInsightsPresetSearch(event.target.value)} />
-              {[false, true].map((system) => (
-                <section key={String(system)} className="insights-run-topics insights-preset-list">
-                  <strong className="insights-preset-group-title">{system ? "System presets" : "User created presets"} · {presets.filter((preset) => preset.isSystem === system).length}</strong>
-                  {!system && presetView === "editor" && !editorPresetId && (
-                    <button type="button" aria-pressed="true">
-                      <strong>{editorName || "Untitled preset"}</strong>
-                      <small>{editorResearchScope === "contact" ? "Contact" : "Organisation"} · {editorDestination || "New attribute"}</small>
-                      <small className="insights-preset-draft">Unsaved draft</small>
-                    </button>
-                  )}
-                  {presets.filter((preset) => preset.isSystem === system &&
-                    preset.name.toLowerCase().includes(insightsPresetSearch.trim().toLowerCase()))
-                    .map((preset) => (
-                      <button type="button" key={preset.id}
-                        aria-pressed={presetView === "editor" && editorPresetId === preset.id}
-                        onClick={() => openPresetEditor(preset, "manage")} disabled={!canEditPreset(preset)}>
-                        <strong>{preset.name}</strong>
-                        <small>{preset.researchScope === "contact" ? "Contact" : "Organisation"}
-                          {preset.destinationAttribute ? ` · ${preset.destinationAttribute}` : ""}</small>
-                      </button>
-                    ))}
-                </section>
-              ))}
-            </aside>
-            <section className="insights-run-form insights-preset-editor">
-              {presetNotice && <p role="status">{presetNotice}</p>}
-              {presetView === "editor" ? (
-                <>
-                  <div className="insights-run-heading">
-                    <h4>{editorPresetId ? "Edit preset" : "New preset"}</h4>
-                    <span className="insights-preset-account">{editorIsSystem ? "System preset" : "This account"}</span>
-                  </div>
-                  <div className="insights-preset-fields insights-preset-identity">
-                    <label>Preset name<input maxLength={200} value={editorName} onChange={(event) => setEditorName(event.target.value)} /></label>
-                    <label>Description shown to users<input maxLength={500} placeholder="Explain what this preset does" value={editorDescription} onChange={(event) => setEditorDescription(event.target.value)} /></label>
-                  </div>
-                  <div className="insights-preset-fields">
-                    <label>Research each<select value={editorResearchScope} onChange={(event) => setEditorResearchScope(event.target.value === "contact" ? "contact" : "organisation")}>
-                      <option value="organisation">Organisation</option>
-                      <option value="contact">Contact</option>
-                    </select></label>
-                    <label>Destination attribute<input maxLength={200} value={editorDestination} placeholder="Name the custom attribute" onChange={(event) => setEditorDestination(event.target.value)} /></label>
-                  </div>
-                  <small>{editorResearchScope === "organisation" ? "Research each organisation once. Linked contacts share the result." : "Research each selected contact individually."}</small>
-                  <label><span className="insights-run-heading">Research question <small>{editorInstructions.length} / 1,000</small></span>
-                    <textarea rows={6} maxLength={1000} placeholder="What would you like to find out?" value={editorInstructions}
-                    onChange={(event) => setEditorInstructions(event.target.value)} /></label>
-                </>
-              ) : <p>Select a preset to edit or create a new one.</p>}
-            </section>
-          </div>
-        ) : (
-          <div className="insights-run-form">
-            <div className="insights-run-heading">
-              <strong>What would you like to know?</strong>
-              <button type="button" onClick={() => setPresetView("manage")}>Manage presets</button>
-            </div>
-            <div className="insights-run-topics">
-              {presets.map((preset) => (
-                <button type="button" key={preset.id} aria-pressed={activePresetId === preset.id}
-                  title={preset.description ?? undefined}
-                  onClick={() => applyPreset(preset)}>
-                  {preset.name}
-                </button>
-              ))}
-              <button type="button" aria-pressed={activePresetId === null}
+        <div className="insights-run-form">
+          <div className="insights-run-heading">
+            <strong>What would you like to know?</strong>
+            {!writingNew && (
+              <button type="button" disabled={presetBusy} style={linkButtonStyle(presetBusy)}
                 onClick={() => {
-                  setActivePresetId(null);
-                  setInstructions("");
-                  setSelectedFields([]);
+                  setNewInsightsPresetName("");
+                  setNewInsightsPresetIsSystem(false);
+                  setInsightsPresetError(null);
+                  setInsightsPresetNotice(null);
                 }}>
-                + Ask anything
+                + New preset
+              </button>
+            )}
+          </div>
+          <div className="insights-run-topics">
+            {presets.map((preset) => (
+              <button type="button" key={preset.id} aria-pressed={activePresetId === preset.id}
+                title={preset.description ?? undefined}
+                onClick={() => applyPreset(preset)}>
+                {preset.name}
+              </button>
+            ))}
+            <button type="button" aria-pressed={activePresetId === null}
+              onClick={() => {
+                setActivePresetId(null);
+                setInstructions("");
+                setPickedAnswerKey("");
+                setNewInsightsPresetName(null);
+                setInsightsPresetError(null);
+                setInsightsPresetNotice(null);
+              }}>
+              + Ask anything
+            </button>
+          </div>
+          {activeInsightsPreset && !insightsMatchesPreset && !writingNew && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12, color: "#7b8a7e" }}>Edited since it was loaded.</span>
+              {canEditPreset(activeInsightsPreset) && (
+                <button type="button" disabled={presetBusy} style={linkButtonStyle(presetBusy)}
+                  onClick={() => void saveInsightsPreset(false)}>
+                  {isSavingPreset ? "Saving…" : "Save changes"}
+                </button>
+              )}
+              <button type="button" disabled={presetBusy} style={linkButtonStyle(presetBusy)}
+                onClick={() => applyPreset(activeInsightsPreset)}>
+                Undo
               </button>
             </div>
-            <label>Research question
-              <textarea rows={3} value={question} onChange={(event) => setInstructions(event.target.value)} />
-            </label>
-            <label className="insights-run-heading">Research each
-              <select value={researchScope} onChange={(event) => setResearchScope(event.target.value)}>
-                <option value="organisation">Organisation</option>
-                <option value="contact">Contact</option>
-              </select>
-            </label>
-            <hr />
-            <section aria-label="Answer attributes">
-              <strong>Answer attributes</strong>
-              <div className="insights-column-groups">
-                {columnGroups.filter(({ fields }) => fields.length > 0).map(({ label, fields }) => {
-                  const keys = fields.map(({ key }) => key);
-                  const selectedCount = keys.filter((key) => selectedFields.includes(key)).length;
-                  return (
-                    <div role="group" aria-label={label} key={label} className="insights-column-group">
-                      <label className="insights-column-group-heading">
-                        <input type="checkbox" checked={selectedCount === keys.length}
-                          ref={(input) => {
-                            if (input) input.indeterminate = selectedCount > 0 && selectedCount < keys.length;
-                          }}
-                          onChange={(event) => toggleColumns(keys, event.target.checked)} />
-                        {label}
-                      </label>
-                      {fields.map((field) => (
-                        <label key={field.key}>
-                          <input type="checkbox" checked={selectedFields.includes(field.key)}
-                            disabled={!selectedFields.includes(field.key) && selectedFields.length >= MAX_ENHANCEMENT_FIELDS}
-                            onChange={(event) => toggleColumns([field.key], event.target.checked)} />
-                          {field.key === "company_name" ? "Company name" : field.label}
-                        </label>
-                      ))}
-                    </div>
-                  );
-                })}
+          )}
+          {writingNew && (
+            <div className="insights-new-preset">
+              <input type="text" aria-label="Preset name" placeholder="Preset name" autoFocus
+                maxLength={200} value={newInsightsPresetName ?? ""} disabled={isSavingPreset}
+                onChange={(event) => setNewInsightsPresetName(event.target.value)}
+                style={cardFieldStyle} />
+              <small>Saves the question, scope and answer attribute set below.</small>
+              {isAdmin && (
+                <label className="insights-run-checkbox">
+                  <input type="checkbox" checked={newInsightsPresetIsSystem} disabled={isSavingPreset}
+                    onChange={(event) => setNewInsightsPresetIsSystem(event.target.checked)} />
+                  <span>System preset <span style={cardHintStyle}>Shared with every account.</span></span>
+                </label>
+              )}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" disabled={isSavingPreset} onClick={() => void saveInsightsPreset(true)}
+                  style={{ ...defaultButtonStyle, height: 36, padding: "0 14px", opacity: isSavingPreset ? 0.6 : 1 }}>
+                  {isSavingPreset ? "Saving…" : "Save preset"}
+                </button>
+                <button type="button" disabled={isSavingPreset}
+                  onClick={() => {
+                    setNewInsightsPresetName(null);
+                    setInsightsPresetError(null);
+                  }}
+                  style={{ ...lessPriorityButtonStyle, height: 36, padding: "0 14px" }}>
+                  Cancel
+                </button>
               </div>
-              <small>{selectedFields.length} / {MAX_ENHANCEMENT_FIELDS} selected</small>
+            </div>
+          )}
+          {insightsPresetError && renderCardNote(insightsPresetError, "bad")}
+          {insightsPresetNotice && !insightsPresetError && renderCardNote(insightsPresetNotice, "ok")}
+          <label>Research question
+            <textarea rows={3} value={question} onChange={(event) => setInstructions(event.target.value)} />
+          </label>
+          <label className="insights-run-heading">Research each
+            <select value={researchScope} onChange={(event) => setResearchScope(event.target.value)}>
+              <option value="organisation">Organisation</option>
+              <option value="contact">Contact</option>
+            </select>
+          </label>
+          <hr />
+          <label>Answer attribute
+            <select value={answerField?.key ?? ""} onChange={(event) => setPickedAnswerKey(event.target.value)}>
+              <option value="" disabled>
+                {isLoadingFields ? "Loading custom attributes…" : "Choose a custom attribute"}
+              </option>
+              {customAttributes.map((field) => (
+                <option key={field.key} value={field.key} disabled={!holdsInsight(field)}>
+                  {field.label}{holdsInsight(field) ? "" : " (not a text attribute)"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!isLoadingFields && !answerField && (
+            <small>
+              {customAttributes.length === 0
+                ? "This account has no custom attributes yet. Create a Long Text one first."
+                : presetDestination
+                  ? `There is no text attribute called “${presetDestination}” in this account. Choose another or create it.`
+                  : "The answer is saved here for each contact."}
+            </small>
+          )}
+          <label className="insights-run-checkbox">
+            <input type="checkbox" checked={checkExistingInsights}
+              onChange={(event) => setCheckExistingInsights(event.target.checked)} />
+            Also update contacts that already have an answer
+          </label>
+          <small>Everything held in the contact’s columns is sent to the AI. Contacts are researched in batches, and you can close this panel while it runs.</small>
+          {insightsNote && <small role="status">{insightsNote}</small>}
+          {insightsResults.length > 0 && (
+            <section aria-label="Insights results" className="insights-run-results">
+              <strong>Results</strong>
+              {job && job.contactCount > insightsResults.length && (
+                <small>Showing the first {insightsResults.length}. Every answer is in the grid.</small>
+              )}
+              {insightsResults.map((row) => (
+                <article key={row.contactId}>
+                  <div className="insights-run-heading">
+                    <strong>{row.name || `Contact ${row.contactId}`}</strong>
+                    <small>
+                      {INSIGHT_STATUS_WORDS[row.status]}
+                      {row.status === "saved" && row.confidence != null ? ` · ${row.confidence}%` : ""}
+                    </small>
+                  </div>
+                  {row.value && <InsightAnswerBody answer={parseInsightText(row.value)} />}
+                  {row.comments && <small>{row.comments}</small>}
+                </article>
+              ))}
             </section>
-            <label className="insights-run-checkbox">
-              <input type="checkbox" checked={checkExistingInsights}
-                onChange={(event) => setCheckExistingInsights(event.target.checked)} />
-              Also check existing answers
-            </label>
-            <small>Review each source before saving. Select up to 10 contacts per run.</small>
-            {insightsResult && <pre>{insightsResult}</pre>}
-          </div>
-        )}
+          )}
+        </div>
       </CommonSidePanel>
     );
   }
@@ -6694,18 +6882,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
               </button>
             )}
 
-            {checkType === "data_enhancement" && (
-              <button
-                type="button"
-                style={lessPriorityButtonStyle}
-                onClick={runInsights}
-                disabled={!canStart || contactIds.length > 10}
-                title={contactIds.length > 10 ? "Select up to 10 contacts for Insights" : undefined}
-              >
-                Run Insights
-              </button>
-            )}
-
             <button
               className="button primary"
               onClick={start}
@@ -6766,15 +6942,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         >
           {error}
         </div>
-      )}
-
-      {insightsResult && checkType === "data_enhancement" && (
-        <details open style={{ marginBottom: 20 }}>
-          <summary>Insights results</summary>
-          <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: 360, overflow: "auto" }}>
-            {insightsResult}
-          </pre>
-        </details>
       )}
 
       {mode === "validate" ? (

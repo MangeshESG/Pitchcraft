@@ -9,7 +9,7 @@ interface ValidationJobLogProps {
   isAdmin: boolean;
 }
 
-const CHECK_LABELS: Record<string, string> = VALIDATION_CHECK_LABELS;
+const CHECK_LABELS: Record<string, string> = { ...VALIDATION_CHECK_LABELS, insights: "Insights" };
 
 const STATUS_STYLES: Record<string, string> = {
   completed: "border-[#d5f0da] bg-[#f1f8f2] text-[#2d7a30]",

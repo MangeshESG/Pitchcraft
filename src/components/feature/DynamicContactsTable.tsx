@@ -7,6 +7,8 @@ import CommonSidePanel from "../common/CommonSidePanel";
 import ValidateContactsButton, { ValidationRunProgress } from "./validation/ValidateContactsButton";
 import { enrichedCellsForRow, type EnrichedCell } from "./validation/enrichedCells";
 import EnrichedValueCell from "./validation/EnrichedValueCell";
+import InsightAnswerCell from "./validation/InsightAnswerCell";
+import { insightAnswerFor } from "./validation/insightAnswer";
 import OriginalsPicker from "./validation/OriginalsPicker";
 import { linkOriginalColumns, useHasOriginalsPicker, useOriginalsMode } from "./validation/originalsView";
 import { GridDetailModeProvider, type GridDetailMode } from "../common/GridDetailMode";
@@ -2220,9 +2222,17 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                         const mark = column.key === "checkbox"
                           ? undefined
                           : enriched[column.key.toLowerCase()];
-                        const content = isNameCol && !hasCustomFormatter
-                          ? renderNameCell(item)
-                          : getFormattedValue(item, column, index);
+                        // A researched answer runs to paragraphs, so it opens
+                        // in a card of its own. A change still waiting on this
+                        // cell keeps its card: that one asks for a decision.
+                        const insight = hasCustomFormatter || mark?.state === "proposed"
+                          ? null
+                          : insightAnswerFor(item, column.key, columnNameMap?.[column.key] || column.label);
+                        const content = insight
+                          ? <InsightAnswerCell answer={insight} />
+                          : isNameCol && !hasCustomFormatter
+                            ? renderNameCell(item)
+                            : getFormattedValue(item, column, index);
                         // Under mode: what this cell used to say, beneath what
                         // it says now. Only where a snapshot was kept — a run
                         // without "Keep originals" destroyed the old value, and
@@ -2246,7 +2256,7 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
                               dropEdge,
                             ].filter(Boolean).join(" ")}
                           >
-                            {mark
+                            {mark && !insight
                               ? <EnrichedValueCell mark={mark}>{content}</EnrichedValueCell>
                               : content}
                             {wasValue && (

@@ -80,8 +80,8 @@ const SCORE_COLUMN_BY_CHECK: Record<ValidationCheckType, string> = {
   data_enhancement: "dataEnhancementConfidence",
 };
 
-export const getValidationScoreColumn = (checkType: ValidationCheckType): string =>
-  SCORE_COLUMN_BY_CHECK[checkType];
+export const getValidationScoreColumn = (checkType: ValidationCheckType | "insights"): string =>
+  checkType === "insights" ? "insightsConfidence" : SCORE_COLUMN_BY_CHECK[checkType];
 
 /**
  * The mark each check is drawn as: one line glyph in brand green, sized by
@@ -898,7 +898,7 @@ export const createValidationFormatters = (
     const suggestions = result["Insight suggestions"];
     const recommendations = Array.isArray(suggestions)
       ? suggestions.map((item) =>
-          `${item?.field ?? ""}: ${item?.suggested ?? ""}\n${item?.reason ?? ""}`)
+          `${(result.topics as any)?.[item?.field]?.label ?? item?.field ?? ""}: ${item?.suggested ?? ""}\n${item?.reason ?? ""}`)
       : [];
     return (
       <ValidationCell
@@ -906,7 +906,6 @@ export const createValidationFormatters = (
         comments={[row.insightsComments, ...recommendations].filter(Boolean).join("\n\n")}
         sources={parseSources(result.Sources)}
         checkedAt={row.insightsCheckedAt}
-        hasPendingSuggestion={recommendations.length > 0}
       />
     );
   },
