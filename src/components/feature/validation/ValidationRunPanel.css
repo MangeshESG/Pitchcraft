@@ -17,78 +17,124 @@
     display: none !important;
   }
 }
+/*
+ * The Insights panel. Same values as the open forms of the Enrich and Validate
+ * panels in ValidationRunPanel.tsx: 14.5px headings, 13.5px labels and
+ * controls, 13px text areas, 12.5px notes. Controls set their own weight
+ * because Tailwind's reset makes them inherit the label's.
+ */
 .insights-run-form {
-  display: grid;
-  gap: 14px;
-  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: #1f2a1f;
 }
 
-.insights-run-heading,
-.insights-run-checkbox {
+.insights-run-form h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #1f2a1f;
+}
+
+.insights-run-form small {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: #56625a;
+}
+
+.insights-run-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
+}
+
+/* A label with its control under it. */
+.insights-run-field {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
+.insights-run-field > span {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #26392b;
+}
+
+.insights-run-field > select,
+.insights-run-field > textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #cfd9cb;
+  border-radius: 10px;
+  background: #fff;
+  font-family: inherit;
+  font-weight: 400;
+  color: #1f2a1f;
+}
+
+.insights-run-field > select {
+  height: 42px;
+  padding: 0 10px;
+  font-size: 13.5px;
+}
+
+.insights-run-field > textarea {
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
 .insights-run-checkbox {
-  justify-content: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #1f2a1f;
+  cursor: pointer;
+}
+
+.insights-run-checkbox input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: #2e7d32;
 }
 
 .insights-run-topics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.insights-run-form select,
-.insights-run-form textarea,
-.insights-run-topics button {
-  border: 1px solid #d6e3da;
-  border-radius: 6px;
-  background: white;
-  padding: 7px;
-  font: inherit;
-}
-
-.insights-run-form label:not(.insights-run-heading, .insights-run-checkbox) > select,
-.insights-run-form textarea {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-  box-sizing: border-box;
-}
-
-.insights-run-topics button[aria-pressed="true"] {
-  border-color: #328747;
-  background: #eaf5ed;
-  color: #246438;
-}
-
-.insights-run-heading > button {
-  border: 0;
-  background: transparent;
-  color: #28733d;
-  cursor: pointer;
-}
-
-.insights-run-results {
-  display: grid;
   gap: 10px;
 }
 
-.insights-run-results article {
-  border: 1px solid #d6e3da;
-  border-radius: 7px;
-  padding: 10px;
+.insights-run-topics button {
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 1px solid #dde5da;
+  border-radius: 10px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #1f2a1f;
+  cursor: pointer;
 }
 
-.insights-run-results .insight-answer {
-  margin: 8px 0;
+.insights-run-topics button[aria-pressed="true"] {
+  border-color: #4caf50;
+  background: #f1f8ee;
+  font-weight: 600;
 }
 
 .insights-new-preset {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   padding: 12px;
   border: 1px solid #dceadd;

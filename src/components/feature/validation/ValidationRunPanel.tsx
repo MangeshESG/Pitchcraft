@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CommonSidePanel from "../../common/CommonSidePanel";
+import AppModal from "../../common/AppModal";
 import API_BASE_URL from "../../../config";
 import { readStoredToken } from "../../../utils/session";
-import { InsightAnswerBody } from "./InsightAnswerCell";
-import { parseInsightText } from "./insightAnswer";
+import InsightsTraceView, { InsightsTraceBatch } from "./InsightsTraceView";
 import "./ValidationRunPanel.css";
 import {
   ValidationCheckGlyph,
@@ -97,28 +97,6 @@ const POLL_MS = 3000;
  * columns and have the run refused.
  */
 const MAX_ENHANCEMENT_FIELDS = 25;
-
-/** One contact's outcome from an Insights run. */
-interface InsightRunResult {
-  contactId: number;
-  name: string;
-  /**
-   * "confirmed" is an existing answer that still holds, "kept" one that
-   * somebody filled in while the research was running.
-   */
-  status: "saved" | "confirmed" | "kept" | "not_found" | "failed";
-  value?: string | null;
-  confidence?: number | null;
-  comments?: string | null;
-}
-
-const INSIGHT_STATUS_WORDS: Record<InsightRunResult["status"], string> = {
-  saved: "Saved",
-  confirmed: "Already up to date",
-  kept: "Not replaced",
-  not_found: "Nothing found",
-  failed: "No result returned",
-};
 
 /** A number, a date or a pick list cannot hold a written answer. */
 const holdsInsight = (field: EnhancementField) =>
@@ -259,7 +237,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [newInsightsPresetIsSystem, setNewInsightsPresetIsSystem] = useState(false);
   const [insightsPresetError, setInsightsPresetError] = useState<string | null>(null);
   const [insightsPresetNotice, setInsightsPresetNotice] = useState<string | null>(null);
-  const [checkExistingInsights, setCheckExistingInsights] = useState(false);
   /** The attribute picked by hand; empty follows the active preset's own. */
   const [pickedAnswerKey, setPickedAnswerKey] = useState("");
 
@@ -383,10 +360,18 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [job, setJob] = useState<ValidationJob | null>(null);
-  const [insightsResults, setInsightsResults] = useState<InsightRunResult[]>([]);
-  /** What the last Insights click left out, or why it started nothing. */
-  const [insightsNote, setInsightsNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  /**
+   * The admin view of the run: every query that was sent, every page that came
+   * back, and the model's reply. Loaded on demand — it is the largest thing
+   * this panel can fetch, and almost nobody opens it.
+   */
+  const [isTraceOpen, setIsTraceOpen] = useState(false);
+  const [traceBatches, setTraceBatches] = useState<InsightsTraceBatch[]>([]);
+  const [traceCount, setTraceCount] = useState(0);
+  const [isLoadingTrace, setIsLoadingTrace] = useState(false);
+  const [traceError, setTraceError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1381,8 +1366,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     setError(null);
     setIsStarting(false);
     setJob((current) => (current && !current.isFinished ? current : null));
-    setInsightsResults([]);
-    setInsightsNote(null);
     // A half-finished edit from last time is not what the next run is about.
     setPresetView("choose");
     setPresetNotice(null);
@@ -1397,22 +1380,51 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     onJobChange?.(job);
   }, [job, onJobChange]);
 
-  /** The per-contact answers of an Insights run, listed once it has ended. */
-  const loadInsightsResults = useCallback(
+  /**
+   * What the run sent and received, for an admin looking into an answer.
+   * The endpoint refuses a non-admin, so this does not rely on the button
+   * being hidden.
+   */
+  const loadTrace = useCallback(
     async (jobId: number) => {
+      setIsLoadingTrace(true);
+      setTraceError(null);
+
       try {
         const response = await fetch(
-          `${API_BASE_URL}/api/insights-search/job/${jobId}/results?clientId=${clientId}`,
+          `${API_BASE_URL}/api/insights-search/job/${jobId}/trace?clientId=${clientId}`,
           { headers: { Authorization: `Bearer ${readStoredToken()}` } }
         );
-        const body = await response.json();
-        if (response.ok) setInsightsResults(body.results ?? []);
-      } catch {
-        // Only a preview: the answers are saved and the grid shows them.
+
+        const body = await response.json().catch(() => null);
+
+        if (!response.ok || !body?.success) {
+          throw new Error(
+            response.status === 403
+              ? "This view is for admin accounts."
+              : body?.message ?? "The run's detail could not be loaded."
+          );
+        }
+
+        setTraceBatches(body.batches ?? []);
+        setTraceCount(body.batchCount ?? 0);
+      } catch (loadError) {
+        setTraceError(
+          loadError instanceof Error ? loadError.message : "The run's detail could not be loaded."
+        );
+      } finally {
+        setIsLoadingTrace(false);
       }
     },
     [clientId]
   );
+
+  const openTrace = useCallback(() => {
+    if (!job) return;
+
+    setIsTraceOpen(true);
+    void loadTrace(job.id);
+  }, [job, loadTrace]);
 
   // ---------- Follow a running job ----------
   const poll = useCallback(
@@ -1429,7 +1441,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         if (latest.checkType === "insights") {
           // The answers are in a custom attribute, not in a check's column.
           if (latest.processedCount > 0) onInsightsSavedRef.current?.();
-          void loadInsightsResults(jobId);
         } else {
           onCompletedRef.current?.(latest);
         }
@@ -1462,7 +1473,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         setError(pollError?.message ?? "The run status could not be read.");
       }
     },
-    [clientId, loadInsightsResults]
+    [clientId]
   );
 
   useEffect(() => {
@@ -1565,8 +1576,6 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     if (!answerField) return;
 
     setError(null);
-    setInsightsResults([]);
-    setInsightsNote(null);
     setIsStarting(true);
     try {
       const token = readStoredToken();
@@ -1582,13 +1591,17 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           clientId,
           contactIds,
           answerAttribute: answerField.key,
-          updateExisting: checkExistingInsights,
-          userInstructions: [
-            instructions.trim(),
-            researchScope === "organisation"
-              ? "Research once per organisation and share relevant findings with its contacts."
-              : "Research each contact individually and match findings to the correct contact ID.",
-          ].join("\n"),
+          // A run always replaces the answer that is there.
+          updateExisting: true,
+
+          // The question goes over on its own. It is sent to DeepSeek's search
+          // API as ori_question, which the engine reads to interpret the
+          // query — so an instruction appended here would be read as part of
+          // what the user asked. The scope is a field of its own below, and
+          // the backend acts on it by grouping the searches rather than by
+          // asking a model to honour a sentence.
+          userInstructions: instructions.trim(),
+          researchScope,
         }),
       });
       const result = await response.json().catch(() => null);
@@ -1596,14 +1609,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         throw new Error(result?.message ?? "Insights could not be started.");
       }
 
-      const skipped: number = result.skippedCount ?? 0;
-      if (!result.job) {
-        setInsightsNote("Every selected contact already has an answer, so nothing was researched.");
-        return;
-      }
-      if (skipped > 0) {
-        setInsightsNote(`${skipped} skipped because they already have an answer.`);
-      }
+      if (!result.job) throw new Error(result.message ?? "Insights could not be started.");
 
       setJob(result.job);
       pollRef.current = setTimeout(() => poll(result.job.id), POLL_MS);
@@ -6470,47 +6476,110 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             ? "Choose an answer attribute."
             : null;
     const canResearch = !isStarting && !isRunning && !blockedBecause;
+    const insightCredits = creditsForContacts(contactCount, "data_enhancement");
 
     return (
       <CommonSidePanel
         isOpen={isOpen}
         onClose={onClose}
         title="Insights"
-        width="min(420px, 100vw)"
-        bodyPadding="18px"
+        subtitle={`Research one topic for the ${contactCount} selected contact${plural}.`}
+        icon={
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#2e7d32"
+            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M9 18h6" />
+            <path d="M10 21h4" />
+            <path d="M12 3a6 6 0 0 1 3.5 10.9c-.5.4-.8 1-.8 1.6H9.3c0-.6-.3-1.2-.8-1.6A6 6 0 0 1 12 3Z" />
+          </svg>
+        }
+        width="min(560px, 100vw)"
+        bodyPadding="24px 28px"
         footerContent={
-          <div style={{ width: "100%" }}>
-            {job && <div style={{ marginBottom: 12 }}>{renderProgress()}</div>}
-            <strong>{contactCount} contact{plural} selected</strong>
-            {blockedBecause && !isRunning && (
-              <p role="status" style={{ margin: "6px 0 0", fontSize: 12.5, color: "#b91c1c" }}>
-                {blockedBecause}
-              </p>
-            )}
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, width: "100%", minWidth: 0 }}>
+            {renderProgress()}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+              <span style={{ fontWeight: 700, color: "#1f2a1f", fontSize: 15 }}>
+                {contactCount} contact{plural} · {insightCredits} credit{insightCredits === 1 ? "" : "s"}
+              </span>
+              <span role="status" style={{
+                color: blockedBecause && !isRunning ? "#b91c1c" : "#56625a",
+                fontSize: 12,
+                lineHeight: 1.45,
+              }}>
+                {blockedBecause && !isRunning
+                  ? blockedBecause
+                  : "One credit per ten contacts. An answer that is already there is replaced."}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+              <button type="button" onClick={onClose} className="button secondary"
+                style={{ ...lessPriorityButtonStyle, height: 46, padding: "0 22px" }}>
+                {job?.isFinished ? "Close" : isRunning ? "Minimise panel" : "Cancel"}
+              </button>
               {isRunning && (
                 <button type="button" onClick={() => void stop()}
                   disabled={isStopping || job?.status === "cancelling"}
-                  style={lessPriorityButtonStyle}>
-                  {isStopping || job?.status === "cancelling" ? "Stopping…" : "Stop"}
+                  style={{
+                    height: 46,
+                    padding: "0 18px",
+                    borderRadius: 10,
+                    border: "1px solid #eccfcc",
+                    background: "#fff",
+                    color: "#b3261e",
+                    fontFamily: "inherit",
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: isStopping || job?.status === "cancelling" ? "not-allowed" : "pointer",
+                    opacity: isStopping || job?.status === "cancelling" ? 0.55 : 1,
+                  }}>
+                  {isStopping || job?.status === "cancelling" ? "Stopping…" : "Stop research"}
                 </button>
               )}
-              <button type="button" onClick={runInsights} disabled={!canResearch}
+              {/* Admin only, and only once there is a run to look into. The
+                  endpoint checks this again: hiding a button is not a rule. */}
+              {isAdmin && job && (
+                <button type="button" onClick={openTrace} className="button secondary"
+                  style={{ ...lessPriorityButtonStyle, height: 46, padding: "0 22px" }}>
+                  View details
+                </button>
+              )}
+              <button type="button" onClick={runInsights} disabled={!canResearch} className="button primary"
                 style={{
                   ...defaultButtonStyle,
+                  height: 46,
+                  padding: "0 22px",
                   cursor: canResearch ? "pointer" : "not-allowed",
                   opacity: canResearch ? 1 : 0.5,
                 }}>
-                {isStarting ? "Starting…" : isRunning ? "Researching…" : "Research"}
+                {isStarting
+                  ? "Starting…"
+                  : isRunning
+                    ? "Researching…"
+                    : `Research ${contactCount} contact${plural}`}
               </button>
             </div>
           </div>
         }
       >
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <div role="alert" style={{
+            marginBottom: 20,
+            padding: "10px 14px",
+            borderRadius: 8,
+            border: "1px solid #fecaca",
+            background: "#fef2f2",
+            color: "#b91c1c",
+            fontSize: 13,
+            lineHeight: 1.5,
+          }}>
+            {error}
+          </div>
+        )}
         <div className="insights-run-form">
           <div className="insights-run-heading">
-            <strong>What would you like to know?</strong>
+            <h3>What would you like to know?</h3>
             {!writingNew && (
               <button type="button" disabled={presetBusy} style={linkButtonStyle(presetBusy)}
                 onClick={() => {
@@ -6590,17 +6659,19 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           )}
           {insightsPresetError && renderCardNote(insightsPresetError, "bad")}
           {insightsPresetNotice && !insightsPresetError && renderCardNote(insightsPresetNotice, "ok")}
-          <label>Research question
-            <textarea rows={3} value={question} onChange={(event) => setInstructions(event.target.value)} />
+          <label className="insights-run-field">
+            <span>Research question</span>
+            <textarea rows={5} value={question} onChange={(event) => setInstructions(event.target.value)} />
           </label>
-          <label className="insights-run-heading">Research each
+          <label className="insights-run-field">
+            <span>Research each</span>
             <select value={researchScope} onChange={(event) => setResearchScope(event.target.value)}>
               <option value="organisation">Organisation</option>
               <option value="contact">Contact</option>
             </select>
           </label>
-          <hr />
-          <label>Answer attribute
+          <label className="insights-run-field">
+            <span>Answer attribute</span>
             <select value={answerField?.key ?? ""} onChange={(event) => setPickedAnswerKey(event.target.value)}>
               <option value="" disabled>
                 {isLoadingFields ? "Loading custom attributes…" : "Choose a custom attribute"}
@@ -6621,35 +6692,25 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
                   : "The answer is saved here for each contact."}
             </small>
           )}
-          <label className="insights-run-checkbox">
-            <input type="checkbox" checked={checkExistingInsights}
-              onChange={(event) => setCheckExistingInsights(event.target.checked)} />
-            Also update contacts that already have an answer
-          </label>
-          <small>Everything held in the contact’s columns is sent to the AI. Contacts are researched in batches, and you can close this panel while it runs.</small>
-          {insightsNote && <small role="status">{insightsNote}</small>}
-          {insightsResults.length > 0 && (
-            <section aria-label="Insights results" className="insights-run-results">
-              <strong>Results</strong>
-              {job && job.contactCount > insightsResults.length && (
-                <small>Showing the first {insightsResults.length}. Every answer is in the grid.</small>
-              )}
-              {insightsResults.map((row) => (
-                <article key={row.contactId}>
-                  <div className="insights-run-heading">
-                    <strong>{row.name || `Contact ${row.contactId}`}</strong>
-                    <small>
-                      {INSIGHT_STATUS_WORDS[row.status]}
-                      {row.status === "saved" && row.confidence != null ? ` · ${row.confidence}%` : ""}
-                    </small>
-                  </div>
-                  {row.value && <InsightAnswerBody answer={parseInsightText(row.value)} />}
-                  {row.comments && <small>{row.comments}</small>}
-                </article>
-              ))}
-            </section>
-          )}
+          {renderNote("Everything held in the contact’s columns is sent to the AI. Contacts are researched in batches, and you can close this panel while it runs.")}
         </div>
+
+        {/* The run, link by link. A modal rather than part of the panel: the
+            panel is 420px wide and this is pages of search results. */}
+        <AppModal
+          isOpen={isTraceOpen}
+          onClose={() => setIsTraceOpen(false)}
+          size="large"
+          customContent={
+            <InsightsTraceView
+              batches={traceBatches}
+              batchCount={traceCount}
+              isLoading={isLoadingTrace}
+              error={traceError}
+              onClose={() => setIsTraceOpen(false)}
+            />
+          }
+        />
       </CommonSidePanel>
     );
   }
