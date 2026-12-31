@@ -3,10 +3,11 @@ import {
   CHECKS_BAR_GROUPS,
   CHECK_TABS,
   checkBarLabel,
+  hasDecisions,
+  type ChecksBarType,
   type ChecksFilterState,
   type ChecksTabKey,
 } from "./checksFilters";
-import type { ValidationCheckType } from "../../../api/contactValidation";
 import OriginalsPicker from "./OriginalsPicker";
 import "./ChecksUpdatesBar.css";
 
@@ -73,7 +74,7 @@ const ICONS = {
  * One icon per check, the same mark the check's own column carries in the
  * grid, so the row in this menu and the column it filters read as one thing.
  */
-const CHECK_ICONS: Record<ValidationCheckType, React.ReactNode> = {
+const CHECK_ICONS: Record<ChecksBarType, React.ReactNode> = {
   data_enhancement: ICONS.sparkle,
   email_verification: (
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -102,6 +103,13 @@ const CHECK_ICONS: Record<ValidationCheckType, React.ReactNode> = {
       <path d="M3 19.5a6 6 0 0 1 12 0" />
       <path d="M16.5 5.6a3 3 0 0 1 0 5.6" />
       <path d="M18 14.6a5.6 5.6 0 0 1 3 4.9" />
+    </svg>
+  ),
+  insights: (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 18h6" />
+      <path d="M10 21h4" />
+      <path d="M12 3a6 6 0 0 1 3.5 10.9c-.5.4-.8 1-.8 1.6H9.3c0-.6-.3-1.2-.8-1.6A6 6 0 0 1 12 3Z" />
     </svg>
   ),
 };
@@ -146,7 +154,7 @@ const formatCount = (value: number | null | undefined) =>
   value === null || value === undefined ? "—" : value.toLocaleString();
 
 /** The tool a check belongs to, so opening the menu opens that tool's branch. */
-const groupOf = (checkType: ValidationCheckType) =>
+const groupOf = (checkType: ChecksBarType) =>
   CHECKS_BAR_GROUPS.find((group) =>
     group.checks.some((check) => check.checkType === checkType)
   )?.label ?? null;
@@ -171,6 +179,7 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const suggestionsRef = useRef<HTMLDivElement | null>(null);
   const tabs = CHECK_TABS[state.checkType] ?? [];
+  const decisions = hasDecisions(state.checkType);
   const selectedGroup = useMemo(() => groupOf(state.checkType), [state.checkType]);
 
   useEffect(() => {
@@ -239,11 +248,16 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
         : [...groups, label]
     );
 
-  const pickCheck = (checkType: ValidationCheckType) => {
+  const pickCheck = (checkType: ChecksBarType) => {
     setPickerOpen(false);
     // The categories belong to the check, so a category chosen under the old
     // one cannot survive the switch.
-    onChange({ ...state, checkType, tab: "all" });
+    onChange({
+      ...state,
+      checkType,
+      tab: "all",
+      ...(hasDecisions(checkType) ? {} : { decidedOnly: false, suggestionsOnly: false }),
+    });
   };
 
   const pickTab = (tab: ChecksTabKey) =>
@@ -254,7 +268,7 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
     });
 
   const renderCheck = (
-    check: { checkType: ValidationCheckType; label: string },
+    check: { checkType: ChecksBarType; label: string },
     nested: boolean
   ) => {
     const selected = state.checkType === check.checkType;
@@ -322,18 +336,6 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
                 </div>
               );
             })}
-
-            <div className="cu-menu__item is-disabled" aria-disabled="true" title="Not built yet.">
-              <span className="cu-menu__icon">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M9 18h6" />
-                  <path d="M10 21h4" />
-                  <path d="M12 3a6 6 0 0 1 3.5 10.9c-.5.4-.8 1-.8 1.6H9.3c0-.6-.3-1.2-.8-1.6A6 6 0 0 1 12 3Z" />
-                </svg>
-              </span>
-              <span className="cu-menu__label">Insights</span>
-              <span className="cu-menu__soon">Soon</span>
-            </div>
           </div>
         )}
       </div>
@@ -358,23 +360,25 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
         })}
       </div>
 
-      <button
-        type="button"
-        className={`cu-chip${state.decidedOnly ? " is-on" : ""}`}
-        aria-pressed={state.decidedOnly}
-        title="Only contacts whose corrections for this check have been accepted or kept. Matched across the whole list."
-        onClick={() =>
-          onChange({
-            ...state,
-            decidedOnly: !state.decidedOnly,
-            suggestionsOnly: state.decidedOnly ? state.suggestionsOnly : false,
-          })
-        }
-      >
-        {ICONS.filter}
-        Decided
-        <strong>{formatCount(decidedCount)}</strong>
-      </button>
+      {decisions && (
+        <button
+          type="button"
+          className={`cu-chip${state.decidedOnly ? " is-on" : ""}`}
+          aria-pressed={state.decidedOnly}
+          title="Only contacts whose corrections for this check have been accepted or kept. Matched across the whole list."
+          onClick={() =>
+            onChange({
+              ...state,
+              decidedOnly: !state.decidedOnly,
+              suggestionsOnly: state.decidedOnly ? state.suggestionsOnly : false,
+            })
+          }
+        >
+          {ICONS.filter}
+          Decided
+          <strong>{formatCount(decidedCount)}</strong>
+        </button>
+      )}
 
       <div className="cu-key" ref={keyRef}>
         <button
@@ -391,8 +395,9 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
           <div className="cu-key__panel" role="dialog" aria-label="Key">
             <h4>{checkBarLabel(state.checkType)}</h4>
             <p className="cu-key__intro">
-              Each contact falls in one category. Decided and Suggestions
-              narrow it further.
+              {decisions
+                ? "Each contact falls in one category. Decided and Suggestions narrow it further."
+                : "Each contact falls in one category, based on its latest Insights run, whichever topic that was."}
             </p>
             {tabs.map((tab) => (
               <div key={tab.key} className="cu-key__row">
@@ -404,10 +409,9 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
               </div>
             ))}
             <p className="cu-key__note">
-              Every count covers the whole list, and each one counts its own
-              control alone: Suggestions says how many contacts in the list
-              have a correction waiting, not how many of them are in the
-              category showing beside it.
+              {decisions
+                ? "Every count covers the whole list, and each one counts its own control alone: Suggestions says how many contacts in the list have a correction waiting, not how many of them are in the category showing beside it."
+                : "Every count covers the whole list. There is nothing to accept here, because Insights saves its answers straight to the contact."}
             </p>
           </div>
         )}
@@ -418,66 +422,68 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
           ever reached through the first — nobody accepts a run they have not
           looked at — and because an Accept that did not say which contacts it
           covers would be the most dangerous button on the page. */}
-      <div className="cu-suggest" ref={suggestionsRef}>
-        <button
-          type="button"
-          className={`cu-suggestions${state.suggestionsOnly ? " is-on" : ""}`}
-          aria-haspopup="menu"
-          aria-expanded={suggestionsOpen}
-          title="Corrections from this check still waiting for a decision, counted across the whole list."
-          onClick={() => setSuggestionsOpen((open) => !open)}
-        >
-          {ICONS.sparkle}
-          Suggestions ({formatCount(pendingCount)})
-          <span className={`cu-suggest__caret${suggestionsOpen ? " is-open" : ""}`}>
-            {ICONS.chevron}
-          </span>
-        </button>
+      {decisions && (
+        <div className="cu-suggest" ref={suggestionsRef}>
+          <button
+            type="button"
+            className={`cu-suggestions${state.suggestionsOnly ? " is-on" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={suggestionsOpen}
+            title="Corrections from this check still waiting for a decision, counted across the whole list."
+            onClick={() => setSuggestionsOpen((open) => !open)}
+          >
+            {ICONS.sparkle}
+            Suggestions ({formatCount(pendingCount)})
+            <span className={`cu-suggest__caret${suggestionsOpen ? " is-open" : ""}`}>
+              {ICONS.chevron}
+            </span>
+          </button>
 
-        {suggestionsOpen && (
-          <div className="cu-menu cu-menu--right" role="menu" aria-label="Suggestions">
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={state.suggestionsOnly}
-              className={`cu-menu__item${state.suggestionsOnly ? " is-selected" : ""}`}
-              title="Only contacts with a correction from this check still waiting for a decision. Matched across the whole list."
-              onClick={() => {
-                setSuggestionsOpen(false);
-                onChange({
-                  ...state,
-                  suggestionsOnly: !state.suggestionsOnly,
-                  decidedOnly: state.suggestionsOnly ? state.decidedOnly : false,
-                });
-              }}
-            >
-              <span className="cu-menu__icon">{ICONS.tick}</span>
-              <span className="cu-menu__label">Show</span>
-            </button>
-
-            {onAcceptAll && (
+          {suggestionsOpen && (
+            <div className="cu-menu cu-menu--right" role="menu" aria-label="Suggestions">
               <button
                 type="button"
-                role="menuitem"
-                className="cu-menu__item"
-                disabled={!pendingCount}
-                title={
-                  pendingCount
-                    ? `Read and accept the waiting corrections from ${checkBarLabel(state.checkType)}, on the contacts this strip is matching.`
-                    : "Nothing is waiting for a decision."
-                }
+                role="menuitemcheckbox"
+                aria-checked={state.suggestionsOnly}
+                className={`cu-menu__item${state.suggestionsOnly ? " is-selected" : ""}`}
+                title="Only contacts with a correction from this check still waiting for a decision. Matched across the whole list."
                 onClick={() => {
                   setSuggestionsOpen(false);
-                  onAcceptAll();
+                  onChange({
+                    ...state,
+                    suggestionsOnly: !state.suggestionsOnly,
+                    decidedOnly: state.suggestionsOnly ? state.decidedOnly : false,
+                  });
                 }}
               >
-                <span className="cu-menu__icon">{ICONS.tickDouble}</span>
-                <span className="cu-menu__label">Accept</span>
+                <span className="cu-menu__icon">{ICONS.tick}</span>
+                <span className="cu-menu__label">Show</span>
               </button>
-            )}
-          </div>
-        )}
-      </div>
+
+              {onAcceptAll && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="cu-menu__item"
+                  disabled={!pendingCount}
+                  title={
+                    pendingCount
+                      ? `Read and accept the waiting corrections from ${checkBarLabel(state.checkType)}, on the contacts this strip is matching.`
+                      : "Nothing is waiting for a decision."
+                  }
+                  onClick={() => {
+                    setSuggestionsOpen(false);
+                    onAcceptAll();
+                  }}
+                >
+                  <span className="cu-menu__icon">{ICONS.tickDouble}</span>
+                  <span className="cu-menu__label">Accept</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* How the values those corrections replaced are drawn. It sits at
           this end because it is the only control here that narrows nothing:
@@ -487,12 +493,15 @@ const ChecksUpdatesBar: React.FC<ChecksUpdatesBarProps> = ({
 
       <button
         type="button"
-        className="cu-icon-btn cu-hide"
+        className="cu-hide"
         onClick={onHide}
-        title="Hide checks & updates"
+        title="Hide checks & updates and go back to the tools"
         aria-label="Hide checks & updates"
       >
         {ICONS.eyeOff}
+        <span>
+          Hide<span className="cu-hide__rest"> checks & updates</span>
+        </span>
       </button>
     </div>
   );

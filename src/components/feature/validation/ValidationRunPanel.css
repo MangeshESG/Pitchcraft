@@ -89,6 +89,55 @@
   resize: vertical;
 }
 
+/* The date a run looks back to: its precision, then the picker. */
+.insights-since-row {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.insights-since-row > select,
+.insights-since-picker input {
+  width: 100%;
+  height: 42px;
+  box-sizing: border-box;
+  border: 1px solid #cfd9cb;
+  border-radius: 10px;
+  background: #fff;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: #1f2a1f;
+}
+
+.insights-since-row > select {
+  padding: 0 10px;
+}
+
+.insights-since-picker {
+  width: 100%;
+}
+
+.insights-since-picker input {
+  padding: 0 34px 0 12px;
+}
+
+.insights-since-picker .react-datepicker__close-icon::after {
+  background-color: #56625a;
+}
+
+/* Above the side panel, which sits at 1000. */
+.insights-since-popper {
+  z-index: 1100;
+}
+
+.insights-since-popper .react-datepicker__day--selected,
+.insights-since-popper .react-datepicker__month-text--selected,
+.insights-since-popper .react-datepicker__year-text--selected {
+  background-color: #2e7d32;
+  color: #fff;
+}
+
 .insights-run-checkbox {
   display: flex;
   align-items: center;

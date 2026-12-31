@@ -78,6 +78,9 @@ import {
   emptyChecksFilter,
   rowsHaveCheckResults,
   withChecksFilter,
+  hasDecisions,
+  latestCheckIn,
+  type ChecksBarType,
   type ChecksFilterState,
   type ChecksTabKey,
 } from "./validation/checksFilters";
@@ -1470,6 +1473,12 @@ const formatTimeIST = formatUserTime;
   const [checksFilter, setChecksFilter] = useState<ChecksFilterState>(() =>
     emptyChecksFilter()
   );
+  /**
+   * Whether the strip's check has been settled for this list, by a run that
+   * just finished or by the person picking one. Until then, opening the strip
+   * starts on whichever check ran last.
+   */
+  const checksChosenRef = useRef(false);
   const [checksCounts, setChecksCounts] = useState<
     Partial<Record<ChecksTabKey, number | null>>
   >({});
@@ -1842,6 +1851,7 @@ const formatTimeIST = formatUserTime;
     setDetailFiltersJson(null);
     setChecksOpen(false);
     setChecksFilter((previous) => emptyChecksFilter(previous.checkType));
+    checksChosenRef.current = false;
   }, [
     viewMode,
     segmentViewMode,
@@ -1934,10 +1944,11 @@ const formatTimeIST = formatUserTime;
     };
 
     (async () => {
+      const decisions = hasDecisions(checksFilter.checkType);
       const [categories, pending, decided] = await Promise.all([
         Promise.all(tabs.map((tab) => countWith({ ...plain, tab: tab.key }))),
-        countWith({ ...plain, suggestionsOnly: true }),
-        countWith({ ...plain, decidedOnly: true }),
+        decisions ? countWith({ ...plain, suggestionsOnly: true }) : null,
+        decisions ? countWith({ ...plain, decidedOnly: true }) : null,
       ]);
       if (cancelled) return;
       setChecksCounts(
@@ -2816,7 +2827,7 @@ const formatTimeIST = formatUserTime;
    * does. The other checks' columns are left where the person put them —
    * hiding them would rewrite a saved layout to answer a passing question.
    */
-  const revealCheckColumn = (checkType: ValidationCheckType) => {
+  const revealCheckColumn = (checkType: ChecksBarType) => {
     if (viewMode !== "detail" || !selectedDataFileForView) return;
     setValidationColumnToReveal({
       key: getValidationScoreColumn(checkType),
@@ -2826,8 +2837,26 @@ const formatTimeIST = formatUserTime;
     });
   };
 
+  /**
+   * Opens the strip on the check that has just been run on this list.
+   *
+   * On All, because a category left over from before would hide contacts the
+   * moment the run ended. A strip already open on this check is left alone:
+   * its category is one the person is reading.
+   */
+  const showRunInChecks = (checkType: ChecksBarType) => {
+    if (viewMode !== "detail" || !selectedDataFileForView) return;
+    checksChosenRef.current = true;
+    if (checksOpen && checksFilter.checkType === checkType) return;
+
+    setChecksFilter(emptyChecksFilter(checkType));
+    setChecksOpen(true);
+    if (checksOpen) setDetailCurrentPage(1);
+  };
+
   const handleValidationRunCompleted = (job: ValidationJob) => {
     if (job.status !== "failed" && job.processedCount > 0) {
+      showRunInChecks(job.checkType);
       const key = getValidationScoreColumn(job.checkType);
       if (viewMode === "detail" && selectedDataFileForView) {
         setValidationColumnToReveal({ key, requestId: job.id, scopeType: "list", scopeId: selectedDataFileForView.id });
@@ -3285,48 +3314,50 @@ const filterFields: any = useMemo(() => {
                 <DynamicContactsTable
                   key={`list-${effectiveUserId}-${selectedDataFileForView?.id}`}
                   actionBar={
-                    <>
+                    // One row or the other: the tools, or what they found.
+                    checksOpen ? (
+                      <ChecksUpdatesBar
+                        state={checksFilter}
+                        counts={checksCounts}
+                        pendingCount={checksDecisionCounts.pending}
+                        decidedCount={checksDecisionCounts.decided}
+                        onChange={(next) => {
+                          if (next.checkType !== checksFilter.checkType) {
+                            checksChosenRef.current = true;
+                            revealCheckColumn(next.checkType);
+                          }
+                          setChecksFilter(next);
+                          setDetailCurrentPage(1);
+                          setDetailSelectedContacts(new Set());
+                        }}
+                        onAcceptAll={() => setChecksAcceptOpen(true)}
+                        onHide={() => {
+                          setChecksOpen(false);
+                          setDetailCurrentPage(1);
+                        }}
+                      />
+                    ) : (
                       <ContactActionBar
                         actions={buildContactActions(openRun)}
-                        checks={
-                          detailHasCheckResults || checksOpen
-                            ? {
-                                open: checksOpen,
-                                onToggle: () => {
-                                  const opening = !checksOpen;
-                                  setChecksOpen(opening);
-                                  setDetailCurrentPage(1);
-                                  setDetailSelectedContacts(new Set());
-                                  if (opening) {
-                                    setChecksCountsToken((token) => token + 1);
-                                    revealCheckColumn(checksFilter.checkType);
-                                  }
-                                },
+                        onShowChecks={
+                          detailHasCheckResults
+                            ? () => {
+                                const checkType =
+                                  (checksChosenRef.current ? null : latestCheckIn(detailContacts)) ??
+                                  checksFilter.checkType;
+
+                                if (checkType !== checksFilter.checkType)
+                                  setChecksFilter(emptyChecksFilter(checkType));
+                                setChecksOpen(true);
+                                setDetailCurrentPage(1);
+                                setDetailSelectedContacts(new Set());
+                                setChecksCountsToken((token) => token + 1);
+                                revealCheckColumn(checkType);
                               }
                             : undefined
                         }
                       />
-                      {checksOpen && (
-                        <ChecksUpdatesBar
-                          state={checksFilter}
-                          counts={checksCounts}
-                          pendingCount={checksDecisionCounts.pending}
-                          decidedCount={checksDecisionCounts.decided}
-                          onChange={(next) => {
-                            if (next.checkType !== checksFilter.checkType)
-                              revealCheckColumn(next.checkType);
-                            setChecksFilter(next);
-                            setDetailCurrentPage(1);
-                            setDetailSelectedContacts(new Set());
-                          }}
-                          onAcceptAll={() => setChecksAcceptOpen(true)}
-                          onHide={() => {
-                            setChecksOpen(false);
-                            setDetailCurrentPage(1);
-                          }}
-                        />
-                      )}
-                    </>
+                    )
                   }
                   revealColumn={validationColumnToReveal?.scopeType === "list" && validationColumnToReveal.scopeId === selectedDataFileForView?.id ? validationColumnToReveal : null}
                   onRevealHandled={() => setValidationColumnToReveal(null)}
@@ -5213,6 +5244,8 @@ const filterFields: any = useMemo(() => {
         insights={showInsightsPanel}
         onInsightsSaved={() => {
           const reveal = { key: "insightsConfidence", requestId: Date.now() };
+          setChecksCountsToken((token) => token + 1);
+          showRunInChecks("insights");
           if (viewMode === "detail" && selectedDataFileForView) {
             setValidationColumnToReveal({ ...reveal, scopeType: "list", scopeId: selectedDataFileForView.id });
             void fetchDetailContacts("list", selectedDataFileForView);
@@ -5253,57 +5286,59 @@ const filterFields: any = useMemo(() => {
       {/* Suggestions > Accept, with the changes it would make in front of the
           person making it. Mounted beside the grid rather than inside the
           strip so it survives the grid rerendering under it while it writes. */}
-      <AcceptSuggestionsModal
-        open={checksAcceptOpen && viewMode === "detail" && !!selectedDataFileForView}
-        checkType={checksFilter.checkType}
-        checkLabel={checkBarLabel(checksFilter.checkType)}
-        categoryLabel={
-          (CHECK_TABS[checksFilter.checkType] ?? []).find(
-            (tab) => tab.key === checksFilter.tab
-          )?.label ?? "All"
-        }
-        clientId={effectiveUserId}
-        selectedCount={detailSelectedContacts.size}
-        loadContacts={loadChecksAcceptContacts}
-        onClose={() => setChecksAcceptOpen(false)}
-        onApplied={(summary) => {
-          setChecksAcceptOpen(false);
-
-          const parts: string[] = [];
-          if (summary.applied > 0)
-            parts.push(
-              `${summary.applied.toLocaleString()} correction${summary.applied === 1 ? "" : "s"} applied`
-            );
-          if (summary.dismissed > 0)
-            parts.push(
-              `${summary.dismissed.toLocaleString()} original${summary.dismissed === 1 ? "" : "s"} kept`
-            );
-          if (parts.length === 0) parts.push("Nothing was changed");
-
-          const refused =
-            summary.refused > 0
-              ? ` ${summary.refused.toLocaleString()} could not be written and ${summary.refused === 1 ? "is" : "are"} still waiting.`
-              : "";
-          showToast(
-            `${parts.join(" and ")} across ${summary.contacts.toLocaleString()} contact${summary.contacts === 1 ? "" : "s"}.${refused}`,
-            summary.refused > 0 ? "warning" : "success"
-          );
-
-          if (summary.contacts > 0) {
-            // The same contacts a moment later, now carrying what was
-            // written: staying on Suggestions would empty the grid at the
-            // exact moment the user wants to see that it worked.
-            setChecksFilter((previous) => ({
-              ...previous,
-              suggestionsOnly: false,
-              decidedOnly: true,
-            }));
-            setDetailCurrentPage(1);
-            setDetailSelectedContacts(new Set());
-            bumpChecksCounts();
+      {hasDecisions(checksFilter.checkType) && (
+        <AcceptSuggestionsModal
+          open={checksAcceptOpen && viewMode === "detail" && !!selectedDataFileForView}
+          checkType={checksFilter.checkType}
+          checkLabel={checkBarLabel(checksFilter.checkType)}
+          categoryLabel={
+            (CHECK_TABS[checksFilter.checkType] ?? []).find(
+              (tab) => tab.key === checksFilter.tab
+            )?.label ?? "All"
           }
-        }}
-      />
+          clientId={effectiveUserId}
+          selectedCount={detailSelectedContacts.size}
+          loadContacts={loadChecksAcceptContacts}
+          onClose={() => setChecksAcceptOpen(false)}
+          onApplied={(summary) => {
+            setChecksAcceptOpen(false);
+
+            const parts: string[] = [];
+            if (summary.applied > 0)
+              parts.push(
+                `${summary.applied.toLocaleString()} correction${summary.applied === 1 ? "" : "s"} applied`
+              );
+            if (summary.dismissed > 0)
+              parts.push(
+                `${summary.dismissed.toLocaleString()} original${summary.dismissed === 1 ? "" : "s"} kept`
+              );
+            if (parts.length === 0) parts.push("Nothing was changed");
+
+            const refused =
+              summary.refused > 0
+                ? ` ${summary.refused.toLocaleString()} could not be written and ${summary.refused === 1 ? "is" : "are"} still waiting.`
+                : "";
+            showToast(
+              `${parts.join(" and ")} across ${summary.contacts.toLocaleString()} contact${summary.contacts === 1 ? "" : "s"}.${refused}`,
+              summary.refused > 0 ? "warning" : "success"
+            );
+
+            if (summary.contacts > 0) {
+              // The same contacts a moment later, now carrying what was
+              // written: staying on Suggestions would empty the grid at the
+              // exact moment the user wants to see that it worked.
+              setChecksFilter((previous) => ({
+                ...previous,
+                suggestionsOnly: false,
+                decidedOnly: true,
+              }));
+              setDetailCurrentPage(1);
+              setDetailSelectedContacts(new Set());
+              bumpChecksCounts();
+            }
+          }}
+        />
+      )}
 
       <BulkUpdatePanel
         //isOpen={showBulkUpdatePanel}

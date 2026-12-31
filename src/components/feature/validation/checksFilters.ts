@@ -28,6 +28,16 @@ export const CHECK_PASS_SCORE = 85;
 /** Below this a check has failed; between the two it needs a person. */
 export const CHECK_REVIEW_SCORE = 50;
 
+/**
+ * What the strip can show: the five checks, and Insights. Insights is kept out
+ * of ValidationCheckType because it is not a check - it has no corrections to
+ * accept and is not run from the check panels.
+ */
+export type ChecksBarType = ValidationCheckType | "insights";
+
+const scoreKeyOf = (checkType: ChecksBarType): string =>
+  checkType === "insights" ? "insightsConfidence" : VALIDATION_SCORE_KEYS[checkType];
+
 export type ChecksTabKey =
   | "all"
   | "pass"
@@ -38,10 +48,12 @@ export type ChecksTabKey =
   | "newdata"
   | "changes"
   /** The email check only: an address the check put forward. */
-  | "suggested";
+  | "suggested"
+  /** Insights only: it was researched and there was no answer. */
+  | "notfound";
 
 export interface ChecksFilterState {
-  checkType: ValidationCheckType;
+  checkType: ChecksBarType;
   tab: ChecksTabKey;
   /** Only contacts whose corrections for this check have all been decided. */
   decidedOnly: boolean;
@@ -50,7 +62,7 @@ export interface ChecksFilterState {
 }
 
 export const emptyChecksFilter = (
-  checkType: ValidationCheckType = "data_integrity"
+  checkType: ChecksBarType = "data_integrity"
 ): ChecksFilterState => ({
   checkType,
   tab: "all",
@@ -104,7 +116,7 @@ const band = (
  * Audience Match means the contact is simply not who the brief asks for —
  * which is not a fault in the record and must not read like one.
  */
-export const CHECK_TABS: Record<ValidationCheckType, ChecksTab[]> = {
+export const CHECK_TABS: Record<ChecksBarType, ChecksTab[]> = {
   data_integrity: [
     ALL_TAB,
     band("pass", "Consistent", "The record is internally consistent and nothing was flagged."),
@@ -188,12 +200,38 @@ export const CHECK_TABS: Record<ValidationCheckType, ChecksTab[]> = {
     },
     NO_RESULT_TAB,
   ],
+  /**
+   * The same bands as the badge in the Insights column, except that zero is
+   * its own category: it means nothing was found, not that an answer is weak.
+   */
+  insights: [
+    ALL_TAB,
+    band("pass", "Strong answer", "A clear answer from a reliable source."),
+    band("review", "Review", "There is an answer, but some of the evidence is uncertain. Open the result to see why."),
+    {
+      key: "fail",
+      label: "Weak answer",
+      range: range(1, CHECK_REVIEW_SCORE - 1),
+      help: "There is an answer, but little evidence behind it. Check it before you use it.",
+    },
+    {
+      key: "notfound",
+      label: "Nothing found",
+      range: "0%",
+      help: "The contact was researched and no reliable answer was found. An answer saved earlier is kept.",
+    },
+    {
+      key: "none",
+      label: "Not researched",
+      help: "Insights has not returned a result for this contact.",
+    },
+  ],
 };
 
 /** The checks offered by the strip, in the order the tools above it run. */
 export const CHECKS_BAR_GROUPS: {
   label: string;
-  checks: { checkType: ValidationCheckType; label: string }[];
+  checks: { checkType: ChecksBarType; label: string }[];
 }[] = [
   {
     // A tool with one check is named for the tool, not the check: the menu
@@ -213,9 +251,13 @@ export const CHECKS_BAR_GROUPS: {
       { checkType: "contact_fit", label: "Target Audience Match" },
     ],
   },
+  {
+    label: "Insights",
+    checks: [{ checkType: "insights", label: "Insights" }],
+  },
 ];
 
-export const checkBarLabel = (checkType: ValidationCheckType): string =>
+export const checkBarLabel = (checkType: ChecksBarType): string =>
   CHECKS_BAR_GROUPS.flatMap((group) => group.checks).find(
     (check) => check.checkType === checkType
   )?.label ?? checkType;
@@ -295,6 +337,15 @@ export const SUGGESTION_FILTER_KEYS: Record<
 };
 
 /**
+ * Whether a check proposes corrections for a person to decide on. Insights
+ * does not: a run saves its answer straight into the attribute, so there is
+ * never anything waiting to be accepted.
+ */
+export const hasDecisions = (
+  checkType: ChecksBarType
+): checkType is ValidationCheckType => checkType !== "insights";
+
+/**
  * The whole strip as filter conditions: the category on the check's score
  * column, and either decision filter as "has more than none".
  *
@@ -303,13 +354,10 @@ export const SUGGESTION_FILTER_KEYS: Record<
  * contacts without having to say so, and "No result" asks for them by name.
  */
 const stateConditions = (state: ChecksFilterState): FilterCondition[] => {
-  const field = VALIDATION_SCORE_KEYS[state.checkType];
-  const parts: [string, string, string][] = field
-    ? categoryParts(state.checkType, state.tab, field)
-    : [];
+  const parts = categoryParts(state.checkType, state.tab, scoreKeyOf(state.checkType));
 
-  const decisions = SUGGESTION_FILTER_KEYS[state.checkType];
-  if (decisions) {
+  if (hasDecisions(state.checkType)) {
+    const decisions = SUGGESTION_FILTER_KEYS[state.checkType];
     if (state.suggestionsOnly) parts.push([decisions.pending, "gt", "0"]);
     if (state.decidedOnly) parts.push([decisions.decided, "gt", "0"]);
   }
@@ -333,7 +381,7 @@ const stateConditions = (state: ChecksFilterState): FilterCondition[] => {
  * names them, and the filter engine already has both operators.
  */
 const categoryParts = (
-  checkType: ValidationCheckType,
+  checkType: ChecksBarType,
   tab: ChecksTabKey,
   field: string
 ): [string, string, string][] => {
@@ -372,7 +420,14 @@ const categoryParts = (
             [field, "lt", String(CHECK_PASS_SCORE)],
           ];
     case "fail":
-      return [[field, "lt", String(CHECK_REVIEW_SCORE)]];
+      return [
+        ...(checkType === "insights"
+          ? ([[field, "gte", "1"]] as [string, string, string][])
+          : []),
+        [field, "lt", String(CHECK_REVIEW_SCORE)],
+      ];
+    case "notfound":
+      return [[field, "lt", "1"]];
     case "none":
       return [[field, "isEmpty", ""]];
     default:
@@ -417,10 +472,39 @@ export const withChecksFilter = (
   });
 };
 
+/** When each check last ran on a contact, as the grid's rows carry it. */
+const CHECKED_AT_KEYS: Record<ChecksBarType, string> = {
+  data_enhancement: "dataEnhancementCheckedAt",
+  email_verification: "emailCheckedAt",
+  data_integrity: "dataIntegrityCheckedAt",
+  live_contact: "liveContactCheckedAt",
+  contact_fit: "contactFitCheckedAt",
+  insights: "insightsCheckedAt",
+};
+
+/** The check most recently run on any of these contacts, or null when none was. */
+export const latestCheckIn = (rows: any[]): ChecksBarType | null => {
+  let latest: ChecksBarType | null = null;
+  let latestTime = -Infinity;
+
+  for (const row of rows) {
+    for (const checkType of Object.keys(CHECKED_AT_KEYS) as ChecksBarType[]) {
+      const key = CHECKED_AT_KEYS[checkType];
+      const time = Date.parse(row?.[key] ?? row?.validation?.[key] ?? "");
+      if (time > latestTime) {
+        latest = checkType;
+        latestTime = time;
+      }
+    }
+  }
+
+  return latest;
+};
+
 /** True when any row carries a result for this check, so the strip is worth offering. */
 export const rowsHaveCheckResults = (rows: any[]): boolean =>
   rows.some((row) =>
-    Object.values(VALIDATION_SCORE_KEYS).some((key) => {
+    [...Object.values(VALIDATION_SCORE_KEYS), scoreKeyOf("insights")].some((key) => {
       const score = row?.[key] ?? row?.validation?.[key];
       return score !== null && score !== undefined && score !== "";
     }) ||

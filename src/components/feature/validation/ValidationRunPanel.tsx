@@ -4,6 +4,7 @@ import AppModal from "../../common/AppModal";
 import API_BASE_URL from "../../../config";
 import { readStoredToken } from "../../../utils/session";
 import InsightsTraceView, { InsightsTraceBatch } from "./InsightsTraceView";
+import InsightsSincePicker from "./InsightsSincePicker";
 import "./ValidationRunPanel.css";
 import {
   ValidationCheckGlyph,
@@ -230,8 +231,16 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   /** The columns a Customisable Data Enhancement run can be pointed at. */
   const [enhancementFields, setEnhancementFields] = useState<EnhancementField[]>([]);
   const [selectedFields, setSelectedFields] = useState<string[]>([]);
-  const [instructions, setInstructions] = useState("");
+  // One panel serves both Enrich and Insights, and it stays mounted while the
+  // user moves between them. Each keeps its own text and its own preset, or an
+  // enrichment instruction would be sent as the Insights research question.
+  const [enrichInstructions, setEnrichInstructions] = useState("");
+  const [insightsQuestion, setInsightsQuestion] = useState("");
+  const instructions = insights ? insightsQuestion : enrichInstructions;
+  const setInstructions = insights ? setInsightsQuestion : setEnrichInstructions;
   const [researchScope, setResearchScope] = useState("organisation");
+  /** "2026", "2026-03" or "2026-03-12": an Insights run looks no further back. */
+  const [insightsSince, setInsightsSince] = useState("");
   /** The name as typed, while a new Insights preset is being written. Null when none is. */
   const [newInsightsPresetName, setNewInsightsPresetName] = useState<string | null>(null);
   const [newInsightsPresetIsSystem, setNewInsightsPresetIsSystem] = useState(false);
@@ -278,7 +287,10 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
   const [isLoadingFields, setIsLoadingFields] = useState(false);
   /** The saved column-and-instruction combinations for this account. */
   const [presets, setPresets] = useState<EnrichmentPreset[]>([]);
-  const [activePresetId, setActivePresetId] = useState<number | null>(null);
+  const [enrichPresetId, setEnrichPresetId] = useState<number | null>(null);
+  const [insightsPresetId, setInsightsPresetId] = useState<number | null>(null);
+  const activePresetId = insights ? insightsPresetId : enrichPresetId;
+  const setActivePresetId = insights ? setInsightsPresetId : setEnrichPresetId;
   const [isLoadingPresets, setIsLoadingPresets] = useState(false);
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [presetView, setPresetView] = useState<SavedItemView>("choose");
@@ -523,6 +535,13 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
     if (!isOpen) appliedDefaultRef.current = false;
   }, [isOpen]);
 
+  // Enrich and Insights each have their own default and their own list, so
+  // neither may show the other's while its own is loading.
+  useEffect(() => {
+    appliedDefaultRef.current = false;
+    setPresets([]);
+  }, [insights]);
+
   useEffect(() => {
     if (!isOpen || !clientId) return;
     if (checkType !== "data_enhancement") return;
@@ -560,16 +579,22 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
         if (
           fallback &&
           !appliedDefaultRef.current &&
-          selectionRef.current.fields.length === 0 &&
+          // The ticked columns are Enrich's alone.
+          (insights || selectionRef.current.fields.length === 0) &&
           !selectionRef.current.instructions.trim()
         ) {
           appliedDefaultRef.current = true;
-          lastPresetRef.current = fallback.id;
-          if (!insights) setSelectedFields(fallback.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
-          if (insights) setResearchScope(fallback.researchScope ?? "organisation");
-          setInstructions(fallback.instructions ?? "");
-          setPreserveOriginals(fallback.keepOriginal);
-          setActivePresetId(fallback.id);
+          if (insights) {
+            setResearchScope(fallback.researchScope ?? "organisation");
+            setInsightsQuestion(fallback.instructions ?? "");
+            setInsightsPresetId(fallback.id);
+          } else {
+            lastPresetRef.current = fallback.id;
+            setSelectedFields(fallback.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
+            setEnrichInstructions(fallback.instructions ?? "");
+            setPreserveOriginals(fallback.keepOriginal);
+            setEnrichPresetId(fallback.id);
+          }
         }
       } catch (loadError: any) {
         if (presetsRequestRef.current === requestId) {
@@ -851,18 +876,19 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
 
   /** Fills the form from a preset. Nothing is run — that is still a click away. */
   const applyPreset = (preset: EnrichmentPreset) => {
-    lastPresetRef.current = preset.id;
     setActivePresetId(preset.id);
     setPickedAnswerKey("");
-    if (!insights) setSelectedFields(preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
-    if (insights) {
+    if (!insights) {
+      lastPresetRef.current = preset.id;
+      setSelectedFields(preset.fields.slice(0, MAX_ENHANCEMENT_FIELDS));
+      setPreserveOriginals(preset.keepOriginal);
+    } else {
       setResearchScope(preset.researchScope ?? "organisation");
       setNewInsightsPresetName(null);
       setInsightsPresetError(null);
       setInsightsPresetNotice(null);
     }
     setInstructions(preset.instructions ?? "");
-    setPreserveOriginals(preset.keepOriginal);
   };
 
   /**
@@ -1602,6 +1628,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
           // asking a model to honour a sentence.
           userInstructions: instructions.trim(),
           researchScope,
+          sinceDate: insightsSince || null,
         }),
       });
       const result = await response.json().catch(() => null);
@@ -6663,6 +6690,7 @@ const ValidationRunPanel: React.FC<ValidationRunPanelProps> = ({
             <span>Research question</span>
             <textarea rows={5} value={question} onChange={(event) => setInstructions(event.target.value)} />
           </label>
+          <InsightsSincePicker value={insightsSince} onChange={setInsightsSince} />
           <label className="insights-run-field">
             <span>Research each</span>
             <select value={researchScope} onChange={(event) => setResearchScope(event.target.value)}>

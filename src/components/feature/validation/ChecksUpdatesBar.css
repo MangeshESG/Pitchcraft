@@ -1,5 +1,6 @@
-/* The checks and updates strip. Sits between the tool row and the grid's own
-   toolbar, and reads as one control: a check, its categories, its filters. */
+/* The checks and updates strip. Takes the place of the tool row above the
+   grid's own toolbar, at the same height so nothing below it moves, and reads
+   as one control: a check, its categories, its filters. */
 .cu-bar {
   display: flex;
   align-items: center;
@@ -8,7 +9,9 @@
   background: #fff;
   border: 1px solid #eef0f3;
   border-radius: 14px;
-  padding: 10px 16px;
+  box-sizing: border-box;
+  min-height: 62px;
+  padding: 10px 18px;
   margin-bottom: 16px;
 }
 
@@ -145,22 +148,6 @@
   color: #2d7a30;
 }
 
-.cu-menu__item.is-disabled {
-  color: #9ca3af;
-  cursor: default;
-}
-.cu-menu__item.is-disabled:hover { background: none; }
-.cu-menu__item.is-disabled .cu-menu__icon { color: #c2c7ce; }
-.cu-menu__soon {
-  flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: #f4f5f7;
-  color: #8b919a;
-  font-size: 11px;
-  font-weight: 600;
-}
-
 .cu-tabs {
   display: flex;
   align-items: center;
@@ -284,7 +271,31 @@
    narrow the list, and before the eye, which keeps the far right. */
 .cu-originals { margin-left: 2px; }
 
-.cu-hide { margin-left: auto; }
+/* Where the tool row has "Show checks & updates", so one click undoes the other
+   without moving the mouse. */
+.cu-hide {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  height: 32px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 1px solid #cfe7d1;
+  border-radius: 8px;
+  background: #eef7ef;
+  color: #2d7a30;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cu-hide:hover { background: #e2f1e4; }
+/* The long label would push the strip onto a second line. */
+@media (max-width: 1800px) {
+  .cu-hide__rest { display: none; }
+}
 
 .cu-key { position: relative; flex-shrink: 0; }
 .cu-key__panel {
