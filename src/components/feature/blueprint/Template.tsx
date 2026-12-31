@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { openPanel, closePanel } from "../../../slices/panelSlice";
 import { RootState } from "../../../Redux/store";
@@ -453,6 +454,16 @@ const Template: React.FC<TemplateProps> = ({
       createCampaignClickInFlightRef.current = false;
     }
   };
+
+  const { search: blueprintSearch } = useLocation();
+  const handledBlueprintCreate = useRef<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(blueprintSearch);
+    if (!effectiveUserId || params.get("tab") !== "TestTemplate" || params.get("create") !== "blueprint" ||
+        handledBlueprintCreate.current === blueprintSearch) return;
+    handledBlueprintCreate.current = blueprintSearch;
+    void handleCreateCampaignClick();
+  }, [blueprintSearch, effectiveUserId, handleCreateCampaignClick]);
 
   const ensureCanOpenAiChat = async () => {
     if (sessionStorage.getItem("isDemoAccount") === "true") {

@@ -28,6 +28,17 @@ export interface ColumnPreferencesResponse {
 }
 
 const BASE = `${API_BASE_URL}/api/Crm/column-preferences`;
+export const columnLayoutCacheKey = (clientId: string | number, scope: ColumnPreferenceScope) =>
+  `contactlist_column_layout_${clientId}_${scope.scopeType}_${scope.scopeId}`;
+
+export const readCachedColumnLayout = (key: string): ColumnPreference[] | null => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "null");
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
 const queryFor = (clientId: string | number, scope: ColumnPreferenceScope) =>
   new URLSearchParams({
     clientId: String(clientId),
@@ -66,6 +77,38 @@ export const saveColumnPreferences = async (
     }),
   });
   if (!res.ok) throw new Error(`Failed to save column layout (${res.status})`);
+};
+
+export const getExportVisibleColumnKeys = async (
+  clientId: string | number,
+  scope: ColumnPreferenceScope,
+  snapshot: ColumnSnapshot[],
+  availableKeys: string[],
+  defaultVisibleKeys?: string[]
+): Promise<string[]> => {
+  // Export keys normalise custom field names, while the grid keeps their original spelling.
+  const exportKey = (key: string) => key.startsWith("custom_") && !availableKeys.includes(key)
+    ? `custom_${key.slice(7).toLowerCase().trim().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`
+    : key;
+  if (snapshot.length)
+    return [...new Set(snapshot.filter((column) => column.visible).map((column) => exportKey(column.key)))];
+
+  let columns: ColumnPreference[];
+  try {
+    ({ columns } = await fetchColumnPreferences(clientId, scope));
+  } catch (error) {
+    console.warn("Could not load the export column layout.", error);
+    columns = readCachedColumnLayout(columnLayoutCacheKey(clientId, scope)) ?? [];
+  }
+
+  const configured = new Set(columns.map((column) => exportKey(column.columnKey)));
+  const defaults = defaultVisibleKeys?.length
+    ? defaultVisibleKeys
+    : availableKeys.filter((key) => !/body|html|content|description|notes/i.test(key));
+  return [
+    ...new Set(columns.filter((column) => column.isVisible).map((column) => exportKey(column.columnKey))),
+    ...defaults.map(exportKey).filter((key) => !configured.has(key)),
+  ];
 };
 
 export const copyColumnsToView = async (

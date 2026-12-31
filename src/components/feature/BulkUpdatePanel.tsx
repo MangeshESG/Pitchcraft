@@ -3,6 +3,8 @@ import CommonSidePanel from '../common/CommonSidePanel';
 import ToastMessage from '../common/ToastMessage';
 import { useToast } from '../../hooks/useToast';
 import API_BASE_URL from '../../config';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../Redux/store';
 import {
   VALIDATION_BULK_UPDATE_FIELDS,
   validationBulkCheckFor,
@@ -18,6 +20,7 @@ interface BulkUpdatePanelProps {
   onClose: () => void;
   selectedContactIds: string[];
   clientId: string;
+  columnLabels?: Record<string, string>;
   onUpdateComplete?: () => void; // Callback to refresh grid
 }
 
@@ -46,11 +49,14 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   onClose,
   selectedContactIds,
   clientId,
+  columnLabels,
   onUpdateComplete
 }) => {
   const [columns, setColumns] = useState<ContactColumn[]>([]);
   const [selectedColumn, setSelectedColumn] = useState('');
   const [updateValue, setUpdateValue] = useState('');
+  const [clearEmail, setClearEmail] = useState(false);
+  const token = useSelector((state: RootState) => state.auth.token);
   const [isLoading, setIsLoading] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   /**
@@ -70,13 +76,15 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   // Get selected column details
   const selectedColumnData = columns.find(col => col.key === selectedColumn);
   const hasContacts = selectedContactIds.length > 0;
+  const isEmailField = selectedColumnData?.key === 'email' && !selectedColumnData.isCustomField;
+  const shouldClearEmail = isEmailField && clearEmail;
   /**
    * An empty selection is never something the user can fix from in here, so the
    * form stays closed for business rather than letting them pick a field and a
    * value and only then refusing the update.
    */
   const canUpdate =
-    hasContacts && !!selectedColumn && !!updateValue.trim() && !isUpdating;
+    hasContacts && !!selectedColumn && (shouldClearEmail || !!updateValue.trim()) && !isUpdating;
   const formatLabel = (text: string) => {
     return text
       // snake_case → space
@@ -102,6 +110,7 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
   // can be set to, so choosing one fills it in rather than asking for it.
   useEffect(() => {
     setUpdateValue(validationBulkCheckFor(selectedColumn) ? VERIFIED_SCORE : '');
+    setClearEmail(false);
     // Never carried across a change of field. It reads as a tick against the
     // check that is on screen, so leaving it set while the user moves from
     // Data Enhancement to Email Validity would apply corrections they never
@@ -137,7 +146,7 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
         const systemColumns = contactColumns
           .map((col: string) => ({
             key: col,
-            label: formatLabel(col),
+            label: columnLabels?.[col] ?? (col === 'company_name' ? 'Company name' : formatLabel(col)),
             isCustomField: false,
             fieldType: 'text'
           }))
@@ -212,7 +221,7 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
       return;
     }
 
-    if (!selectedColumn || !updateValue.trim()) {
+    if (!selectedColumn || (!shouldClearEmail && !updateValue.trim())) {
       showError('Please select a column and enter a value');
       return;
     }
@@ -278,9 +287,10 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
 
       // Prepare the API payload
       const payload: any = {
+        clientId: Number(clientId),
         contactIds: selectedContactIds.map(id => parseInt(id)),
         fieldName: selectedColumnData.key,
-        value: updateValue.trim(),
+        value: shouldClearEmail ? '' : updateValue.trim(),
         isCustom: selectedColumnData.isCustomField || false
       };
 
@@ -293,14 +303,15 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
         method: 'POST',
         headers: {
           'accept': '*/*',
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify(payload)
       });
 
-      if (!response.ok) {
-        throw new Error(`Failed to update contacts: ${response.status} ${response.statusText}`);
-      }
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.success !== true)
+        throw new Error(result?.message ?? `Failed to update contacts: ${response.status}`);
       
       showSuccess(`Successfully updated ${selectedContactIds.length} contacts`);
       
@@ -608,7 +619,13 @@ const BulkUpdatePanel: React.FC<BulkUpdatePanelProps> = ({
               </>
             )}
           </label>
-          {renderValueInput()}
+          {isEmailField && (
+            <label style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              <input type="checkbox" checked={clearEmail} onChange={(event) => setClearEmail(event.target.checked)} />
+              Clear value
+            </label>
+          )}
+          {!shouldClearEmail && renderValueInput()}
         </div>
 
         {/*

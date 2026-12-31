@@ -33,7 +33,12 @@ export async function notifyContactDownload(details: DownloadDetails): Promise<v
       sourceId: details.sourceId,
       contactSelection: details.chosenOnly ? "Chosen contacts" : "All contacts",
       contactCount: details.contactCount,
-      columnSelection: details.mode === "manual" ? "Manually selected" : details.mode === "all" ? "All columns" : "All populated columns",
+      columnSelection: {
+        manual: "Manually selected",
+        all: "All columns",
+        visible: "All visible columns",
+        populated: "All populated columns",
+      }[details.mode],
       columns: details.columns.map((column) => column.header),
       emptyColumnsExcluded: details.emptyColumnsExcluded,
       fileFormat: details.format === "xlsx" ? "Excel" : "CSV",

@@ -773,6 +773,13 @@ const MainPage: React.FC = () => {
   };
 
   const [showDataFileUpload, setShowDataFileUpload] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("tab") !== "DataCampaigns" || params.get("subtab") !== "List") return;
+    const action = params.get("contactsAction");
+    if (action === "import" || action === "list") setShowDataFileUpload(action === "import");
+  }, [location.search]);
+
   const [mountedTabs, setMountedTabs] = useState<Record<string, boolean>>(() => ({
     [initialTab]: true,
   }));

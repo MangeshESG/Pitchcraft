@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
 import API_BASE_URL from "../../config";
 import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../../Redux/store";
@@ -358,6 +359,16 @@ const CampaignManagement: React.FC<CampaignManagementProps> = ({
     dispatch(openPanel("campaign-create"));
     resetCampaignForm();
   };
+
+  const { search: campaignRouteSearch } = useLocation();
+  const handledCampaignCreate = useRef<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(campaignRouteSearch);
+    if (!effectiveUserId || params.get("tab") !== "Campaigns" || params.get("create") !== "campaign" ||
+        handledCampaignCreate.current === campaignRouteSearch) return;
+    handledCampaignCreate.current = campaignRouteSearch;
+    openCreateCampaignPanel();
+  }, [campaignRouteSearch, effectiveUserId, openCreateCampaignPanel]);
 
   const handleListSort = (key: string) => {
     if (listSortKey === key) {

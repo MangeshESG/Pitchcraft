@@ -11,7 +11,7 @@ import {
   UnsubscribeActionIcon,
 } from "./contactBulkActionIcons";
 import useColumnPreferences from "../../hooks/useColumnPreferences";
-import { copyColumnsToView, type ColumnSnapshot } from "../../api/columnPreferences";
+import { copyColumnsToView, getExportVisibleColumnKeys, type ColumnSnapshot } from "../../api/columnPreferences";
 import PaginationControls from "./PaginationControls";
 import FilterBuilder from "../common/FilterBuilder";
 import type { ViewEditorPayload } from "../common/FilterBuilder";
@@ -788,7 +788,7 @@ const ContactViews: React.FC<ContactViewsProps> = ({
   const [viewColumns, setViewColumns] = useState<ColumnSnapshot[]>([]);
   const [viewActionsAnchor, setViewActionsAnchor] = useState<string | null>(null);
   const [downloadingViewId, setDownloadingViewId] = useState<number | null>(null);
-  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; contacts: any[]; loading: boolean; chosenIds?: string[] } | null>(null);
+  const [downloadTarget, setDownloadTarget] = useState<{ name: string; id: number; contacts: any[]; loading: boolean; chosenIds?: string[]; visibleColumnKeys?: string[] } | null>(null);
   const downloadRequestRef = useRef(0);
   const [showBulkUpdatePanel, setShowBulkUpdatePanel] = useState(false);
   const [showSaveSegmentModal, setShowSaveSegmentModal] = useState(false);
@@ -1190,6 +1190,7 @@ const handleDeleteContacts = () => {
         { key: "dataIntegrityConfidence", header: "Data Integrity Check", dateKey: "dataIntegrityCheckedAt" },
         { key: "liveContactConfidence", header: "Employment Match", dateKey: "liveContactCheckedAt" },
         { key: "emailValidityConfidence", header: "Email Validity", dateKey: "emailCheckedAt" },
+        { key: "dataEnhancementConfidence", header: "Data Enhancement", dateKey: "dataEnhancementCheckedAt" },
       ].map(({ key, header, dateKey }) => ({
         key,
         header,
@@ -1203,6 +1204,7 @@ const handleDeleteContacts = () => {
           );
         },
       })),
+      { key: "insightsConfidence", header: "Insights", getValue: (contact: any) => contact.insightsConfidence ?? contact.validation?.insightsConfidence },
     ];
 
 
@@ -2375,7 +2377,12 @@ const handleDeleteContacts = () => {
       }
 
       updateViewCountCache(view.id, contactCount);
-      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, id: view.id, contacts, loading: false, chosenIds });
+      const visibleColumnKeys = await getExportVisibleColumnKeys(
+        clientId, { scopeType: "view", scopeId: view.id },
+        viewMode === "detail" && selectedView?.id === view.id ? viewColumns : [],
+        getDownloadColumns(contacts).map(({ key }) => key), defaultVisibleColumns
+      );
+      if (requestId === downloadRequestRef.current) setDownloadTarget({ name: view.name, id: view.id, contacts, loading: false, chosenIds, visibleColumnKeys });
     } catch (error) {
       console.error("Error downloading view:", error);
       showContactMessage("Failed to download view data.", "error");
@@ -3174,6 +3181,7 @@ const handleDeleteContacts = () => {
       />
 
       <BulkUpdatePanel
+        columnLabels={viewColumnNameMap}
         //isOpen={showBulkUpdatePanel}
         isOpen={showBulkUpdatePanelModal}
         onClose={() => 
@@ -3228,6 +3236,7 @@ effectiveUserId={String(clientId)}
   onClose={() => { downloadRequestRef.current++; setDownloadTarget(null); }}
   contacts={downloadTarget?.contacts || []}
   columns={getDownloadColumns(downloadTarget?.contacts || [])}
+  visibleColumnKeys={downloadTarget?.visibleColumnKeys}
   loading={downloadTarget?.loading}
   chosenIds={downloadTarget?.chosenIds}
   onDownload={async (keys: string[], format: DownloadFormat, chosenOnly: boolean, mode: DownloadMode, emptyColumnsExcluded: number) => {
@@ -3236,6 +3245,7 @@ effectiveUserId={String(clientId)}
     try {
       const contacts = chosenOnly ? downloadTarget.contacts.filter((contact) => downloadTarget.chosenIds?.includes(String(contact.id))) : downloadTarget.contacts;
       const columns = getDownloadColumns(downloadTarget.contacts).filter((column) => keys.includes(column.key));
+      if (mode === "visible") columns.sort((a, b) => keys.indexOf(a.key) - keys.indexOf(b.key));
       await downloadContactsFile(contacts, columns, filename, format);
       setDownloadTarget(null);
       void notifyContactDownload({ clientId: Number(clientId), sourceType: "View", sourceName: downloadTarget.name,

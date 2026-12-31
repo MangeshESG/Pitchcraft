@@ -1,6 +1,8 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import API_BASE_URL from "../../config";
+import { Database, FileText, Lightbulb, Mail, MailCheck, Megaphone, MessagesSquare, ShieldCheck, Sparkles, UserRoundPlus } from "lucide-react";
+import { useAppData } from "../../contexts/AppDataContext";
 import FavoriteContactStar, { FAVORITES_CHANGED_EVENT } from "../common/FavoriteContactStar";
 import FavoriteCollectionStar, { COLLECTION_FAVORITES_CHANGED, fetchFavoriteCollections } from "../common/FavoriteCollectionStar";
 import {
@@ -74,7 +76,7 @@ interface DashboardSummary {
   emailsSent: number;
   sendRate: number;
   kraftRate: number;
-  chartData: { label: string; gen: number; sent: number }[];
+  chartData: OutreachActivityPoint[];
 }
 
 interface ContactListResponse {
@@ -384,6 +386,100 @@ const StepDetail: React.FC<{
   );
 };
 
+const EmptyWorkspaceWelcome = ({ firstName }: { firstName: string }) => {
+  const navigate = useNavigate();
+  const openContactImport = () =>
+    navigate(withNavToken("/main?tab=DataCampaigns&subtab=List&contactsAction=import"));
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [contacts, ...outreach] = buildSteps(undefined);
+  const step = outreach[activeIndex];
+  const outreachIcons = [FileText, Megaphone, Mail];
+  const tools = [
+    { Icon: ShieldCheck, title: "Validate", description: "Check employment, data quality and audience fit.", colour: "text-emerald-700" },
+    { Icon: Sparkles, title: "Enrich", description: "Fill gaps or update data in any column, including custom fields.", colour: "text-violet-600" },
+    { Icon: MailCheck, title: "Find/verify emails", description: "Find work addresses and check existing ones.", colour: "text-blue-600" },
+    { Icon: Lightbulb, title: "Add insights", description: "Ask your own question about each contact or organisation and review the sources.", colour: "text-amber-600" },
+  ];
+  const panelStyle = "rounded-xl border border-[#d8e3da] bg-white p-5 shadow-sm sm:p-6";
+  const timingStyle = "rounded-full bg-[#dfefdf] px-2.5 py-1 text-sm font-normal text-[#216c3b]";
+  const helpLinks = (item: OnboardingStep) => (
+    <div className="flex flex-wrap gap-x-5 gap-y-2 text-[#167540]">
+      <a href={item.videoSrc?.replace("/embed/", "/watch?v=")} target="_blank" rel="noreferrer">▷ Watch intro</a>
+      <a href={item.tipsUrl} target="_blank" rel="noreferrer">ⓘ Help and tips</a>
+    </div>
+  );
+
+  return (
+    <div className="text-[#15271e]">
+      <h1 className="mb-6 text-[28px] font-bold leading-tight">
+        Welcome to PitchKraft{firstName !== "there" ? `, ${firstName}` : ""}!
+      </h1>
+      <div className="grid gap-4 xl:grid-cols-2">
+        <section className={panelStyle}>
+          <h2 className="flex items-center gap-2 border-b border-[#d8e3da] pb-4 text-xl font-bold"><Database aria-hidden="true" size={21} className="text-[#167540]" />Data Center</h2>
+          <div className="my-4 flex min-h-[132px] items-center justify-between gap-4 rounded-xl border border-[#399b50] bg-[#eff7f0] px-4 py-5 sm:pr-16">
+            <div>
+              <button type="button" className="flex flex-wrap items-center gap-2 text-left text-lg font-bold"
+                onClick={openContactImport}>
+                <span className="grid h-7 w-7 place-items-center rounded-full border border-[#399b50] bg-white text-sm text-[#167540]">1</span>
+                Add contacts <span className="text-[#167540]">→</span>
+                <span className={timingStyle}>{contacts.time}</span>
+              </button>
+              <div className="ml-9 mt-2">{helpLinks(contacts)}</div>
+            </div>
+            <button type="button" onClick={openContactImport} aria-label="Import contacts"
+              className="shrink-0 rounded-md p-1 text-[#21834a] hover:bg-[#dfefdf]">
+              <UserRoundPlus aria-hidden="true" size={36} />
+            </button>
+          </div>
+          <div className="border-t border-[#d8e3da] pt-4">
+            <h3 className="mb-4 font-bold">Once you have contacts</h3>
+            <ul className="space-y-3.5">
+              {tools.map(({ Icon, title, description, colour }) => (
+                <li key={title} className="flex gap-3">
+                  <Icon aria-hidden="true" size={21} className={`mt-0.5 shrink-0 ${colour}`} />
+                  <div><h4 className="font-bold">{title}</h4><p className="mt-0.5 text-sm text-[#46574e]">{description}</p></div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+        <section className={panelStyle}>
+          <h2 className="flex items-center gap-2 border-b border-[#d8e3da] pb-4 text-xl font-bold"><MessagesSquare aria-hidden="true" size={21} className="text-[#167540]" />Outreach</h2>
+          <p className="mt-3 text-sm text-[#46574e]">Start by adding contacts in Data Center.</p>
+          <div className="my-3 flex flex-wrap items-center gap-4 text-sm text-[#46574e]">
+            <progress className="h-2 w-44 appearance-none overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-gray-200" value={0} max={4} aria-label="Setup progress" />
+            <span>0 of 4 complete</span>
+            <a className="ml-auto text-[#167540]" href="https://www.pitchkraft.ai/getting-started/" target="_blank" rel="noreferrer">Help and tips</a>
+          </div>
+          <div className="mt-5 grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+            <div className="flex flex-col gap-3">
+              {outreach.map((item, index) => {
+                const Icon = outreachIcons[index];
+                return (
+                  <button type="button" key={item.id} aria-pressed={activeIndex === index}
+                    onClick={() => setActiveIndex(index)}
+                    className="flex min-h-[114px] items-center gap-2 rounded-[20px] border border-gray-200 bg-[#f5f8f6] p-3 text-left text-[#526573] hover:border-[#a4c6af]">
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-gray-200 bg-white text-sm">{item.n}</span>
+                    <span className="min-w-0 flex-1"><strong className="block">{item.title}</strong><span className="mt-1 inline-block rounded-full bg-[#e9eeee] px-2 py-1 text-xs">{item.time}</span></span>
+                    <Icon aria-hidden="true" size={32} className="shrink-0 text-[#729e84] max-sm:hidden" />
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex min-h-[250px] flex-col rounded-xl border border-gray-200 px-4 py-5 sm:px-[18px] sm:pt-9">
+              <h3 className="flex flex-wrap items-center gap-2 text-xl font-bold">{step.title}<span className={timingStyle}>{step.time}</span></h3>
+              <p className="my-4 leading-6 text-[#46574e]">{step.body}</p>
+              <button type="button" disabled className="self-start rounded-lg bg-[#e4e8e8] px-4 py-2.5 font-semibold text-[#526573]">{step.cta}</button>
+              <div className="mt-auto pt-5">{helpLinks(step)}</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
+
 const OnboardingView: React.FC<{
   firstName: string;
   stepStatus?: Partial<Record<string, StepStatus>>;
@@ -451,7 +547,7 @@ const Sparkline: React.FC<{
   const id = useMemo(() => "spk-" + Math.random().toString(36).slice(2, 8), []);
   const max = Math.max(...data);
   const min = Math.min(...data);
-  const sx = w / (data.length - 1);
+  const sx = w / Math.max(1, data.length - 1);
   const sy = (v: number) => h - 6 - ((v - min) / (max - min || 1)) * (h - 12);
   const pts = data.map((v, i) => [i * sx, sy(v)] as [number, number]);
   const path = pts.reduce((acc, [x, y], i) => {
@@ -462,7 +558,7 @@ const Sparkline: React.FC<{
   const fill = `${path} L ${w} ${h} L 0 ${h} Z`;
   const last = pts[pts.length - 1];
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} width={w} height={h} className="overflow-visible max-sm:w-full max-sm:max-w-[120px] max-sm:min-w-0">
+    <svg aria-hidden="true" viewBox={`-4 0 ${w + 8} ${h}`} width={w} height={h} className="block h-auto w-full max-w-[120px]">
       <defs>
         <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={color} stopOpacity="0.22" />
@@ -501,61 +597,82 @@ const KpiTile: React.FC<KpiTileData> = ({ label, value, series, color, valueColo
           : undefined
       }
       title={clickable ? `View ${label.toLowerCase()}` : undefined}
-      className={`grid grid-rows-[1fr_52px] rounded-2xl border border-gray-200 bg-white p-5 transition hover:shadow-md max-sm:min-w-0 max-sm:p-4 ${
+      className={`grid min-h-[78px] min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(26px,1fr)] gap-1 overflow-hidden rounded-lg border border-[#d8e3da] bg-white px-3 py-2.5 transition ${
         clickable
           ? "cursor-pointer hover:border-[#3f9f42] focus:outline-none focus:ring-2 focus:ring-[#3f9f42]/40"
           : ""
       }`}
     >
-      <div className="text-[12px] font-medium text-gray-400 uppercase tracking-wider">
+      <div className="text-[10px] font-medium uppercase leading-4 tracking-wide text-[#46574e]">
         {label}
       </div>
-      <div className="flex items-end justify-between gap-3 max-sm:gap-2 max-sm:overflow-hidden">
-        <div className={`text-[30px] font-bold leading-none tabular-nums tracking-tight max-sm:shrink-0 max-sm:text-2xl ${valueColor ?? "text-gray-900"}`}>
+      <div className="flex min-w-0 items-end justify-between gap-2">
+        <div className={`shrink-0 text-[22px] font-bold leading-none tabular-nums tracking-tight ${valueColor ?? "text-gray-900"}`}>
           {value}
         </div>
-        {series.length > 0 && <Sparkline data={series} color={color} />}
+        {series.length > 0 && (
+          <div className="flex min-w-0 flex-1 justify-end">
+            <Sparkline data={series} color={color} />
+          </div>
+        )}
       </div>
     </div>
   );
 };
 
-const NonZeroChartDot = (props: any): React.ReactElement<SVGElement> => {
-  const { cx, cy, stroke, value } = props;
-  if (!Number(value) || cx == null || cy == null) return <g />;
-  return <circle cx={cx} cy={cy} r={3.5} fill={stroke} stroke="#fff" strokeWidth={1.5} />;
+type OutreachActivityPoint = {
+  label: string;
+  gen: number;
+  sent: number;
+  autoReplies?: number;
+  unsubscribes?: number;
+  bounceBacks?: number;
+  websiteEnquiries?: number;
 };
 
-const DualLineAreaChart: React.FC<{
-  data: { label: string; gen: number; sent: number }[];
-}> = ({ data }) => {
-  if (!data.length) return (
+const OUTREACH_SERIES = [
+  { key: "gen", label: "Krafted", color: "#347be4" },
+  { key: "sent", label: "Sent", color: "#329442" },
+  { key: "autoReplies", label: "Auto replies", color: "#8751d5" },
+  { key: "unsubscribes", label: "Unsubscribes", color: "#ca426c" },
+  { key: "bounceBacks", label: "Bounce backs", color: "#d48112" },
+  { key: "websiteEnquiries", label: "Website enquiries", color: "#00858c" },
+] as const;
+
+type OutreachSeriesKey = typeof OUTREACH_SERIES[number]["key"];
+
+const OutreachEventDot = ({ cx, cy, stroke, value }: {
+  cx?: number;
+  cy?: number;
+  stroke?: string;
+  value?: number;
+}) => value && value > 0 && cx != null && cy != null
+  ? <circle cx={cx} cy={cy} r={3} fill={stroke} stroke="#fff" strokeWidth={1} />
+  : <g />;
+
+const OutreachActivityChart: React.FC<{
+  data: OutreachActivityPoint[];
+  visibleSeries: ReadonlySet<OutreachSeriesKey>;
+}> = ({ data, visibleSeries }) => {
+  if (!data.length || visibleSeries.size === 0) return (
     <div className="w-full h-full flex items-center justify-center text-[12px] text-gray-400">
-      No data for this period
+      {visibleSeries.size === 0 ? "Select a series to show on the graph" : "No data for this period"}
     </div>
   );
   return (
     <ResponsiveContainer width="100%" height="100%">
       <AreaChart data={data} margin={{ top: 6, right: 8, left: 0, bottom: 4 }}>
-        <defs>
-          <linearGradient id="dgGen" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor="#3b82f6" stopOpacity={0.18} />
-            <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-          </linearGradient>
-          <linearGradient id="dgSent" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor="#3f9f42" stopOpacity={0.22} />
-            <stop offset="95%" stopColor="#3f9f42" stopOpacity={0} />
-          </linearGradient>
-        </defs>
-        <CartesianGrid strokeDasharray="3 3" stroke="#f0f4f8" />
+        <CartesianGrid strokeDasharray="3 3" stroke="#e5ede7" />
         <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} />
         <YAxis tick={{ fontSize: 11, fill: "#94a3b8" }} axisLine={false} tickLine={false} allowDecimals={false} />
         <Tooltip
           contentStyle={{ borderRadius: 10, border: "1px solid #e2e8f0", boxShadow: "0 4px 16px rgba(0,0,0,0.10)", fontSize: 12 }}
-          formatter={(value: number, name: string) => [value, name === "gen" ? "Krafted" : "Sent"]}
         />
-        <Area type="monotone" dataKey="gen"  name="gen"  stroke="#3b82f6" strokeWidth={2} fill="url(#dgGen)"  dot={NonZeroChartDot} activeDot={{ r: 5 }} />
-        <Area type="monotone" dataKey="sent" name="sent" stroke="#3f9f42" strokeWidth={2} fill="url(#dgSent)" dot={NonZeroChartDot} activeDot={{ r: 5 }} />
+        {OUTREACH_SERIES.filter(({ key }) => visibleSeries.has(key)).map(({ key, label, color }) => (
+          <Area key={key} type="linear" dataKey={key} name={label} stroke={color} strokeWidth={2} fill="none"
+            dot={key === "gen" || key === "sent" ? false : <OutreachEventDot />}
+            activeDot={{ r: 4 }} />
+        ))}
       </AreaChart>
     </ResponsiveContainer>
   );
@@ -605,8 +722,9 @@ const ContactStatusBadge: React.FC<{ row: ContactApiRow }> = ({ row }) => {
 const DashboardContactsCard: React.FC<{
   clientId: number | string;
   refreshKey: number;
-}> = ({ clientId, refreshKey }) => {
-  const [favoritesOnly, setFavoritesOnly] = useState(true);
+  compact?: boolean;
+}> = ({ clientId, refreshKey, compact = false }) => {
+  const [favoritesOnly, setFavoritesOnly] = useState(!compact);
   const [contacts, setContacts] = useState<ContactApiRow[]>([]);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
@@ -626,7 +744,7 @@ const DashboardContactsCard: React.FC<{
       const params = new URLSearchParams({
         clientId: String(clientId),
         pageNumber: String(page),
-        pageSize: String(PAGE_SIZE),
+        pageSize: String(compact ? 5 : PAGE_SIZE),
         favoritesOnly: String(favoritesOnly),
         sortBy: sort.key,
         sortDirection: sort.direction,
@@ -650,7 +768,7 @@ const DashboardContactsCard: React.FC<{
       }
     }, search.trim() ? 300 : 0);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [clientId, favoritesOnly, page, search, sort, refreshKey, favoriteRefresh]);
+  }, [clientId, compact, favoritesOnly, page, search, sort, refreshKey, favoriteRefresh]);
 
   useEffect(() => {
     if (!favoritesOnly) return;
@@ -666,7 +784,7 @@ const DashboardContactsCard: React.FC<{
   }, [clientId, favoritesOnly, page]);
 
   return (
-    <section className="min-w-0 rounded-2xl border border-gray-200 bg-white p-5 max-sm:p-4">
+    <section className={compact ? "min-w-0" : "min-w-0 rounded-2xl border border-gray-200 bg-white p-5 max-sm:p-4"}>
       <div className="flex items-center justify-between gap-3 max-sm:flex-wrap">
         <div>
           <div className="flex items-center gap-4 text-[15px] font-semibold" role="tablist" aria-label="Dashboard contacts">
@@ -679,7 +797,7 @@ const DashboardContactsCard: React.FC<{
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2 text-xs">
             <span className="text-gray-500">Page {page}</span>
-            {(page > 1 || hasNextPage) && <>
+            {(compact || page > 1 || hasNextPage) && <>
               <button type="button" disabled={page === 1 || loading} onClick={() => setPage((value) => value - 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Prev</button>
               <button type="button" disabled={!hasNextPage || loading} onClick={() => setPage((value) => value + 1)} className="rounded-lg border border-gray-200 px-3 py-1 disabled:opacity-40">Next</button>
             </>}
@@ -691,13 +809,13 @@ const DashboardContactsCard: React.FC<{
         </div>
       </div>
       <div className="mt-4 min-h-[160px] overflow-x-auto rounded-xl border border-gray-100">
-        <table className="w-full min-w-[820px] text-left text-xs">
+        <table className={`w-full text-left text-xs ${compact ? "min-w-[340px]" : "min-w-[820px]"}`}>
           <thead className="border-b border-gray-100 text-[10px] uppercase tracking-wide text-gray-400">
             <tr>{([
               ["favorite", "Favorite"], ["full_name", "Name"], ["email", "Email"],
               ["company_name", "Company"], ["job_title", "Job title"],
               ["country_or_address", "Country"], ["status", "Status"],
-            ] as const).map(([key, label]) =>
+            ] as const).filter(([key]) => !compact || !["email", "country_or_address", "status"].includes(key)).map(([key, label]) =>
               <th key={key} className={key === "favorite" ? "py-2 pl-2" : undefined} aria-sort={sort.key === key ? (sort.direction === "asc" ? "ascending" : "descending") : "none"}>
                 <button type="button" onClick={() => sortColumn(key)} className="inline-flex items-center gap-1 hover:text-[#3f9f42]" title={`Sort by ${label}`}>
                   {label}<span aria-hidden="true">{sort.key === key ? (sort.direction === "asc" ? "↑" : "↓") : "↕"}</span>
@@ -714,14 +832,14 @@ const DashboardContactsCard: React.FC<{
                   {contact.full_name || "—"}
                 </a>
               </td>
-              <td className="max-w-[150px] truncate py-2 pr-2 text-gray-600">{contact.email || "—"}</td>
+              {!compact && <td className="max-w-[150px] truncate py-2 pr-2 text-gray-600">{contact.email || "—"}</td>}
               <td className="max-w-[110px] truncate py-2 pr-2 text-gray-600">{contact.company_name || "—"}</td>
               <td className="max-w-[140px] truncate py-2 pr-2 text-gray-600">{contact.job_title || "—"}</td>
-              <td className="py-2 pr-2 text-gray-600">{contact.country_or_address || "—"}</td>
-              <td className="py-2 pr-2"><ContactStatusBadge row={contact} /></td>
+              {!compact && <><td className="py-2 pr-2 text-gray-600">{contact.country_or_address || "—"}</td>
+              <td className="py-2 pr-2"><ContactStatusBadge row={contact} /></td></>}
             </tr>)}
-            {loading && contacts.length === 0 && <tr><td colSpan={7} className="py-7 text-center text-gray-400">Loading contacts...</td></tr>}
-            {!loading && contacts.length === 0 && <tr><td colSpan={7} className="py-7 text-center text-gray-400">{favoritesOnly ? "No favorite contacts yet" : "No contacts found"}</td></tr>}
+            {loading && contacts.length === 0 && <tr><td colSpan={compact ? 4 : 7} className="py-7 text-center text-gray-400">Loading contacts...</td></tr>}
+            {!loading && contacts.length === 0 && <tr><td colSpan={compact ? 4 : 7} className="py-7 text-center text-gray-400">{favoritesOnly ? "No favorite contacts yet" : "No contacts found"}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -741,10 +859,10 @@ const PostOnboardingView: React.FC<{
   kpis: NonNullable<DashboardProps["kpis"]>;
   clientId?: number | string;
   unreadEmailCount: number;
-}> = ({ firstName, kpis, clientId, unreadEmailCount }) => {
+  setupSteps?: DashboardProps["stepStatus"];
+}> = ({ firstName, kpis, clientId, unreadEmailCount, setupSteps }) => {
   const navigate = useNavigate();
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary>(emptyDashboardSummary);
-  const [showGraph, setShowGraph] = useState(false);
   const [dashboardLists, setDashboardLists] = useState<DashboardList[]>([]);
   const [websiteFilteredCounts, setWebsiteFilteredCounts] = useState<Record<number, number> | null>(null);
   const [dashboardViews, setDashboardViews] = useState<DashboardView[]>([]);
@@ -753,6 +871,9 @@ const PostOnboardingView: React.FC<{
   const [recentUnsubscribed, setRecentUnsubscribed] = useState<RecentUnsubscribe[]>([]);
   const [unsubscribedCount, setUnsubscribedCount] = useState(0);
   const [activityTab, setActivityTab] = useState<"unsubscribe" | "bounce" | "autoReply">("unsubscribe");
+  const [visibleSeries, setVisibleSeries] = useState(
+    () => new Set<OutreachSeriesKey>(OUTREACH_SERIES.map(({ key }) => key))
+  );
   const [recentBounceBack, setRecentBounceBack] = useState<RecentMailEvent[]>([]);
   const [recentAutoReplies, setRecentAutoReplies] = useState<RecentMailEvent[]>([]);
   const [bounceBackCount, setBounceBackCount] = useState(0);
@@ -890,6 +1011,9 @@ const PostOnboardingView: React.FC<{
   }, [clientId, dateRange]);
 
   const chartData = dashboardSummary.chartData;
+  const missingEventSeries = chartData.length > 0 && chartData.some(
+    point => OUTREACH_SERIES.slice(2).some(({ key }) => typeof point[key] !== "number")
+  );
   const emailsGeneratedCount = dashboardSummary.emailsGenerated;
   const emailsSentCount = dashboardSummary.emailsSent;
 
@@ -954,17 +1078,27 @@ const PostOnboardingView: React.FC<{
     },
   ];
 
+  const openContactTask = (task: string) => navigate(withNavToken(
+    `/main?tab=DataCampaigns&subtab=List&dataFileId=-1&contactsAction=list&contactTask=${task}`
+  ));
+  const outreachSteps = buildSteps(setupSteps).slice(1);
+  const completedSteps = 1 + outreachSteps.filter(step => step.status === "done").length;
+  const nextStep = outreachSteps.find(step => step.status !== "done") ?? outreachSteps[2];
+  const openNextStep = () => {
+    const route = nextStep.id === "blueprint" ? "/main?tab=TestTemplate&create=blueprint"
+      : nextStep.id === "campaign" ? "/main?tab=Campaigns&create=campaign" : "/main?tab=Output";
+    navigate(withNavToken(route));
+  };
+  const openInbox = () => navigate("/main?tab=Mail&mailSubTab=Inbox");
+
   return (
-    <div className="flex flex-col gap-5 max-sm:gap-4 max-sm:min-w-0">
-      {/* Greeting */}
+    <div className="flex flex-col gap-4">
+      {!setupSteps && (
       <div className="flex items-end justify-between gap-4 flex-wrap max-sm:flex-col max-sm:items-stretch">
         <div className="max-sm:min-w-0">
           <h1 className="text-[26px] font-bold text-gray-900 tracking-tight max-sm:text-xl max-sm:leading-tight max-sm:break-words">
             {greeting}{firstName !== "there" ? `, ${firstName}` : ""}
           </h1>
-          <p className="text-[14px] text-gray-600 mt-1">
-            Here's how PitchKraft is  performing.
-          </p>
         </div>
         <div className="flex items-center gap-2 max-sm:flex-wrap">
           <HelpAndTipsLink href="https://www.pitchkraft.ai/getting-started/" />
@@ -984,9 +1118,6 @@ const PostOnboardingView: React.FC<{
               <path d="M8 1.5A6.5 6.5 0 001.5 8a.75.75 0 01-1.5 0A8 8 0 0113.5 2.19V1.25a.75.75 0 011.5 0v3a.75.75 0 01-.75.75h-3a.75.75 0 010-1.5h1.44A6.479 6.479 0 008 1.5zm7.25 5.75a.75.75 0 01.75.75A8 8 0 012.5 13.81v.94a.75.75 0 01-1.5 0v-3a.75.75 0 01.75-.75h3a.75.75 0 010 1.5H3.31A6.5 6.5 0 0014.5 8a.75.75 0 01.75-.75z"/>
             </svg>
           </button>
-          <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#3f9f42] bg-white border border-[#cfecd6] px-2.5 py-1 rounded-full">
-            <FontAwesomeIcon icon={faCheck} className="text-[10px]" /> Setup complete
-          </span>
           <select
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as DateRange)}
@@ -999,46 +1130,22 @@ const PostOnboardingView: React.FC<{
         </div>
       </div>
 
-      {/* KPI tiles */}
-      <div className="grid grid-cols-[minmax(90px,0.5fr)_repeat(5,minmax(180px,1fr))] gap-4 overflow-x-auto pb-2">
-        {tiles.map((t) => loading && t.label !== "Unread emails" ? (
-          <div key={t.label} className="rounded-2xl border border-gray-200 bg-white p-5" role="status" aria-label={`Loading ${t.label}`}>
-            <div className="text-[12px] font-medium uppercase text-gray-400">{t.label}</div>
-            <div className="mt-3 h-8 w-20 animate-pulse rounded-md bg-gray-100" />
+      )}
+      <div className="grid items-stretch gap-4 xl:grid-cols-2">
+        <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-[#d8e3da] bg-white p-4">
+          <div className="flex items-center justify-between gap-2 border-b border-[#d8e3da] pb-3">
+            <h2 className="flex items-center gap-2 font-bold"><Database size={18} className="text-[#167540]" />Data Center</h2>
+            <button type="button" className="rounded bg-[#101511] px-3 py-2 text-xs text-white" onClick={() => navigate(withNavToken("/main?tab=DataCampaigns&subtab=List&contactsAction=list"))}>Open contacts</button>
           </div>
-        ) : <KpiTile key={t.label} {...t} />)}
-      </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div className="rounded-lg border border-[#d8e3da] p-3 text-xs">Total contacts<strong className="mt-1 block text-xl">{loading ? "—" : totalContactsCount.toLocaleString()}</strong></div>
+            <button type="button" onClick={() => openContactTask("validate")} className="grid min-h-[70px] place-items-center rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs font-semibold text-emerald-800"><ShieldCheck size={24} />Validate</button>
+            <button type="button" onClick={() => openContactTask("enrich")} className="grid min-h-[70px] place-items-center rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs font-semibold text-violet-700"><Sparkles size={24} />Enrich</button>
+            <button type="button" onClick={() => openContactTask("findEmails")} className="grid min-h-[70px] place-items-center rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs font-semibold text-blue-700"><MailCheck size={24} />Find/verify emails</button>
+            <button type="button" disabled className="grid min-h-[70px] cursor-not-allowed place-items-center rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs font-semibold text-amber-800 opacity-70"><Lightbulb size={24} />Add insights</button>
+          </div>
 
-      <div className="flex justify-end">
-        <button type="button" onClick={() => setShowGraph((current) => !current)}
-          className="rounded-lg border border-[#3f9f42] px-4 py-2 text-[13px] font-medium text-[#2f7a33] hover:bg-[#f2faf3]">
-          {showGraph ? "Switch to cards" : "Switch to graph"}
-        </button>
-      </div>
-
-      {showGraph ? <div className="rounded-2xl border border-gray-200 bg-white p-5 max-sm:p-4 max-sm:min-w-0">
-        <div className="flex items-center justify-between max-sm:flex-col max-sm:items-stretch max-sm:gap-3">
-          <div>
-            <div className="text-[15px] font-semibold text-gray-900">
-              Emails krafted vs sent
-            </div>
-            <div className="text-[12px] text-gray-500 mt-0.5">{DATE_RANGE_LABELS[dateRange]}</div>
-          </div>
-          <div className="flex items-center gap-4 text-[12px] text-gray-600 max-sm:flex-wrap max-sm:gap-y-2">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm bg-[#3b82f6]" /> Krafted
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-sm" style={{ background: BRAND }} />{" "}
-              Sent
-            </span>
-            <HelpAndTipsLink href="https://www.pitchkraft.ai/mail" />
-          </div>
-        </div>
-        <div className="mt-3 h-[220px] max-sm:h-[200px] max-sm:min-w-0">
-          {loading ? <div className="flex h-full items-center justify-center text-xs text-gray-500" role="status">Loading graph...</div> : <DualLineAreaChart data={chartData} />}
-        </div>
-      </div> : <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <section className="rounded-xl border border-gray-200 bg-white min-h-[175px]">
           <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
             <h2 className="text-sm font-semibold text-gray-900"><span className="text-amber-500">★</span> Favorite lists</h2>
@@ -1068,14 +1175,129 @@ const PostOnboardingView: React.FC<{
             {!viewsLoading && !favoritesLoading && !dashboardViews.some((view) => favoriteViewIds.includes(view.id)) && <p className="px-2 py-3 text-xs text-gray-500">Star a view to see it here.</p>}
           </div>
         </section>
-        <section className="rounded-xl border border-gray-200 bg-white min-h-[175px]">
+        <section className="rounded-xl border border-gray-200 bg-white min-h-[150px]">
+          <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
+            <h2 className="text-sm font-semibold text-gray-900"><span className="text-blue-500">◎</span> Website enquiries</h2>
+            <button type="button" className="text-xs font-medium text-[#2f7a33]" onClick={() => navigate(`/main?tab=DataCampaigns&subtab=List&category=website&t=${Date.now()}`)}>All websites</button>
+          </div>
+          <div className="max-h-56 overflow-y-auto p-3">
+            {listsLoading || websiteCountsLoading ? <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading website enquiries...</p> : dashboardLists.filter((list) => list.isWebsiteContactList).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((list) =>
+              <button key={list.id} type="button" onClick={() => openList(list.id)} className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
+                <span className="truncate text-sm font-medium text-gray-800">{list.name}</span>
+                <span className="shrink-0 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-600">{websiteFilteredCounts === null ? "—" : websiteFilteredCounts[list.id] ?? 0}/{list.contactCount ?? 0} enquiries ›</span>
+              </button>)}
+            {!listsLoading && !websiteCountsLoading && !dashboardLists.some((list) => list.isWebsiteContactList) && <p className="px-2 py-3 text-xs text-gray-500">No website contact lists yet.</p>}
+          </div>
+        </section>
+      </div>
+          {clientId && <DashboardContactsCard clientId={clientId} refreshKey={refreshKey} compact />}
+          <button type="button" className="self-end text-xs text-[#167540]" onClick={() => navigate(withNavToken("/main?tab=DataCampaigns&subtab=List&dataFileId=-1&contactsAction=list"))}>Open Contacts →</button>
+        </section>
+        {setupSteps ? (
+      <section className="flex min-w-0 flex-col rounded-xl border border-[#d8e3da] bg-white p-4">
+        <h2 className="flex items-center gap-2 border-b border-[#d8e3da] pb-4 font-bold"><MessagesSquare size={18} className="text-[#167540]" />Outreach</h2>
+        <p className="mt-3 text-xs">Your first campaign</p>
+        <div className="my-3 flex flex-wrap items-center gap-3 text-xs">
+          <div className="h-2 w-36 overflow-hidden rounded-full bg-gray-200"><div className="h-full bg-[#3f9f42]" style={{ width: completedSteps * 25 + "%" }} /></div>
+          <span>{completedSteps} of 4 complete</span>
+          <a className="ml-auto text-[#167540]" href="https://www.pitchkraft.ai/getting-started/" target="_blank" rel="noreferrer">Help and tips</a>
+        </div>
+        <div className="grid gap-2">
+          {outreachSteps.map((step, index) => {
+            const Icon = [FileText, Megaphone, Mail][index];
+            const completed = step.status === "done";
+            const row = (
+              <>
+                <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full border text-xs ${completed ? "border-[#147348] bg-[#147348] text-white" : "border-gray-300 bg-white"}`}>
+                  {completed ? "✓" : step.n}
+                </span>
+                <strong>{step.title}</strong>
+                <span className={`rounded-full px-2 py-1 text-[11px] ${completed ? "bg-[#147348] font-semibold text-white" : "bg-[#e4f0e7]"}`}>
+                  {completed ? "Completed" : step.time}
+                </span>
+                <Icon className="ml-auto shrink-0 text-[#43865c]" size={27} />
+              </>
+            );
+            const className = "flex min-h-[80px] items-center gap-3 rounded-2xl border p-4 text-left text-sm";
+            return step.id === nextStep.id
+              ? <button key={step.id} type="button" className={`${className} border-[#399b50] bg-[#eff7f0]`} onClick={() => openNextStep()}>{row}</button>
+              : <div key={step.id} className={`${className} ${completed ? "border-[#b5d8c2]" : "border-gray-200 bg-[#f5f8f6] text-[#526573]"}`}>{row}</div>;
+          })}
+        </div>
+        <div className="mt-3 flex flex-1 flex-col rounded-xl border border-gray-200 p-5">
+          <h3 className="font-bold">{nextStep.title} <span className="ml-2 rounded-full bg-[#e4f0e7] px-2 py-1 text-xs font-normal">{nextStep.time}</span></h3>
+          <p className="my-3 text-sm leading-6 text-[#46574e]">{nextStep.body}</p>
+          <button type="button" className="self-start rounded-md bg-[#101511] px-4 py-2 text-sm font-semibold text-white" onClick={() => openNextStep()}>{nextStep.cta}</button>
+          <div className="mt-auto flex gap-4 pt-6 text-sm text-[#167540]">
+            <a href={nextStep.videoSrc?.replace("/embed/", "/watch?v=")} target="_blank" rel="noreferrer">▷ Watch intro</a>
+            <a href={nextStep.tipsUrl} target="_blank" rel="noreferrer">ⓘ Help and tips</a>
+          </div>
+        </div>
+      </section>
+        ) : (
+          <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-[#d8e3da] bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d8e3da] pb-3">
+              <h2 className="flex items-center gap-2 font-bold"><MessagesSquare size={18} className="text-[#167540]" />Outreach</h2>
+              <div className="flex items-center gap-3">
+                <button type="button" onClick={openInbox} className="rounded bg-[#101511] px-3 py-2 text-xs text-white">Review emails</button>
+                <button type="button" onClick={openInbox} className="text-xs text-[#167540]">Open mail</button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {[tiles[0], tiles[2], tiles[3], tiles[4]].map(tile => <KpiTile key={tile.label} {...tile} />)}
+            </div>
+              <div className="min-w-0 rounded-lg border border-[#d8e3da] bg-white p-3.5">
+        <div className="flex items-center justify-between max-sm:flex-col max-sm:items-stretch max-sm:gap-3">
+          <div>
+            <div className="text-[15px] font-semibold text-gray-900">
+              Outreach activity
+            </div>
+            <div className="text-[12px] text-gray-500 mt-0.5">{DATE_RANGE_LABELS[dateRange]}</div>
+          </div>
+          <HelpAndTipsLink href="https://www.pitchkraft.ai/mail" />
+        </div>
+        <div className="mt-3 flex flex-wrap justify-between gap-x-3 gap-y-2 text-[11px] text-[#46574e]">
+          {OUTREACH_SERIES.map(({ key, label, color }) => (
+            <label key={key} className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={visibleSeries.has(key)}
+                className="m-0 h-3 w-3 shrink-0 cursor-pointer appearance-none rounded-sm border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                style={{
+                  backgroundColor: visibleSeries.has(key) ? color : "#fff",
+                  borderColor: color,
+                }}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setVisibleSeries((previous) => {
+                    const next = new Set(previous);
+                    if (checked) next.add(key);
+                    else next.delete(key);
+                    return next;
+                  });
+                }}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div className="mt-3 h-[200px] min-w-0">
+          {loading ? <div className="flex h-full items-center justify-center text-xs text-gray-500" role="status">Loading graph...</div> : <OutreachActivityChart data={chartData} visibleSeries={visibleSeries} />}
+        </div>
+        {!loading && missingEventSeries && (
+          <p role="status" className="mt-2 text-xs text-gray-600">
+            The dashboard API did not return time-based counts for all outreach events.
+          </p>
+        )}
+      </div>
+        <section className="rounded-lg border border-[#d8e3da] bg-white">
           <div className="flex items-center justify-between gap-1 border-b border-gray-100 px-2">
             <h2 className="sr-only">Contact and mail activity</h2>
-            <div className="grid min-w-0 flex-1 grid-cols-3 gap-0.5" role="tablist" aria-label="Contact and mail activity">
+            <div className="flex min-w-0 flex-1 flex-wrap gap-x-3" role="tablist" aria-label="Contact and mail activity">
               {([ ["unsubscribe", "Unsubscribes"], ["bounce", "Bounce Backs"], ["autoReply", "Auto replies"] ] as const).map(([key, label]) =>
                 <button key={key} type="button" role="tab" aria-selected={activityTab === key}
                   onClick={() => setActivityTab(key)}
-                  className={`flex min-w-0 flex-wrap items-center justify-center gap-x-1 px-0.5 py-2 text-[11px] font-semibold ${activityTab === key ? "border-b-2 border-[#3f9f42] text-[#2f7a33]" : "text-gray-500 hover:text-gray-800"}`}>
+                  className={`inline-flex items-center gap-1 border-b-2 px-1.5 py-3 text-[11px] ${activityTab === key ? "border-[#3f9f42] text-[#2f7a33]" : "border-transparent text-gray-600 hover:text-gray-800"}`}>
                   <span className="whitespace-nowrap">{label}</span>
                   <span>({key === "unsubscribe" ? unsubscribedCount : key === "bounce" ? bounceBackCount : autoReplyCount})</span>
                 </button>)}
@@ -1100,32 +1322,13 @@ const PostOnboardingView: React.FC<{
             {activityTab === "autoReply" && !mailEventsLoading && recentAutoReplies.length === 0 && <p className="px-2 py-3 text-xs text-gray-500">No auto replies yet.</p>}
           </div>
         </section>
-        <section className="rounded-xl border border-gray-200 bg-white min-h-[150px]">
-          <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3">
-            <h2 className="text-sm font-semibold text-gray-900"><span className="text-blue-500">◎</span> Website enquiries</h2>
-            <button type="button" className="text-xs font-medium text-[#2f7a33]" onClick={() => navigate(`/main?tab=DataCampaigns&subtab=List&category=website&t=${Date.now()}`)}>All websites</button>
-          </div>
-          <div className="max-h-56 overflow-y-auto p-3">
-            {listsLoading || websiteCountsLoading ? <p className="px-2 py-3 text-xs text-gray-500" role="status">Loading website enquiries...</p> : dashboardLists.filter((list) => list.isWebsiteContactList).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).map((list) =>
-              <button key={list.id} type="button" onClick={() => openList(list.id)} className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left hover:bg-gray-50">
-                <span className="truncate text-sm font-medium text-gray-800">{list.name}</span>
-                <span className="shrink-0 rounded-full bg-blue-50 px-2 py-1 text-xs text-blue-600">{websiteFilteredCounts === null ? "—" : websiteFilteredCounts[list.id] ?? 0}/{list.contactCount ?? 0} enquiries ›</span>
-              </button>)}
-            {!listsLoading && !websiteCountsLoading && !dashboardLists.some((list) => list.isWebsiteContactList) && <p className="px-2 py-3 text-xs text-gray-500">No website contact lists yet.</p>}
-          </div>
-        </section>
-      </div>}
 
-      {clientId && <DashboardContactsCard clientId={clientId} refreshKey={refreshKey} />}
-
+          </section>
+        )}
+      </div>
     </div>
   );
 };
-
-/* ------------------------------------------------------------------
-   Exported component
-------------------------------------------------------------------- */
-
 export const Dashboard: React.FC<DashboardProps> = ({
   setupComplete,
   firstName,
@@ -1138,9 +1341,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
     Partial<Record<string, StepStatus>> | undefined
   >(undefined);
   const [checking, setChecking] = useState(false);
+  const { refreshTrigger } = useAppData();
+  const { search: dashboardRouteSearch } = useLocation();
 
   useEffect(() => {
     if (!clientId || typeof setupComplete === "boolean" || externalStepStatus) return;
+    const routeTab = new URLSearchParams(dashboardRouteSearch).get("tab");
+    if (routeTab && routeTab !== "Dashboard") return;
 
     let cancelled = false;
     setChecking(true);
@@ -1149,16 +1356,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
       try {
         const id = clientId;
 
-        const [templatesRes, dataFilesRes, campaignsRes] = await Promise.all([
-          fetch(`${API_BASE_URL}/api/CampaignPrompt/templates/${id}`).then((r) =>
-            r.ok ? r.json() : []
-          ),
-          fetch(`${API_BASE_URL}/api/Crm/datafile-byclientid?clientId=${id}`).then((r) =>
-            r.ok ? r.json() : []
-          ),
-          fetch(`${API_BASE_URL}/api/auth/campaigns/client/${id}`).then((r) =>
-            r.ok ? r.json() : []
-          ),
+        const [templatesRes, contactsRes, campaignsRes] = await Promise.all([
+          getDashboardJson(`${API_BASE_URL}/api/CampaignPrompt/templates/${id}`),
+          getDashboardJson(`${API_BASE_URL}/api/Crm/allcontacts/count-by-clientId?clientId=${id}`),
+          getDashboardJson(`${API_BASE_URL}/api/auth/campaigns/client/${id}`),
         ]);
 
         const templateList = Array.isArray(templatesRes?.templates)
@@ -1167,10 +1368,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
           ? templatesRes
           : [];
         const blueprintDone = templateList.length > 0;
-        const realFiles = Array.isArray(dataFilesRes)
-          ? dataFilesRes.filter((f: any) => f.id !== -1 && f.id !== "-1")
-          : [];
-        const contactsDone = realFiles.length > 0;
+        const contactsDone = contactsRes.contactCount > 0;
         const campaignList = Array.isArray(campaignsRes) ? campaignsRes : [];
         const campaignDone = campaignList.length > 0;
         // Check kraft: dedicated endpoint checks if any contact for this client has been krafted
@@ -1206,7 +1404,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [clientId, setupComplete, externalStepStatus]);
+  }, [clientId, setupComplete, externalStepStatus, refreshTrigger, dashboardRouteSearch]);
 
   const stepStatus = externalStepStatus ?? detectedStatus;
 
@@ -1218,6 +1416,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   }, [setupComplete, stepStatus]);
 
   const name = firstName || "there";
+  const hasContacts = stepStatus?.contacts === "done";
 
   if (checking && !stepStatus && !derivedComplete) {
     return (
@@ -1229,13 +1428,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   return (
     <div className="w-full min-h-full bg-gray-50">
-      {derivedComplete ? (
+      {derivedComplete || hasContacts ? (
         <div className="p-6 max-sm:p-3">
-          <PostOnboardingView key={clientId} firstName={name} kpis={kpis ?? {}} clientId={clientId} unreadEmailCount={unreadEmailCount} />
+          <PostOnboardingView key={clientId} firstName={name} kpis={kpis ?? {}} clientId={clientId} unreadEmailCount={unreadEmailCount} setupSteps={derivedComplete ? undefined : stepStatus} />
         </div>
       ) : (
         <div className="p-6 max-sm:p-3">
-          <OnboardingView firstName={name} stepStatus={stepStatus} />
+          {stepStatus?.contacts === "active" && stepStatus.blueprint === "todo" && stepStatus.campaign === "todo" && stepStatus.kraft === "todo"
+            ? <EmptyWorkspaceWelcome key={clientId} firstName={name} />
+            : <OnboardingView firstName={name} stepStatus={stepStatus} />}
         </div>
       )}
     </div>
