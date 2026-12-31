@@ -195,8 +195,9 @@
   display: flex; align-items: center; justify-content: space-between;
   gap: 16px; margin-bottom: 12px; flex-wrap: wrap;
 }
+/* A floor, so a crowded toolbar wraps instead of sliding over the search box. */
 .dt-toolbar__left {
-  display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1;
+  display: flex; align-items: center; gap: 12px; min-width: min(260px, 100%); flex: 1;
 }
 .dt-toolbar__right {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

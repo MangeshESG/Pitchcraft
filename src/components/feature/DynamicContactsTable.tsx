@@ -1500,6 +1500,9 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
    * actions the bar would be only a count and Clear link, so those use the
    * floating bar at the foot.
    */
+  const validationRunning =
+    !!validationAction?.progress && !validationAction.progress.isFinished;
+  const enrichRunning = !!enrichAction?.progress && !enrichAction.progress.isFinished;
   const hasInlineSelectionBar =
     selectedCount > 0 &&
     ((bulkActions?.length ?? 0) > 0 || !!validationAction || !!enrichAction);
@@ -1763,32 +1766,23 @@ const DynamicContactsTable: React.FC<DynamicContactsTableProps> = ({
           </div>
 
           <div className="dt-toolbar__right">
-            {/* Validation + detail switch read as one control, so they share a frame. */}
-            {(validationAction || enrichAction || showDetailToggle) && (
+            {/* The two run panels are opened from the tools row above, or from
+                the selection bar. Here they only appear while a run is going,
+                as its progress: a minimised run has no other sign of itself
+                once nothing is selected. */}
+            {(validationRunning || enrichRunning || showDetailToggle) && (
               <div className="dt-action-group">
-                {validationAction && (
+                {validationRunning && validationAction && (
                   <ValidateContactsButton
                     onClick={validationAction.onClick}
                     progress={validationAction.progress}
-                    disabled={validationAction.selectedCount === 0}
-                    title={
-                      validationAction.selectedCount === 0
-                        ? "Select contact(s) to use validation checks"
-                        : "Validation checks"
-                    }
                   />
                 )}
-                {enrichAction && (
+                {enrichRunning && enrichAction && (
                   <ValidateContactsButton
                     mode="enrich"
                     onClick={enrichAction.onClick}
                     progress={enrichAction.progress}
-                    disabled={enrichAction.selectedCount === 0}
-                    title={
-                      enrichAction.selectedCount === 0
-                        ? "Select contact(s) to enrich"
-                        : "Find missing emails, or fill and check any column with AI"
-                    }
                   />
                 )}
                 {/* Inline-detail picker */}
