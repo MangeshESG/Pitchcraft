@@ -1437,6 +1437,7 @@ const formatTimeIST = formatUserTime;
       case "findEmails": openRun("emails", "email_verification"); break;
       case "enrich": openRun("enrich", "data_enhancement"); break;
       case "employmentMatch": openRun("validate", "live_contact"); break;
+      case "validate": openRun("validate"); break;
       default: return;
     }
     handledContactTask.current = taskKey;
